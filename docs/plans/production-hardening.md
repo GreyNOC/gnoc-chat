@@ -55,6 +55,9 @@ loosened; `ledger-write-guard.sh` changed only `$LEDGERS` to `${LEDGERS}` (same 
 
 ## Known gaps (not done here)
 
+- Python 3.10 to 3.11.4 install soupsieve 2.10, which has three denial-of-service advisories (CVE-2026-126190,
+  -126191, -126193); the fixed release needs Python 3.11.5. Raising gnoc's minimum Python would close it, which is
+  a support decision for the maintainer. CI's pip-audit runs on 3.12 and so does not flag it.
 - Lint and types are a ratchet, not a clean slate: 143 older files still have ruff findings and 38 core modules
   mypy findings. CI keeps the clean ones clean; cleaning the rest means touching code nobody asked to change.
 - The secret-scan job is advisory until its first full-history report has been reviewed.

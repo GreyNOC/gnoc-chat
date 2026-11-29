@@ -25,6 +25,9 @@ Details, security impact and rollback: `docs/plans/production-hardening.md`.
 
 ### Fixed
 
+- Installing on Python 3.10 failed: three pinned packages (Markdown, pycparser, soupsieve) had dropped 3.10. Each
+  now has a second, older pin chosen by an environment marker. On Python below 3.11.5, soupsieve stays at 2.10,
+  which carries three denial-of-service advisories with no fix that supports those Pythons (see requirements.txt).
 - `orch_brain.py` did not even import on Python 3.10 or 3.11 (an f-string only 3.12 accepts); gnoc supports 3.10+.
 - `registry-mine.py --program` crashed on every run (`fos.path`, and a path missing its f-string prefix).
 - `immunefi-scope.sh` never used the program data it fetched: the JSON was piped into a `python3 -` that reads its
