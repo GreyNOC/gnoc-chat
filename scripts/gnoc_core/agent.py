@@ -1378,7 +1378,7 @@ class Agent:
                 with _cancel_scope(side_stop):
                     try:
                         side_box["r"] = run_worker(self.ctx, _txt)
-                    except BaseException as e:  # noqa: carried back in the box, read after join
+                    except BaseException as e:  # noqa: BLE001 - carried back in the box, read after join
                         side_box["r"] = e
             side = threading.Thread(target=_side, daemon=True, name="gnoc-deep")
             side.start()

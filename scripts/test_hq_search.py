@@ -9,6 +9,7 @@ Guards three measured regressions (2026-10-22):
   3. a read must never rebuild or write the index (the reindex is `hq reindex` / the oss-bot daemon only).
 """
 import os
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -62,6 +63,26 @@ def hq(db, *words, timeout=60):
                           env=dict(os.environ, HUNT_DB=db), stdin=subprocess.DEVNULL)
 
 
+# Python's sqlite3 finds the rows; the sqlite3 CLI draws them (-box). The tests that read the drawn output need
+# the CLI; a machine without it gets the clear message tested in NoSqliteCli instead of a traceback.
+NEEDS_CLI = unittest.skipUnless(shutil.which("sqlite3"), "the sqlite3 command-line tool is not installed")
+
+
+class NoSqliteCli(unittest.TestCase):
+    def test_missing_cli_is_a_message_and_exit_127(self):
+        import io
+        from unittest import mock
+        err = io.StringIO()
+        rows = [(1.0, "t", "/t/a.md", "alpha")]
+        with mock.patch.object(hq_search, "search", lambda db, expr: rows), \
+                mock.patch.object(hq_search, "render_sql", lambda r: "SELECT 1;"), \
+                mock.patch.object(hq_search.subprocess, "run", side_effect=FileNotFoundError("sqlite3")), \
+                mock.patch.object(sys, "stderr", err):
+            rc = hq_search.main(["hq_search.py", "db", "alpha"])
+        self.assertEqual(rc, 127)
+        self.assertIn("needs the sqlite3 command-line tool", err.getvalue())
+
+
 class FixtureSearch(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -76,6 +97,7 @@ class FixtureSearch(unittest.TestCase):
         os.chmod(cls.tmp.name, stat.S_IRWXU)
         cls.tmp.cleanup()
 
+    @NEEDS_CLI
     def test_read_does_not_write_or_rebuild(self):
         st0 = os.stat(self.db)
         listing0 = sorted(os.listdir(self.tmp.name))
@@ -92,17 +114,20 @@ class FixtureSearch(unittest.TestCase):
         self.assertNotIn("hunt-index.py", branch)
         self.assertNotIn("reindex", branch)
 
+    @NEEDS_CLI
     def test_free_text_is_an_or_of_tokens(self):
         out = hq(self.db, "alpha", "beta", "gamma").stdout
         for p in ("/t/a.md", "/t/b.md", "/t/d.md"):     # OR: a doc with only one of the words still matches
             self.assertIn(p, out)
         self.assertNotIn("/t/c.md", out)                # no stray single-letter terms (the paste bug)
 
+    @NEEDS_CLI
     def test_battery_query_shape_does_not_crash(self):
         r = hq(self.db, "gatewayco", "/", "focus:", "zero", "click", "ato")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("/t/d.md", r.stdout)
 
+    @NEEDS_CLI
     def test_apostrophe_is_safe(self):
         r = hq(self.db, "it's", "apostrophe")
         self.assertEqual(r.returncode, 0, r.stderr)

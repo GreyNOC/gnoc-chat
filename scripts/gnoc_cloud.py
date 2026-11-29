@@ -40,6 +40,7 @@ So this is OPT-IN and NEVER a default:
 Any model may be the lead (2026-11-27: the uncensored-only rule is gone). If a model declines a task, that is the
 model, not the harness: pick another with /model or /cloud <name> off.
 """
+import contextlib
 import json
 import os
 import re
@@ -114,6 +115,54 @@ def providers():
 
 def is_cloud(host):
     return canonical(host) in providers()
+
+
+def _write_private(path, text):
+    """Replace `path` with `text`, owner-only from the first byte. open(tmp, "w") then chmod left the whole key file
+    readable by every local user (umask 022 gives 0644) between the write and the chmod; os.open with mode 0o600
+    creates it private, and the os.replace keeps a reader from ever seeing half a file."""
+    os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
+    tmp = path + ".tmp"
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(tmp)      # a leftover from a crash may carry a looser mode; O_EXCL below needs it gone
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+
+
+def problems():
+    """What is wrong with cloud-providers.json, as one line each, for `gnoc doctor`. _custom_read() skips a bad
+    file or entry so one typo never breaks the other providers, but a silent skip leaves the user asking why
+    their provider vanished; this names it."""
+    out = []
+    if not os.path.isfile(CUSTOM):
+        return out
+    try:
+        with open(CUSTOM, encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError) as e:
+        return [f"{CUSTOM}: not readable JSON ({e}); every custom provider is ignored"]
+    if not isinstance(d, dict):
+        return [f"{CUSTOM}: the top level must be an object of name -> settings; every custom provider is ignored"]
+    for name, cfg in d.items():
+        n = str(name).lower()
+        if not NAME_RE.match(n):
+            out.append(f"{CUSTOM}: provider name {name!r} is not allowed (a-z 0-9 . _ -, up to 32); ignored")
+            continue
+        if not isinstance(cfg, dict):
+            out.append(f"{CUSTOM}: {n}: settings must be an object; ignored")
+            continue
+        base = str(cfg.get("base_url") or "").strip()
+        if not re.match(r"^https?://", base):
+            out.append(f"{CUSTOM}: {n}: base_url must start with http:// or https://; ignored")
+        if not str(cfg.get("default") or cfg.get("model") or "").strip():
+            out.append(f"{CUSTOM}: {n}: no default model; ignored")
+        wire = str(cfg.get("wire") or "openai").strip().lower()
+        if wire not in WIRES:
+            out.append(f"{CUSTOM}: {n}: wire {wire!r} is not one of {', '.join(sorted(WIRES))}; ignored")
+    return out
 
 
 def _custom_read():
@@ -201,13 +250,9 @@ def _read_env():
 
 
 def _write_custom(d, chmod=0o600):
-    os.makedirs(os.path.dirname(CUSTOM), exist_ok=True)
-    tmp = CUSTOM + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(d, fh, indent=1)
-    os.chmod(tmp, chmod)
-    os.replace(tmp, CUSTOM)
-    os.chmod(CUSTOM, chmod)
+    _write_private(CUSTOM, json.dumps(d, indent=1))
+    if chmod != 0o600:
+        os.chmod(CUSTOM, chmod)
 
 
 def add_provider(name, base_url, default, models=(), api_key=None, wire=None):
@@ -305,12 +350,7 @@ def save_key(provider, key):
             lines.append("\n")
         lines.append(f"# {provider} cloud model for gnoc chat (added by /{provider} api)\n")
         lines.append(f"{env}={key}\n")
-    tmp = SECRETS + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.writelines(lines)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, SECRETS)
-    os.chmod(SECRETS, 0o600)
+    _write_private(SECRETS, "".join(lines))
     os.environ[env] = key                       # live for this process, no restart needed
     return True, (f"{provider} key saved to {SECRETS} (chmod 600, outside the repo). "
                   f"{len(key)} chars, ending {key[-4:]}.")
@@ -337,11 +377,7 @@ def clear_key(provider):
                 out.append(ln)
     except OSError:
         return False, "no secrets.env to clear"
-    tmp = SECRETS + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.writelines(out)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, SECRETS)
+    _write_private(SECRETS, "".join(out))
     os.environ.pop(env, None)
     return removed, ("key removed" if removed else "no key was set")
 

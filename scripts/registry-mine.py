@@ -166,7 +166,8 @@ def tags_for(repo):
 
 def terms_from_program(prog):
     """Derive search terms from a program's scope file: brand labels out of its hostnames."""
-    p = fos.path.join(os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "targets/{prog}/SCOPE.txt")
+    p = os.path.join(os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                     f"targets/{prog}/SCOPE.txt")
     if not os.path.exists(p):
         return [prog]
     hosts = set()

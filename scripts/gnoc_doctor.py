@@ -278,6 +278,11 @@ def check_config(rows):
         problems += gnoc_perms.problems()
     except Exception:  # noqa: BLE001
         pass
+    try:
+        import gnoc_cloud
+        problems += gnoc_cloud.problems()
+    except Exception:  # noqa: BLE001
+        pass
     if problems:
         for p in problems:
             _check(rows, WARN, "config file", p, "fix the JSON; until then that file's rules are ignored")
@@ -294,6 +299,17 @@ def check_config(rows):
             _check(rows, WARN, "secrets file", f"{sec} can be read by other users (mode {mode:o})", f"chmod 600 {sec}")
         else:
             _check(rows, OK, "secrets file", f"{sec} is private")
+    # cloud-providers.json can hold API keys inline (custom providers), so it gets the same check as secrets.env
+    try:
+        import gnoc_cloud
+        custom = gnoc_cloud.CUSTOM
+    except Exception:  # noqa: BLE001
+        custom = ""
+    if custom and os.path.isfile(custom):
+        mode = stat.S_IMODE(os.stat(custom).st_mode)
+        if mode & 0o077:
+            _check(rows, WARN, "provider keys file", f"{custom} can be read by other users (mode {mode:o})",
+                   f"chmod 600 {custom}")
 
 
 def run_checks(role_spec=None):

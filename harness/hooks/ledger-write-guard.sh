@@ -64,7 +64,7 @@ case "$TOOL" in
       deny "$REASON_W"
     fi
     # an inline interpreter opening a ledger for write/append
-    if printf '%s' "$CMD" | grep -Eq "open\([^)]*$LEDGERS[^)]*,[[:space:]]*['\"][aw]" ; then
+    if printf '%s' "$CMD" | grep -Eq "open\([^)]*${LEDGERS}[^)]*,[[:space:]]*['\"][aw]" ; then
       deny "$REASON_W"
     fi
     ;;

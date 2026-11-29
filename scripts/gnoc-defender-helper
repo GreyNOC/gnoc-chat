@@ -84,9 +84,29 @@ def die(msg, rc=2):
 
 
 def run(argv, inp=None):
-    p = subprocess.run(argv, input=inp, capture_output=True, text=True, env={"PATH": PATH, "LC_ALL": "C"},
-                       timeout=30)
+    """(returncode, output). A missing program or a hang is a result (127 / 124), never a traceback: this runs as
+    root, and every caller decides what a failure means (the safety lookups below refuse on one)."""
+    try:
+        p = subprocess.run(argv, input=inp, capture_output=True, text=True, env={"PATH": PATH, "LC_ALL": "C"},
+                           timeout=30)
+    except FileNotFoundError:
+        return 127, f"{argv[0]}: not found on PATH ({PATH})"
+    except subprocess.TimeoutExpired:
+        return 124, f"{argv[0]}: timed out after 30 s"
+    except OSError as e:
+        return 126, f"{argv[0]}: {e}"
     return p.returncode, (p.stdout + p.stderr).strip()
+
+
+def must(argv, why):
+    """run() for a lookup that keeps this host reachable (its own addresses, its gateway, the admin sessions).
+    These used to read a failure as "nothing to protect" and go on to firewall with an empty keep-list; a firewall
+    change that cannot see what it must keep is refused instead (fail closed)."""
+    rc, txt = run(argv)
+    if rc != 0:
+        die(f"cannot {why} ({' '.join(argv)}: {txt[:160] or f'exit {rc}'}); refusing rather than risk cutting "
+            "this host off", rc=3)
+    return txt
 
 
 def log(line):
@@ -99,7 +119,7 @@ def log(line):
 
 def admin_peers():
     """Every address holding an established connection to sshd or a remote-desktop daemon right now."""
-    rc, txt = run(["ss", "-H", "-tnp", "state", "established"])
+    txt = must(["ss", "-H", "-tnp", "state", "established"], "list the admin sessions")
     out = set()
     for ln in txt.splitlines():
         m = re.search(r'users:\(\("([^"]+)"', ln)
@@ -137,15 +157,16 @@ def parse_ip(s):
 
 def own_addrs():
     """Every address on this host, read from the kernel, so quarantine can never cut the box off itself."""
-    rc, txt = run(["ip", "-j", "addr", "show"])
+    txt = must(["ip", "-j", "addr", "show"], "read this host's own addresses")
     out = set()
     try:
-        for iface in json.loads(txt) if rc == 0 else []:
+        for iface in json.loads(txt):
             for a in iface.get("addr_info") or []:
                 if a.get("local"):
                     out.add(a["local"].split("%")[0])
-    except (TypeError, ValueError):
-        pass
+    except (TypeError, ValueError, AttributeError):
+        die("cannot read this host's own addresses (ip -j addr show gave no JSON); refusing rather than risk "
+            "cutting this host off", rc=3)
     return out
 
 
@@ -154,9 +175,14 @@ def default_gateways():
     router's traffic cut an off-link IPv6 admin session within a minute."""
     out = set()
     for fam in ("-4", "-6"):
-        rc, txt = run(["ip", fam, "route", "show", "default"])
-        if rc == 0:
-            out |= {m.group(1).split("%")[0] for m in re.finditer(r"\bvia\s+(\S+)", txt)}
+        if fam == "-4":
+            txt = must(["ip", fam, "route", "show", "default"], "read the default gateway")
+        else:
+            # a kernel with IPv6 switched off answers `ip -6` with an error: that host has no IPv6 router to keep
+            rc, txt = run(["ip", fam, "route", "show", "default"])
+            if rc != 0:
+                continue
+        out |= {m.group(1).split("%")[0] for m in re.finditer(r"\bvia\s+(\S+)", txt)}
     return out
 
 
