@@ -1,0 +1,16 @@
+# Weekly proposals to bump pinned versions. Dependabot opens pull requests only; nothing merges on its own.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: "/"            # requirements.txt (hash-pinned; Dependabot rewrites the hashes too)
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: pip
+    directory: "/ci"          # check tools only, never shipped
+    schedule:
+      interval: monthly
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly

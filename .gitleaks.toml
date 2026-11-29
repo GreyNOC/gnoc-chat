@@ -1,0 +1,16 @@
+# Secret scanning for CI (.github/workflows/ci.yml). The default gitleaks rules, plus an allowlist for the places
+# that hold fake, secret-SHAPED strings on purpose: the redaction tests must feed the scrubber something that
+# looks like a key to prove it is hidden. A real key never belongs in any file; it goes in
+# ~/.config/gnoc/secrets.env, which .gitignore keeps out of the repo.
+title = "gnoc chat"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "test inputs: fake keys that exist to be redacted"
+paths = [
+  '''(^|/)test_[^/]*\.(py|sh)$''',
+  '''(^|/)fixtures/''',
+  '''(^|/)selftest/''',
+]
