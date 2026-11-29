@@ -40,7 +40,7 @@ Details, security impact and rollback: `docs/plans/production-hardening.md`.
 - `gnoc doctor` names what is wrong in `cloud-providers.json` (bad JSON, a bad entry) instead of the provider
   silently vanishing, and warns if that file, which can hold keys, is readable by other users.
 - CI on every push and pull request: tests on Python 3.10, 3.12 and 3.13 (Linux) and 3.12 (macOS), lint, type
-  check, shellcheck, dependency audit and a secret scan. `ci/check.sh` runs the same steps locally.
+  check, shellcheck, dependency audit and a secret scan (blocking; reviewed false positives are listed in `.gitleaksignore`). `ci/check.sh` runs the same steps locally.
 - Dependabot proposals for the pinned packages and the CI actions.
 - `SECURITY.md`, `CONTRIBUTING.md` and this changelog.
 

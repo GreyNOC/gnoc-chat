@@ -60,7 +60,6 @@ loosened; `ledger-write-guard.sh` changed only `$LEDGERS` to `${LEDGERS}` (same 
   a support decision for the maintainer. CI's pip-audit runs on 3.12 and so does not flag it.
 - Lint and types are a ratchet, not a clean slate: 143 older files still have ruff findings and 38 core modules
   mypy findings. CI keeps the clean ones clean; cleaning the rest means touching code nobody asked to change.
-- The secret-scan job is advisory until its first full-history report has been reviewed.
 - vulnwatch's Debian verdicts read `/etc/debian_version`, so on Ubuntu they come back "unknown" (Ubuntu has its
   own OSV ecosystem). That is a feature gap, left for a decision.
 - The open items in `HERMES-PARITY-SUMMARY.md` are unchanged (live-account gateway tests, repo slash-command

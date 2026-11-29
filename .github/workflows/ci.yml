@@ -75,10 +75,8 @@ jobs:
     name: Secret scan
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # Advisory until its first report on the full history has been reviewed (the allowlist in .gitleaks.toml was
-    # written without one): a finding shows as a warning on the run, it does not block. Make it blocking by
-    # deleting this line once a run is clean.
-    continue-on-error: true
+    # Blocking. The first full-history report (5 findings, none a secret) was reviewed on 2026-11-29 and each is
+    # listed with the reason in .gitleaksignore; a new finding fails this job.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,3 +88,4 @@ jobs:
         run: >
           docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1
           git /repo --redact --verbose --no-banner --config /repo/.gitleaks.toml
+          --gitleaks-ignore-path /repo/.gitleaksignore
