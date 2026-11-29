@@ -1198,6 +1198,16 @@ class SomebodyElsesRepo(unittest.TestCase):
         self.assertEqual(theirs, {"targets/spotify/recon/source/b/docs/x.md"})
 
 
+def _have(*mods):
+    import importlib.util
+    return all(importlib.util.find_spec(m) for m in mods)
+
+
+# _image_sanity answers (True, ["not checked: ..."]) without Pillow and numpy, on purpose; the tests that judge
+# pixels need both, so a stock CI runner skips them with a reason instead of failing (2026-11-29).
+NEEDS_PIL_NUMPY = unittest.skipUnless(_have("PIL", "numpy"), "Pillow and numpy are needed to judge pixels")
+
+
 class Media(unittest.TestCase):
     """the user, 2026-10-24: "when asked to generate videos and photos, 1 have the bot ask clarifying
     questions, 2 have the bot look up references online before it generates a photo and after it generates
@@ -1442,12 +1452,14 @@ class Media(unittest.TestCase):
         self.assertEqual(ctx.s["fetched_urls"].count("https://example.com/5"), 1)
 
     # ---- 3. THE CHECK AFTER ----------------------------------------------
+    @NEEDS_PIL_NUMPY
     def test_sanity_passes_a_real_looking_image(self):
         import numpy as np
         rng = np.random.default_rng(7)
         ok, notes = self._img("detailed", rng.integers(0, 255, (256, 256, 3)))
         self.assertTrue(ok, notes)
 
+    @NEEDS_PIL_NUMPY
     def test_sanity_catches_the_ways_a_render_fails(self):
         import numpy as np
         cases = {"black": np.zeros((256, 256, 3)),
@@ -1458,6 +1470,7 @@ class Media(unittest.TestCase):
             ok, notes = self._img(name, arr)
             self.assertFalse(ok, f"{name} should not pass: {notes}")
 
+    @NEEDS_PIL_NUMPY
     def test_sanity_catches_the_wrong_size(self):
         import numpy as np
         rng = np.random.default_rng(7)
@@ -1465,6 +1478,7 @@ class Media(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("not the 512x512", " ".join(notes))
 
+    @NEEDS_PIL_NUMPY
     def test_sanity_fails_a_file_that_is_not_an_image(self):
         d = tempfile.mkdtemp(prefix="gnoc-media-")
         self.addCleanup(shutil.rmtree, d, True)
@@ -1620,6 +1634,7 @@ class Media(unittest.TestCase):
         for banned in ("owl", "logo", "text", "letters", "sunset", "warm light"):
             self.assertIn(banned, B.NEGATIVE)
 
+    @NEEDS_PIL_NUMPY
     def test_compose_lays_the_real_mark_on_and_keeps_the_frame(self):
         import gnoc_brand as B
         import numpy as np
@@ -7660,7 +7675,13 @@ class BinaryReads(unittest.TestCase):
             class C:
                 s, program = {}, None
             out = G.t_read_file(C(), png)
-            self.assertIn("binary PNG image", out)
+            # With Pillow the broken PNG fails verify() and gets the plain binary answer; without it the file goes
+            # to the vision path, which on a machine with no vision model says so. Either way: described, not dumped.
+            if _have("PIL"):
+                self.assertIn("binary PNG image", out)
+            else:
+                self.assertTrue("binary PNG image" in out or "No vision model is installed" in out, out)
+            self.assertNotIn("\x89PNG", out)
             self.assertLess(len(out), 300)
             self.assertIn("HTTP/1.1 200 OK", G.t_read_file(C(), txt))
         finally:

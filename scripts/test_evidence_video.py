@@ -86,6 +86,11 @@ def jf(**kw):
     return json.dumps(kw, separators=(",", ":")).encode()
 
 
+# The render path shells out to ffmpeg/ffprobe; a machine without them (a stock CI runner) skips with a reason
+# instead of failing on FileNotFoundError (production hardening, 2026-11-29).
+NEEDS_FFMPEG = unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg/ffprobe not installed")
+
+
 class T(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="evv-test-")
@@ -96,6 +101,7 @@ class T(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     # ---- render
+    @NEEDS_FFMPEG
     def test_render_plays_with_requested_size_and_duration(self):
         out = os.path.join(self.tmp, "a.mp4")
         rc, o, e = run(["render", "--cast", self.cast, "--out", out, "--fps", "5", "--size", "160x96"])
@@ -110,18 +116,21 @@ class T(unittest.TestCase):
         self.assertEqual((st["width"], st["height"]), (80, 48))  # native 10x3 cells of 8x16
         self.assertAlmostEqual(dur, 1.2, delta=0.25)
 
+    @NEEDS_FFMPEG
     def test_faststart(self):
         out = os.path.join(self.tmp, "a.mp4")
         run(["render", "--cast", self.cast, "--out", out, "--fps", "5"])
         head = open(out, "rb").read()
         self.assertLess(head.find(b"moov"), head.find(b"mdat"))
 
+    @NEEDS_FFMPEG
     def test_render_is_byte_identical(self):
         a, b = os.path.join(self.tmp, "a.mp4"), os.path.join(self.tmp, "b.mp4")
         for o in (a, b):
             self.assertEqual(run(["render", "--cast", self.cast, "--out", o, "--fps", "5"])[0], 0)
         self.assertEqual(open(a, "rb").read(), open(b, "rb").read())
 
+    @NEEDS_FFMPEG
     def test_sidecar_hashes_match_files(self):
         out = os.path.join(self.tmp, "a.mp4")
         run(["render", "--cast", self.cast, "--out", out, "--fps", "5"])
@@ -230,6 +239,7 @@ class T(unittest.TestCase):
         self.assertTrue(E.check_browser_url("http://127.0.0.1:9/", None)[0])
 
     @unittest.skipUnless(E.find_chrome(), "Chrome not installed")
+    @NEEDS_FFMPEG
     def test_browser_captures_loopback_page(self):
         from http.server import SimpleHTTPRequestHandler
         d = os.path.join(self.tmp, "www"); os.makedirs(d)

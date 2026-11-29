@@ -5,8 +5,20 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+Nothing yet.
+
+## 2026.11.28.1 (v0.0.4)
+
 Production hardening (2026-11-29). No feature was added or removed; one safety check became stricter (below).
 Details, security impact and rollback: `docs/plans/production-hardening.md`.
+
+### Fixed in the release build
+
+- `registry-mine.py --program` read `targets/{prog}/SCOPE.txt` literally and crashed on `fos.path.join`: the
+  release builder rewrote the workspace path inside an f-string and left the `f` behind. The builder now keeps the
+  f-string intact, and the source reads `GNOC_WORKSPACE` itself.
+- The CI suite now skips, with a reason, the tests that need tools a stock runner lacks (ffmpeg, Pillow and
+  numpy, a second loopback address on macOS) instead of failing on them.
 
 ### Security
 

@@ -13,7 +13,7 @@ $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 function Say($msg)  { Write-Host $msg }
 function Step($msg) { Write-Host ""; Write-Host ">> $msg" -ForegroundColor Cyan }
 
-Say "gnoc chat installer for Windows (version 2026.11.28)"
+Say "gnoc chat installer for Windows (version 2026.11.28.1)"
 
 # --- 1. WSL and a Linux distribution ---------------------------------------------------------------
 Step "Checking for WSL (Windows Subsystem for Linux)"
