@@ -85,7 +85,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # gitleaks as a pinned container image, not a marketplace action: same scanner, no extra token or licence.
+      # --verbose lists each finding's file, line and rule (the secret itself stays redacted), so it can be reviewed.
       - name: gitleaks
         run: >
           docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1
-          git /repo --redact --no-banner --config /repo/.gitleaks.toml
+          git /repo --redact --verbose --no-banner --config /repo/.gitleaks.toml
