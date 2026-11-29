@@ -45,6 +45,9 @@ class Vulnwatch(unittest.TestCase):
             mock.patch.object(V, "fetch_kev", lambda st: (self.kev, f"{len(self.kev)} entries")),
             mock.patch.object(V, "fetch_nvd", lambda st: (list(self.nvd), f"{len(self.nvd)} new")),
             mock.patch.object(V, "http_json", self._http),
+            # the fakes answer as Debian 13; debian_major() otherwise reads this machine's /etc/debian_version,
+            # which on Ubuntu (CI runners included) says "trixie/sid" and matches no fake record
+            mock.patch.object(V, "_DEB_MAJOR", ["13"]),
         ]
         for p in self.patches:
             p.start()

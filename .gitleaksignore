@@ -1,0 +1,11 @@
+# Reviewed gitleaks findings that are not secrets (2026-11-29, first full-history scan). One fingerprint per line.
+# A word in a comment ("...meric/bounty-format tokens, <word> words...")
+bcb59ccb2ec009523bce16af22af7f14cb857061:harness/hooks/pattern-auto-suggest.sh:generic-api-key:220
+# The jwt.io sample token inside lib_jsintel's own self-test fake JS
+bcb59ccb2ec009523bce16af22af7f14cb857061:scripts/bbtools/lib_jsintel.py:jwt:392
+# A file NAME the defender looks for (hs_ed25519_secret_key), not a key
+bcb59ccb2ec009523bce16af22af7f14cb857061:scripts/gnoc_defend.py:generic-api-key:751
+# The PUBLIC half of the release signing key, published on purpose so installs can verify updates
+bcb59ccb2ec009523bce16af22af7f14cb857061:scripts/gnoc_update.py:generic-api-key:47
+# A type name (P256VerifyingKey) in oss-bot's own self-test assertion
+bcb59ccb2ec009523bce16af22af7f14cb857061:scripts/oss-bot/review.py:generic-api-key:473

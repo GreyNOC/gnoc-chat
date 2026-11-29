@@ -22,6 +22,10 @@ if [ -z "$SLUG" ]; then
   echo "example: immunefi-scope.sh veda" >&2
   exit 1
 fi
+# the slug becomes a folder under targets/ and part of a URL: a "/" or ".." in it would write outside targets/
+case "$SLUG" in
+  *[!A-Za-z0-9._-]*|.*) echo "invalid program slug: $SLUG (letters, digits, . _ - only, not starting with .)" >&2; exit 2 ;;
+esac
 [ -z "$URL" ] && URL="https://immunefi.com/bug-bounty/${SLUG}/information/"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -44,9 +48,11 @@ skip_or_refresh() {  # $1=path -> 0 = write it, 1 = leave it
 # --- SCOPE.txt: one in-scope identifier per line (addresses + chains + fork RPC hosts) -----------
 if skip_or_refresh "$OUT/SCOPE.txt"; then
   if [ -n "$JSON" ]; then
-    echo "$JSON" | SLUG="$SLUG" URL="$URL" python3 - "$OUT/SCOPE.txt" <<'PY'
+    # the program JSON goes in through the environment: `python3 -` reads its SCRIPT from stdin (the heredoc), so a
+    # pipe into it was overridden and json.load(sys.stdin) always met an empty stream (shellcheck SC2259)
+    IMMUNEFI_JSON="$JSON" SLUG="$SLUG" URL="$URL" python3 - "$OUT/SCOPE.txt" <<'PY'
 import json, os, sys
-d = json.load(sys.stdin); out = sys.argv[1]
+d = json.loads(os.environ["IMMUNEFI_JSON"]); out = sys.argv[1]
 slug, url = os.environ["SLUG"], os.environ["URL"]
 L = [f"# {slug} - Immunefi smart-contract program. Auto-filled by immunefi-scope.sh from the live page.",
      f"# Program page: {url}",
@@ -94,9 +100,9 @@ fi
 if skip_or_refresh "$OUT/PROGRAM.md"; then
   RULES="(live fetch failed - fill the payout/KYC/primacy fields from the program page by hand)"
   if [ -n "$JSON" ]; then
-    RULES="$(echo "$JSON" | python3 - <<'PY'
-import json, sys
-d = json.load(sys.stdin)
+    RULES="$(IMMUNEFI_JSON="$JSON" python3 - <<'PY'
+import json, os
+d = json.loads(os.environ["IMMUNEFI_JSON"])
 lines = [f"- Launch: {d.get('launchDate')}  |  KYC required: {d.get('kyc')}  |  Primacy-of-Impact: {d.get('primacyOfImpact')}",
          f"- Assets in scope: {d['asset_count']} across chains " + ", ".join(f"{c} ({v['count']})" for c, v in sorted(d["chains"].items())),
          "- Payouts (from the live page):"]

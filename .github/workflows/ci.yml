@@ -1,0 +1,91 @@
+# Continuous integration for gnoc chat. Runs the same steps as ci/check.sh, split so a lint failure and a test
+# failure show up as separate checks. Read-only: no job here pushes, tags, publishes or posts anywhere.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege: every job only reads the repository.
+permissions:
+  contents: read
+
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint, types, shell, dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # Actions are pinned by commit SHA (the tag in the comment), so a moved tag cannot change what runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the pinned runtime and check tools
+        run: |
+          python -m pip install --require-hashes -r requirements.txt
+          python -m pip install -r ci/requirements-dev.txt
+      - name: Run every check except the test suite
+        run: ci/check.sh --fast
+
+  test:
+    name: Tests (Python ${{ matrix.python }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.10 is the oldest Python gnoc supports (install.sh refuses older), 3.13 the newest tested.
+        os: [ubuntu-24.04]
+        python: ["3.10", "3.12", "3.13"]
+        include:
+          - os: macos-latest   # the label GitHub keeps current; a pinned macos-NN is retired and cancels at once
+            python: "3.12"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: System tools some tests exercise (jq for the scope-gate hook, sqlite3 CLI, an English word list)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends jq sqlite3 wamerican
+      - name: Install the pinned runtime and test runner
+        run: |
+          python -m pip install --require-hashes -r requirements.txt
+          python -m pip install "$(grep '^pytest==' ci/requirements-dev.txt)"
+      - name: Test suite
+        working-directory: scripts
+        # A fresh HOME, so no test can read or write a real ~/.config/gnoc, and no machine state leaks in.
+        run: |
+          export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
+          python -m pytest -q -p no:cacheprovider
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Blocking. The first full-history report (5 findings, none a secret) was reviewed on 2026-11-29 and each is
+    # listed with the reason in .gitleaksignore; a new finding fails this job.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # gitleaks as a pinned container image, not a marketplace action: same scanner, no extra token or licence.
+      # --verbose lists each finding's file, line and rule (the secret itself stays redacted), so it can be reviewed.
+      - name: gitleaks
+        run: >
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1
+          git /repo --redact --verbose --no-banner --config /repo/.gitleaks.toml
+          --gitleaks-ignore-path /repo/.gitleaksignore

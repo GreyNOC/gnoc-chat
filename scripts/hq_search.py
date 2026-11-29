@@ -141,7 +141,16 @@ def main(argv):
     sql = render_sql(rows)
     if not sql:                         # the CLI prints nothing for an empty result
         return 0
-    return subprocess.run(["sqlite3", "-box", ":memory:"], input=sql, text=True).returncode
+    try:
+        return subprocess.run(["sqlite3", "-box", ":memory:"], input=sql, text=True, timeout=60).returncode
+    except FileNotFoundError:
+        # the results are found by Python's own sqlite3; only the box rendering needs the CLI
+        print("hq search needs the sqlite3 command-line tool to show results "
+              "(Debian/Ubuntu: sudo apt install sqlite3; macOS: it ships with the system)", file=sys.stderr)
+        return 127
+    except subprocess.TimeoutExpired:
+        print("hq search: the sqlite3 renderer took over 60 s and was stopped", file=sys.stderr)
+        return 124
 
 
 if __name__ == "__main__":

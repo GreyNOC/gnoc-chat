@@ -22,6 +22,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -96,14 +97,24 @@ def _png_size(path):
 
 # ---------------------------------------------------------------- seeing the screen
 
+def _private_tmp(prefix="gnoc-", suffix=""):
+    """A new, empty, owner-only (0600) temp file path. tempfile.mktemp only names a path: another local user can
+    create that path (or a symlink there) first, and a screenshot, which can show anything on screen, would then be
+    written where they can read it. mkstemp creates the file atomically with 0600, so the path is ours."""
+    fd, path = tempfile.mkstemp(prefix=prefix, suffix=suffix)
+    os.close(fd)
+    return path
+
+
 def capture(path=None):
     """A screenshot of the whole screen as PNG. -> (path, width, height)"""
-    path = path or tempfile.mktemp(prefix="gnoc-screen-", suffix=".png")
+    path = path or _private_tmp(prefix="gnoc-screen-", suffix=".png")
     p = platform()
     if p.startswith("x11:") or p == "x11":
         r = _run(["import", "-window", "root", "-display", _x11_display(), path])
         if r.returncode != 0 and shutil.which("xwd"):
-            r = _run(["sh", "-c", f"xwd -root -silent -display {_x11_display()} | convert xwd:- {path}"])
+            r = _run(["sh", "-c", f"xwd -root -silent -display {shlex.quote(_x11_display())} | convert xwd:- "
+                                  f"{shlex.quote(path)}"])
     elif p == "kde-wayland":
         r = _run(["spectacle", "-b", "-n", "-f", "-o", path], timeout=30)
     elif p == "wayland":
@@ -124,7 +135,8 @@ def capture(path=None):
         raise RuntimeError("no screen here (no desktop session): computer use needs a desktop")
     if r is not None and r.returncode != 0:
         raise RuntimeError(f"screenshot failed: {(r.stderr or r.stdout).strip()[:200]}")
-    if not os.path.isfile(path):
+    # the path now exists before the capture (it is created 0600 up front), so "written" means "not empty"
+    if not os.path.isfile(path) or os.path.getsize(path) == 0:
         raise RuntimeError("screenshot failed: no file was written")
     w, h = _png_size(path)
     _OFFSET[:] = [0, 0]
@@ -164,14 +176,17 @@ def _model_input(path):
     scale = MAX_W / w
     tw = max(PATCH, int(w * scale) // PATCH * PATCH)
     th = max(PATCH, int(h * scale) // PATCH * PATCH)
-    out = tempfile.mktemp(suffix=".png")
+    out = _private_tmp(suffix=".png")
     conv = shutil.which("magick") or shutil.which("convert")
     data = None
-    if conv:
-        r = _run([conv, path, "-resize", f"{tw}x{th}!", out])
-        if r.returncode == 0 and os.path.isfile(out):
-            with open(out, "rb") as f:
-                data = f.read()
+    try:
+        if conv:
+            r = _run([conv, path, "-resize", f"{tw}x{th}!", out])
+            if r.returncode == 0 and os.path.getsize(out) > 0:
+                with open(out, "rb") as f:
+                    data = f.read()
+    finally:
+        with contextlib.suppress(OSError):
             os.remove(out)
     if data is None:
         with contextlib.suppress(Exception):

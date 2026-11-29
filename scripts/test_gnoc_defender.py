@@ -206,7 +206,10 @@ class ReadChecks(unittest.TestCase):
                 return "ok", ""
         D.subprocess.Popen = P
         try:
-            with D.on_host("alice@192.0.2.10"):
+            # _run checks that ssh is installed before it builds the argv; this test is about the argv, so the
+            # check is answered here and the test does not depend on the machine having an ssh client
+            with D.on_host("alice@192.0.2.10"), \
+                    mock.patch.object(D.shutil, "which", lambda name, *a, **k: "/usr/bin/" + name):
                 D._run(["ss", "-H", "-tulpn"])
             self.assertEqual(seen["argv"][:2], ["ssh", "-o"])
             self.assertIn("BatchMode=yes", seen["argv"])
@@ -228,6 +231,56 @@ class Mode(unittest.TestCase):
 class Helper(unittest.TestCase):
     def setUp(self):
         self.h = _helper_module()
+        # The helper is a root tool: nothing in a test may reach the real ip/ss/nft. Lookups get a small fixed
+        # LAN (this host 10.0.0.5, gateway 10.0.0.1, no admin sessions); any other program is "not run" and
+        # recorded, so a refusal test that slipped through to nft fails loudly instead of touching a firewall.
+        self.calls = []
+
+        def fake_run(argv, inp=None):
+            self.calls.append(list(argv))
+            if argv[:3] == ["ip", "-j", "addr"]:
+                return 0, '[{"addr_info": [{"local": "10.0.0.5"}, {"local": "fe80::1%eth0"}]}]'
+            if argv[:2] == ["ip", "-4"]:
+                return 0, "default via 10.0.0.1 dev eth0"
+            if argv[:2] == ["ip", "-6"]:
+                return 0, ""
+            if argv[0] == "ss":
+                return 0, ""
+            return 99, f"test: {argv[0]} is never run"
+        self.h.run = fake_run
+
+    def _nft_calls(self):
+        return [c for c in self.calls if c and c[0] == "nft"]
+
+    def test_run_reports_a_missing_program_instead_of_raising(self):
+        h = _helper_module()
+        rc, txt = h.run(["gnoc-no-such-program-xyz"])
+        self.assertEqual(rc, 127)
+        self.assertIn("not found", txt)
+
+    def test_quarantine_refuses_when_own_addresses_cannot_be_read(self):
+        self.h.PROTECT_FILE = "/nonexistent/protect"
+        real = self.h.run
+        self.h.run = lambda argv, inp=None: (127, "ip: not found") if argv[0] == "ip" else real(argv, inp)
+        with self.assertRaises(SystemExit) as cm:
+            self.h.main(["quarantine", "10.0.0.250", "600"])
+        self.assertEqual(cm.exception.code, 3)
+        self.assertEqual(self._nft_calls(), [])
+
+    def test_quarantine_refuses_when_admin_sessions_cannot_be_listed(self):
+        self.h.PROTECT_FILE = "/nonexistent/protect"
+        real = self.h.run
+        self.h.run = lambda argv, inp=None: (1, "ss: broken") if argv[0] == "ss" else real(argv, inp)
+        with self.assertRaises(SystemExit) as cm:
+            self.h.main(["quarantine", "10.0.0.250", "600"])
+        self.assertEqual(cm.exception.code, 3)
+        self.assertEqual(self._nft_calls(), [])
+
+    def test_own_address_and_gateway_are_still_refused(self):
+        self.h.PROTECT_FILE = "/nonexistent/protect"
+        self._refused(["quarantine", "10.0.0.5", "600"])
+        self._refused(["quarantine", "10.0.0.1", "600"])
+        self.assertEqual(self._nft_calls(), [])
 
     def _refused(self, argv):
         with self.assertRaises(SystemExit) as cm:
@@ -262,6 +315,7 @@ class Helper(unittest.TestCase):
     def test_quarantine_rejects_a_malformed_mac_before_touching_nft(self):
         self.h.PROTECT_FILE = "/nonexistent/protect"
         self._refused(["quarantine", "10.0.0.250", "600", "aa:bb\nFAKE LOG LINE"])
+        self.assertEqual(self._nft_calls(), [])
 
     def test_isolation_keeps_the_admin_gateway_and_dns_paths(self):
         rules = self.h.isolation_script(["10.0.0.78", "10.0.0.1", "2601:db8::1"])

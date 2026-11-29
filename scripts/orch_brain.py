@@ -1397,7 +1397,7 @@ def follow_up_lane(d, program, done):
     import shutil
     shutil.copy(harness, os.path.join(lanedir, "p.py"))
     with open(os.path.join(lanedir, "BRIEF.md"), "w") as f:
-        f.write(f"# {lane} (written by orch-brain, {LAST_CALL.get("model") or current_model()})\n\n{brief}\n\n"
+        f.write(f"# {lane} (written by orch-brain, {LAST_CALL.get('model') or current_model()})\n\n{brief}\n\n"
                 "HARNESS (every request goes through it; it refuses out-of-scope hosts and saves raw/<TAG>.req/.resp):\n"
                 f"  HUNT_TARGET={program} N=1500 /usr/bin/python3 {lanedir}/p.py <TAG> GET '<URL>'\n"
                 "Fire each PROBES.txt line once, GET only, then record a STATUS.md table: | TAG | GET | URL | status | length |.\n"

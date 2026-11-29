@@ -964,12 +964,19 @@ class RealTurnsRunEndToEnd(Root):
         subprocess.run(["git", "-C", self.tmp, "commit", "-qm", "init"], check=True, env=env, capture_output=True)
         self.saved_g = (G.SKIP_PERMS[0], G.resolve, G.llm_chat, G.say)
         G.SKIP_PERMS[0] = True
+        # sudo "needs a password" in every scripted turn, whatever this machine says. With SKIP_PERMS on, the sudo
+        # gate is the only hold on a scripted `sudo ...`, and it reads the real host: on a machine with
+        # passwordless sudo (a CI runner, root in a container) these tests ran `sudo sysctl -w ...` for real and
+        # then failed because nothing was held. A test never changes the machine it runs on.
+        self.saved_sudo = list(G._SUDO_OK)
+        G._SUDO_OK[:] = [False]
         G.resolve = lambda role, quiet=False: ("smoke-model", "local")
         self.said = []
         G.say = lambda *a, **k: self.said.append(" ".join(str(x) for x in a))
 
     def tearDown(self):
         G.SKIP_PERMS[0], G.resolve, G.llm_chat, G.say = self.saved_g
+        G._SUDO_OK[:] = self.saved_sudo
         super().tearDown()
 
     @staticmethod

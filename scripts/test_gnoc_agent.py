@@ -3263,6 +3263,10 @@ class MalwareAnalysis(unittest.TestCase):
 
     def test_yara_inline_rule(self):
         import gnoc_malware as M
+        try:
+            import yara  # noqa: F401
+        except ImportError:
+            self.skipTest("yara-python is not installed (optional extra, see requirements.txt)")
         tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".bin")
         tmp.write(b"\x7fELF" + b"\x00" * 100)
         tmp.close()

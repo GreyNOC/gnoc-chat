@@ -422,7 +422,7 @@ def _parallel(funcs, max_workers, timeouts=None):
             with _cancel_scope(*parent, cancels[i]):
                 try:
                     r = ctxs[i].run(funcs[i])  # ECON: the caller's context (acting_as bot) rides into the slot
-                except BaseException as e:  # noqa: carried back in the slot, never swallowed silently
+                except BaseException as e:  # noqa: BLE001 - carried back in the slot, never swallowed silently
                     r = e
             with lock:
                 if i not in abandoned:

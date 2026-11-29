@@ -24,6 +24,9 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
 - Phase 11 (`repo-quality`): public repo intake for `/repo` and `--repo` (shallow cached clone, credential
   URL refusal, origin-checked reuse), and a repo map that cannot read through a symlink out of the repo,
   cannot be taken down by one generated file, and no longer calls a timed-out search "not found".
+- Production hardening (`claude/project-thread-lo3o99`, 2026-11-29): CI, patched dependencies, private key-file
+  writes, a fail-closed defender helper, config validation in `gnoc doctor`, tests that pass on any machine,
+  and SECURITY/CONTRIBUTING/CHANGELOG. See `docs/plans/production-hardening.md`.
 
 Design ideas for the Hermes-parity work were taken from the documentation and source of Nous Research's Hermes
 Agent (MIT). No Hermes code was copied.
