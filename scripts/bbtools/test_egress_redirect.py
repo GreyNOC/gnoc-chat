@@ -49,7 +49,11 @@ class _B(http.server.BaseHTTPRequestHandler):
 
 
 A = http.server.HTTPServer(("127.0.0.1", 0), _A)
-B = http.server.HTTPServer(("127.0.0.2", 0), _B)
+try:
+    B = http.server.HTTPServer(("127.0.0.2", 0), _B)
+except OSError as _e:    # macOS loopback only answers 127.0.0.1
+    A.server_close()
+    raise unittest.SkipTest(f"cannot bind the off-scope host 127.0.0.2 here ({_e})")
 PORT_A, PORT_B = A.server_address[1], B.server_address[1]
 for _srv in (A, B):
     threading.Thread(target=_srv.serve_forever, daemon=True).start()

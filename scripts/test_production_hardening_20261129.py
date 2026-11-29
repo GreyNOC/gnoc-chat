@@ -292,7 +292,11 @@ class RequirementsArePinnedHashedAndPatched(unittest.TestCase):
     FLOORS = {"requests": (2, 33, 1), "pygments": (2, 20, 0)}
 
     def setUp(self):
-        with open(os.path.join(ROOT, "requirements.txt"), encoding="utf-8") as fh:
+        # the release keeps it at the root; the workspace it is built from keeps it with the release templates
+        path = os.path.join(ROOT, "requirements.txt")
+        if not os.path.exists(path):
+            path = os.path.join(ROOT, "scripts", "gnoc_release_files", "requirements.txt")
+        with open(path, encoding="utf-8") as fh:
             self.text = fh.read()
         self.pins = dict((m.group(1).lower(), m.group(2)) for m in
                          re.finditer(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+)", self.text, re.M))
