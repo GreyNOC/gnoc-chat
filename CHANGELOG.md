@@ -19,6 +19,8 @@ Details, security impact and rollback: `docs/plans/production-hardening.md`.
   f-string intact, and the source reads `GNOC_WORKSPACE` itself.
 - The CI suite now skips, with a reason, the tests that need tools a stock runner lacks (ffmpeg, Pillow and
   numpy, a second loopback address on macOS) instead of failing on them.
+- The macOS test row is advisory (it runs and reports, it cannot block): the suite still assumes Linux in places
+  and hung there on its first full run. Linux on Python 3.10, 3.12 and 3.13 is the gate.
 
 ### Security
 
