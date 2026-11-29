@@ -48,7 +48,7 @@ jobs:
         os: [ubuntu-24.04]
         python: ["3.10", "3.12", "3.13"]
         include:
-          - os: macos-14
+          - os: macos-latest   # the label GitHub keeps current; a pinned macos-NN is retired and cancels at once
             python: "3.12"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
