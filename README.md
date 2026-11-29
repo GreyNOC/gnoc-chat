@@ -847,6 +847,12 @@ naming a real program's unreported findings. A fresh install starts with an empt
 Only point gnoc at systems you own or have written permission to test. The approval and scope checks
 help you stay inside those limits. They do not set them for you.
 
+## Report a security problem, or contribute
+
+Report a vulnerability privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue.
+To work on gnoc itself, [CONTRIBUTING.md](CONTRIBUTING.md) has the setup and the one command (`ci/check.sh`)
+that runs the same checks as CI. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
+
 ## License
 
 MIT. See [LICENSE](LICENSE). Contributors are listed in [CREDITS.md](CREDITS.md).
