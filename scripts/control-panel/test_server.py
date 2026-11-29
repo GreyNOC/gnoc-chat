@@ -4,6 +4,12 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(__file__))
 os.environ.pop("CONTROL_PANEL_ALLOW_SHELL", None)
+try:
+    import flask  # noqa: F401,E402
+except ImportError:
+    # Flask is an optional extra (the control panel only), not in requirements.txt: without it the whole suite
+    # used to stop at collection. Skipped, and pytest's summary counts it, so it is never silent.
+    raise unittest.SkipTest("flask is not installed (optional: control panel only)")
 import server  # noqa: E402
 
 GOOD = {"Host": "127.0.0.1:8787", "X-Panel-Token": server.PANEL_TOKEN}

@@ -8,6 +8,7 @@ with TERMUX_VERSION / PREFIX in a temp directory, and every subprocess that woul
 """
 import contextlib
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -209,8 +210,11 @@ class Installer(unittest.TestCase):
         self.assertIn("pkg install cronie termux-services", out)
         self.assertNotIn("sudo", out)
         self.assertNotRegex(out, r"\bapt\b")
-        self.assertNotIn("/usr/local", out)
-        self.assertNotIn("/opt", out)
+        # the interpreter running this test is wherever this machine keeps it (/usr/local/bin in a container,
+        # /opt/hostedtoolcache on a CI runner): the installer echoing PYTHON=<that> is not a non-Termux path choice
+        paths = re.sub(r"PYTHON=\S+", "PYTHON=<this python>", out)
+        self.assertNotIn("/usr/local", paths)
+        self.assertNotIn("/opt", paths)
         actions = [ln.split("[dry run] ", 1)[1] for ln in out.splitlines() if "[dry run] " in ln]
         self.assertTrue(any(a.startswith("ln -sf ") and a.endswith(os.path.join(prefix, "bin", "gnoc"))
                             for a in actions), actions)

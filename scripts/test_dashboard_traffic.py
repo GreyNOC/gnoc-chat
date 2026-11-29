@@ -216,6 +216,15 @@ class OfficeTailer(unittest.TestCase):
         self.assertEqual(len(set(delivered)), 20 * 30)
 
 
+def _has_flask():
+    try:
+        import flask  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+@unittest.skipUnless(_has_flask(), "flask is not installed (optional: control panel only)")
 class PanelWindow(unittest.TestCase):
     """control panel /api/traffic: the asked-for window must come back whole, however busy the minute was."""
 
