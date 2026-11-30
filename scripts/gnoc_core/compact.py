@@ -292,6 +292,15 @@ def _compact(msgs, ctx_tokens, keep_from=None, overhead=0, hunt=True, lineage=No
             while limit - first > 0 and msgs[first]["role"] == "tool":
                 dropped.append(msgs.pop(first))
                 limit -= 1
+    if dropped:
+        # The inner drain STOPS at the boundary, so a boundary that falls on the assistant call itself left
+        # the call dropped and its results behind as `role: "tool"` messages with no parent. Every
+        # OpenAI-format template (and Ollama's) then refuses the WHOLE history, on every later request: the
+        # conversation is not damaged for a turn, it is dead. A result whose call is gone is worthless, so
+        # it goes with it, folded into the notes beside the call it answered.
+        while first < len(msgs) and msgs[first].get("role") == "tool":
+            dropped.append(msgs.pop(first))
+            limit -= 1
     shift = -len(dropped)
     old_note = msgs[start]["content"] if has_note else ""
     seg, archive_err = 0, None

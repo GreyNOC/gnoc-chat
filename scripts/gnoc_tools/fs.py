@@ -2,6 +2,7 @@
 import contextlib as _contextlib
 import os as _os
 import re as _re
+import stat as _stat
 import threading as _threading
 
 from gnoc_core.runtime import bind
@@ -49,8 +50,46 @@ def _exact_out(text, nl):
 
 
 def _write_exact(p, exact):
-    with open(p, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
-        f.write(exact)
+    """Write `exact` to p so a failed write never empties the file, and the file keeps its mode.
+
+    `open(p, "w")` truncates BEFORE the first new byte exists: a full disk (or a kill between the open and
+    the write) left the user's file at 0 bytes with the old text gone. gnoc_core.util._atomic_json already
+    stages a sibling temp and os.replace()s it for exactly this reason; the tools that write the user's own
+    source code did not. The temp lives beside the file, so the replace is atomic on the same filesystem.
+    A directory that refuses the temp (a read-only dir round a writable file) falls back to the old in-place
+    write: that path can fail exactly as it used to, and nothing else does.
+    """
+    # open(p, "w") wrote through a symlink; os.replace() would DELETE the link and put a plain file in its
+    # place. Resolve first, so a linked file keeps its link and the temp lands beside the real file (the
+    # same filesystem, which is what makes the replace atomic).
+    p = _os.path.realpath(str(p))
+    mode = None
+    try:
+        mode = _stat.S_IMODE(_os.stat(p).st_mode)
+    except OSError:
+        mode = None            # a new file: let the umask decide, as open() did
+    tmp = f"{p}.{_os.getpid()}.{_threading.get_ident()}.tmp"
+    fd = None
+    try:
+        fd = _os.open(tmp, _os.O_WRONLY | _os.O_CREAT | _os.O_TRUNC, 0o666 if mode is None else mode)
+    except OSError:
+        with open(p, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+            f.write(exact)
+        return
+    try:
+        with _os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+            fd = None          # the with-block owns it now
+            f.write(exact)
+        if mode is not None:
+            _os.chmod(tmp, mode)    # os.open's mode is filtered by the umask; the file's own must survive
+        _os.replace(tmp, p)
+    except BaseException:
+        if fd is not None:
+            with _contextlib.suppress(OSError):
+                _os.close(fd)
+        with _contextlib.suppress(OSError):
+            _os.remove(tmp)
+        raise
 
 
 READ_LINE_MAX = 400   # a longer line is shown cut, WITH a marker saying so (it used to be cut silently)
