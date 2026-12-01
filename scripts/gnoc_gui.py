@@ -51,12 +51,46 @@ WIN = os.name == "nt"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)|[\x00-\x08\x0b-\x1f]")
 IDLE_EXIT_S = 60          # default-browser mode: end when the page has not polled for this long
 POLL_WAIT_S = 20
+APPROVAL_SHOW = 20000     # characters of an approval question the window shows; a longer one says it was cut
+MAX_BODY = 1 << 20
+
+# Characters that change what an approval question LOOKS like without being visible themselves: C0/C1 controls (a
+# carriage return let "Remove-Item -Recurse $HOME\rGet-ChildItem" show as just "Get-ChildItem"), bidi overrides and
+# isolates (Trojan Source: the text renders in a different order than it runs), zero-width and invisible format
+# characters, the line/paragraph separators, and Unicode tag characters. In an approval each one is shown as a
+# visible <U+XXXX> marker instead (GUI security pass, 2026-12-01).
+_HIDDEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e"
+                     "\u2060-\u2064\u2066-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb"
+                     "\U000e0000-\U000e007f]")
+_NAMES = {"\r": "CR", "\x1b": "ESC", "\x00": "NUL", "\x08": "BS", "\x7f": "DEL"}
 
 
 def _clean(text):
     """Terminal output as plain text: colours and cursor moves dropped, carriage-return redraws collapsed."""
     text = ANSI.sub(lambda m: "\n" if m.group(0) == "\n" else ("" if m.group(0) != "\r" else "\r"), str(text))
     return "\n".join(line.rsplit("\r", 1)[-1] for line in text.split("\n"))
+
+
+def _visible(text, limit=APPROVAL_SHOW):
+    """An approval question exactly as it will run, for the window: nothing interpreted, nothing hidden.
+
+    _clean() is right for progress output (it applies colour codes and carriage-return redraws the way a terminal
+    would) and wrong for a question the user says yes to, because applying them is how text gets hidden. Here every
+    control or invisible character becomes a visible <CR> / <U+202E> marker, and a question longer than the window
+    shows says so. -> (text, warnings)."""
+    text = str(text).replace("\r\n", "\n")
+    warn = []
+    found = sorted({m.group(0) for m in _HIDDEN.finditer(text)})
+    if found:
+        names = ", ".join(_NAMES.get(c) or f"U+{ord(c):04X}" for c in found[:8])
+        warn.append(f"This request contains hidden or control characters ({names}). They are shown as <...> "
+                    "markers below. Deny unless you expected them.")
+        text = _HIDDEN.sub(lambda m: "<" + (_NAMES.get(m.group(0)) or f"U+{ord(m.group(0)):04X}") + ">", text)
+    if "[TRUNCATED:" in text or len(text) > limit:
+        warn.append("This request is longer than the window shows. Deny unless you know the whole request.")
+    if len(text) > limit:
+        text = text[:limit] + f"\n[TRUNCATED: {len(text) - limit} more characters not shown]"
+    return text, warn
 
 
 class _Stream(io.TextIOBase):
@@ -102,6 +136,14 @@ class Hub:
         self.last_poll = time.monotonic()
         self._last_progress = 0.0
         self._load_lock = threading.RLock()
+
+        def ask(tool, detail):
+            return self.approver(tool, detail)
+        # the window has room for the whole question (gnoc_core.approval._remote_answer cuts to detail_limit and
+        # says when it did; a phone keeps its 1500 characters and 12 diff rows)
+        ask.detail_limit = APPROVAL_SHOW
+        ask.preview_rows = 400
+        self.ask = ask
 
     # ------------------------------------------------------------------ events
     def emit(self, kind, **data):
@@ -151,7 +193,7 @@ class Hub:
         if self.agent is None:
             self.agent = self.G.Agent(interactive=False)
             self.agent.ctx.remote_denied = frozenset()
-        self.agent.ctx.remote_approver = self.approver
+        self.agent.ctx.remote_approver = self.ask
         return self.agent
 
     def approver(self, tool, detail):
@@ -159,7 +201,9 @@ class Hub:
         aid = secrets.token_hex(4)
         ev = threading.Event()
         self.pending[aid] = [ev, False]
-        self.emit("approval", id=aid, tool=str(tool), detail=_clean(detail)[:4000])
+        shown, warn = _visible(detail)
+        tool, twarn = _visible(tool, 200)
+        self.emit("approval", id=aid, tool=tool, detail=shown, warn=warn + twarn)
         ev.wait()
         return self.pending.pop(aid, [None, False])[1] is True
 
@@ -362,6 +406,28 @@ def _cloud_setup(G, provider, key):
 
 
 # ---------------------------------------------------------------------- side windows: gnoc code, terminal chat
+def _wt_escape(arg):
+    """Windows Terminal reads `;` anywhere on its command line as "start another tab/pane here", so a folder named
+    `a ; new-tab calc` opened a second command. `\\;` is its escape for a literal semicolon."""
+    return str(arg).replace(";", "\\;")
+
+
+def _applescript_string(text):
+    """`text` as an AppleScript string literal body: a `"` or `\\` in a folder name used to end the literal and
+    let the rest of the name run as AppleScript (`do shell script ...`)."""
+    return str(text).replace("\\", "\\\\").replace('"', '\\"')
+
+
+def code_folder(folder):
+    """The folder for `gnoc code <folder>` from the page, or None. Only an existing directory, made absolute, so it
+    can never start with "-" and be read as an option of gnoc code or OpenCode."""
+    folder = str(folder or "").strip()
+    if not folder or "\x00" in folder or len(folder) > 4096:
+        return None
+    folder = os.path.abspath(os.path.expanduser(folder))
+    return folder if os.path.isdir(folder) else None
+
+
 def open_console(args, cwd=None):
     """Run `gnoc <args>` in a console window of its own. Returns a line for the page."""
     gnoc = os.path.join(HERE, "gnoc")
@@ -371,12 +437,13 @@ def open_console(args, cwd=None):
         if WIN:
             wt = shutil.which("wt")
             if wt:
-                subprocess.Popen([wt, "new-tab", "--title", title] + argv, cwd=cwd)
+                subprocess.Popen([wt, "new-tab", "--title", _wt_escape(title)] + [_wt_escape(a) for a in argv],
+                                 cwd=cwd)
             else:
                 subprocess.Popen(argv, cwd=cwd, creationflags=subprocess.CREATE_NEW_CONSOLE)
             return f"opened {title} in a new window"
         if sys.platform == "darwin":
-            script = " ".join(_sh_quote(x) for x in argv)
+            script = _applescript_string(" ".join(_sh_quote(x) for x in argv))
             subprocess.Popen(["osascript", "-e", f'tell application "Terminal" to do script "{script}"'])
             return f"opened {title} in Terminal"
         for term in ("x-terminal-emulator", "gnome-terminal", "konsole", "xterm"):
@@ -456,7 +523,25 @@ def open_window(url):
 
 
 # ---------------------------------------------------------------------- HTTP
+def _same(given, token):
+    """Constant-time token check that cannot raise: compare_digest on str refuses non-ASCII, which turned a header
+    like "X-Gnoc-Token: é" into an unhandled exception instead of a 403."""
+    try:
+        return secrets.compare_digest(str(given).encode("utf-8", "surrogateescape"), token.encode())
+    except (TypeError, ValueError):
+        return False
+
+
+def _csp(nonce):
+    # Only this response's own <script nonce> runs: model output that ever slipped past esc() could not run script
+    # ('unsafe-inline' allowed any injected handler). Nothing loads from anywhere but this server.
+    return (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:; "
+            "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
 def make_handler(hub, token, host_ok):
+    origins_ok = {"http://" + h for h in host_ok}
+
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "gnoc-gui"
 
@@ -464,14 +549,30 @@ def make_handler(hub, token, host_ok):
             return
 
         def _ok_origin(self):
-            return self.headers.get("Host", "") in host_ok
+            """The Host must be the one this server was started on (DNS rebinding), and a browser that says where
+            the request came from must say it came from this page (any other site, tab or frame is refused even
+            before the token is looked at)."""
+            if self.headers.get("Host", "") not in host_ok:
+                return False
+            origin = self.headers.get("Origin")
+            if origin is not None and origin not in origins_ok:
+                return False
+            site = self.headers.get("Sec-Fetch-Site")
+            return site is None or site in ("same-origin", "none")
+
+        def _headers(self, ctype, length):
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(length))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")   # the page's URL carries the token
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("Cross-Origin-Opener-Policy", "same-origin")
 
         def _json(self, code, obj):
             body = json.dumps(obj).encode()
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(body)))
+            self._headers("application/json", len(body))
             self.end_headers()
             self.wfile.write(body)
 
@@ -481,20 +582,17 @@ def make_handler(hub, token, host_ok):
             if not self._ok_origin():
                 return self._json(403, {"error": "host"})
             if u.path == "/":
-                if not secrets.compare_digest(q.get("t", [""])[0], token):
+                if not _same(q.get("t", [""])[0], token):
                     return self._json(403, {"error": "token"})
-                body = PAGE.replace("__TOKEN__", token).encode()
+                nonce = secrets.token_urlsafe(18)
+                body = PAGE.replace("__TOKEN__", token).replace("__NONCE__", nonce).encode()
                 self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Security-Policy",
-                                 "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                                 "img-src data:; connect-src 'self'; frame-ancestors 'none'")
-                self.send_header("Content-Length", str(len(body)))
+                self._headers("text/html; charset=utf-8", len(body))
+                self.send_header("Content-Security-Policy", _csp(nonce))
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            if not secrets.compare_digest(self.headers.get("X-Gnoc-Token", ""), token):
+            if not _same(self.headers.get("X-Gnoc-Token", ""), token):
                 return self._json(403, {"error": "token"})
             if u.path == "/api/setup":
                 try:
@@ -512,11 +610,21 @@ def make_handler(hub, token, host_ok):
             return self._json(404, {"error": "not found"})
 
         def do_POST(self):
-            if not self._ok_origin() or not secrets.compare_digest(self.headers.get("X-Gnoc-Token", ""), token):
+            if not self._ok_origin() or not _same(self.headers.get("X-Gnoc-Token", ""), token):
                 return self._json(403, {"error": "token"})
             try:
-                n = min(int(self.headers.get("Content-Length") or 0), 1 << 20)
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            if n < 0 or n > MAX_BODY:
+                # a negative length used to reach rfile.read(-1), which reads until the client hangs up; an
+                # oversized one was cut to 1 MB and then failed as bad JSON anyway
+                self.close_connection = True
+                return self._json(413 if n > MAX_BODY else 400, {"error": "length"})
+            try:
                 data = json.loads(self.rfile.read(n) or b"{}")
+                if not isinstance(data, dict):
+                    raise ValueError("not an object")
             except (ValueError, OSError):
                 return self._json(400, {"error": "bad json"})
             path = urllib.parse.urlsplit(self.path).path
@@ -534,7 +642,10 @@ def make_handler(hub, token, host_ok):
             if path == "/api/open":
                 which = data.get("what")
                 if which == "code":
-                    folder = str(data.get("folder") or "").strip()
+                    raw = str(data.get("folder") or "").strip()
+                    folder = code_folder(raw)
+                    if raw and not folder:
+                        return self._json(200, {"result": "that folder does not exist; open a project folder first"})
                     args = ["code"] + ([folder] if folder else [])
                     return self._json(200, {"result": open_console(args)})
                 if which == "chat":
@@ -627,7 +738,8 @@ overflow:auto;background:var(--code);padding:8px;border-radius:6px;font:12px/1.4
 .live{font:12px/1.4 Consolas,monospace;color:var(--muted);white-space:pre-wrap;max-height:220px;overflow:auto;
 border-left:3px solid var(--accent);padding:6px 10px;background:var(--panel);border-radius:0 8px 8px 0}
 .appr{border:1px solid var(--warn);border-radius:10px;padding:10px 14px;background:var(--panel)}
-.appr pre{white-space:pre-wrap;font:12px/1.4 Consolas,monospace;background:var(--code);padding:8px;
+.appr .warn{color:var(--bad);font-weight:600;margin:6px 0}
+.appr pre{unicode-bidi:plaintext;white-space:pre-wrap;font:12px/1.4 Consolas,monospace;background:var(--code);padding:8px;
 border-radius:6px;max-height:260px;overflow:auto}.appr .row{display:flex;gap:8px;margin-top:8px}
 .onboard h2{margin:0 0 4px;font-size:20px}.onboard h3{margin:0 0 6px;font-size:15px}
 .cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}
@@ -693,7 +805,7 @@ Anything it wants to run or change asks you first, right here. Type <code>/help<
 <footer><div class="wrap"><textarea id="box" rows="1" placeholder="Message gnoc  (Enter sends, Shift+Enter: new line)"></textarea>
 <button id="send" class="primary">Send</button><button id="stop" class="bad" hidden>Stop</button></div>
 <div class="hint">Approvals appear in the conversation. Closing the window ends this session; the conversation is saved.</div></footer>
-<script>
+<script nonce="__NONCE__">
 const T="__TOKEN__";let last=0,busy=false,live=null,onRepo=()=>{};
 const $=id=>document.getElementById(id),log=$("log"),main=$("main"),box=$("box");
 function esc(s){return s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
@@ -712,7 +824,8 @@ function handle(e){
   const d=add("msg"+(e.kind==="error"?" err":""),e.mono?"<pre class=out>"+esc(e.text)+"</pre>":md(e.text));
   if(e.log&&e.log.trim()&&e.log.trim()!==e.text.trim()){const x=document.createElement("details");
    x.innerHTML="<summary>What gnoc did</summary><pre>"+esc(e.log)+"</pre>";d.appendChild(x)}}
- else if(e.kind==="approval"){const d=add("appr","<b>Allow "+esc(e.tool)+"?</b><pre>"+esc(e.detail)+
+ else if(e.kind==="approval"){const d=add("appr","<b>Allow "+esc(e.tool)+"?</b>"+(e.warn||[]).map(w=>
+  "<div class=warn>\u26a0 "+esc(w)+"</div>").join("")+"<pre>"+esc(e.detail)+
   "</pre><div class=row><button class=ok>Allow</button><button class=bad>Deny</button></div>");d.id="a-"+e.id;
   const [y,n]=d.querySelectorAll("button");y.onclick=()=>api("/api/approve",{id:e.id,yes:true});
   n.onclick=()=>api("/api/approve",{id:e.id,yes:false});document.title="gnoc chat: approval needed"}

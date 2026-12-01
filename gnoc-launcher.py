@@ -98,11 +98,27 @@ def _junction(link, target):
             else:
                 os.remove(link)
         if WIN:
-            subprocess.run(["cmd", "/c", "mklink", "/J", link, target], capture_output=True)
+            _make_junction(target, link)
         else:
             os.symlink(target, link)
     except OSError:
         pass
+
+
+def _make_junction(target, link):
+    """A directory junction without a shell. `cmd /c mklink /J <link> <target>` let cmd re-read both paths, so a
+    profile folder with `&`, `|` or `^` in its name (C:\\Users\\a&b) ran the rest as a command. The stdlib's
+    _winapi.CreateJunction makes the same junction with no command line at all; mklink stays only as the fallback
+    for a Python without it, with the characters cmd would act on refused."""
+    try:
+        import _winapi
+        _winapi.CreateJunction(target, link)
+        return
+    except (ImportError, AttributeError):
+        pass
+    if any(c in link + target for c in '&|<>^%!"\r\n'):
+        return
+    subprocess.run(["cmd", "/c", "mklink", "/J", link, target], capture_output=True)
 
 
 def ensure_workspace(py, ws):

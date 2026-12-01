@@ -57,6 +57,21 @@ static int run(const wchar_t *exe, const wchar_t *cmdline, int wait) {
     return (int)code;
 }
 
+/* "rmdir /s /q <path>" through the system's own cmd.exe. CreateProcess with no application name searches the
+ * folder this program was started from FIRST, so a cmd.exe sitting next to gnoc-chat-portable.exe in Downloads
+ * ran instead of Windows' (binary planting, CWE-427; GUI security pass 2026-12-01). The full System32 path has no
+ * search at all. */
+static void remove_tree(const wchar_t *path) {
+    wchar_t sys[MAX_PATH], cmdexe[MAX_PATH + 16], cmd[MAX_PATH * 6];
+    UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+    if (!n || n >= MAX_PATH) return;
+    _snwprintf(cmdexe, MAX_PATH + 16, L"%ls\\cmd.exe", sys);
+    cmdexe[MAX_PATH + 15] = 0;
+    _snwprintf(cmd, MAX_PATH * 6, L"\"%ls\" /d /c rmdir /s /q \"%ls\" 2>nul", cmdexe, path);
+    cmd[MAX_PATH * 6 - 1] = 0;
+    run(cmdexe, cmd, 1);
+}
+
 /* Unpack the payload into dir (once): payload.zip -> tar -xf -> a "complete" marker written last, so an unpack
  * that was cut short is redone next time instead of half-used. */
 static int unpack(const wchar_t *dir) {
@@ -72,8 +87,7 @@ static int unpack(const wchar_t *dir) {
     if (!data || !size) { fail(L"the program inside this copy cannot be read", NULL); return 1; }
 
     _snwprintf(tmpdir, MAX_PATH * 2, L"%ls.unpacking", dir);
-    _snwprintf(cmd, MAX_PATH * 6, L"cmd.exe /c rmdir /s /q \"%ls\" 2>nul", tmpdir);
-    run(NULL, cmd, 1);
+    remove_tree(tmpdir);
     if (!CreateDirectoryW(tmpdir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
         fail(L"cannot create the folder", tmpdir);
         return 1;
@@ -111,8 +125,7 @@ static int unpack(const wchar_t *dir) {
     DeleteFileW(zip);
     if (code != 0) { fail(L"unpacking failed", tmpdir); return 1; }
 
-    _snwprintf(cmd, MAX_PATH * 6, L"cmd.exe /c rmdir /s /q \"%ls\" 2>nul", dir);
-    run(NULL, cmd, 1);
+    remove_tree(dir);
     if (!MoveFileExW(tmpdir, dir, MOVEFILE_WRITE_THROUGH)) { fail(L"cannot finish unpacking into", dir); return 1; }
     f = CreateFileW(marker, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
@@ -121,6 +134,8 @@ static int unpack(const wchar_t *dir) {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline_unused, int show) {
     (void)inst; (void)prev; (void)cmdline_unused; (void)show;
+    /* DLLs this program loads later come from System32 only, never from the download folder it runs from */
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     wchar_t base[MAX_PATH * 2], dir[MAX_PATH * 2], exe[MAX_PATH * 2];
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH * 2);
     if (!n || n >= MAX_PATH * 2) { fail(L"LOCALAPPDATA is not set", NULL); return 1; }
