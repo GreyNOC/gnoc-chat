@@ -37,6 +37,11 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   `/resume` and `/fork` show the conversation they switch to; a cloud key that fails its check no longer replaces
   the key that worked; setup, folder and New chat clicks during a turn say why they wait instead of doing nothing;
   `--port` errors are a message, not a traceback.
+- No terminal windows flashing up: the gnoc engine on Windows runs under python.exe with a hidden console (it used
+  to run detached or under pythonw, so every nvidia-smi / llama-server it started opened a window of its own), the
+  gnoc window starts its programs hidden too, and the engine's logon task runs without a window. Both uninstallers
+  now run `windows/cleanup.ps1`, which stops the engine and the window and removes the `gnoc-engine` logon task;
+  it leaves the desktop-link setups alone. An engine left running after an uninstall kept flashing a terminal.
 - CI: a blocking Windows job installs the package from the zip, runs `gnoc help` and the window's server end to
   end, and keeps the zip as a build artifact; the full suite runs on Windows as advisory, like macOS.
   `scripts/tools/build_windows_zip.py` builds the package.
