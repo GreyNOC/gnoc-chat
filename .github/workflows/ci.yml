@@ -83,7 +83,7 @@ jobs:
   windows:
     name: Native Windows (install, CLI, window)
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     # Blocking: the native Windows package must install with no WSL and its CLI and window must start.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -99,8 +99,40 @@ jobs:
       - name: Windows compat layer and the desktop window's server
         working-directory: scripts
         run: python -m pytest -q -p no:cacheprovider test_gnoc_compat_windows.py test_gnoc_gui.py
-      - name: Build the Windows package
-        run: python scripts/tools/build_windows_zip.py --out dist
+      - name: Build the release (installer, portable .exe, zip; unsigned on CI)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tools/build_windows_release.ps1 -Out dist
+      - name: The installer installs silently, per user, and its gnoc.exe runs
+        env:
+          GNOC_NO_UPDATE_CHECK: "1"
+        run: |
+          $setup = Get-ChildItem dist/*-setup.exe | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TASKS=addtopath' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "setup.exe failed ($($p.ExitCode))" }
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\gnoc chat'
+          $helpOut = & (Join-Path $app 'gnoc.exe') help; $helpOut | Select-Object -First 3
+          if ($LASTEXITCODE -ne 0) { throw "installed gnoc.exe failed ($LASTEXITCODE)" }
+          $menu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\gnoc chat'
+          foreach ($n in 'gnoc chat.lnk', 'gnoc code.lnk', 'gnoc chat (terminal).lnk') {
+            if (-not (Test-Path (Join-Path $menu $n))) { throw "missing Start menu entry: $n" }
+          }
+          if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains $app) { throw "gnoc is not on PATH" }
+          $un = Get-ChildItem $app -Filter 'unins*.exe' | Select-Object -First 1
+          $p = Start-Process $un.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstall failed ($($p.ExitCode))" }
+          Start-Sleep 3
+          if (Test-Path (Join-Path $app 'gnoc.exe')) { throw "uninstall left gnoc.exe behind" }
+          if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $app) { throw "uninstall left gnoc on PATH" }
+      - name: The portable .exe unpacks and runs
+        env:
+          GNOC_NO_UPDATE_CHECK: "1"
+        run: |
+          $exe = Get-ChildItem dist/*-portable.exe | Select-Object -First 1
+          $p = Start-Process $exe.FullName -ArgumentList 'help' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "portable exe failed ($($p.ExitCode))" }
+          $v = (Get-Content VERSION).Trim()
+          $dir = Join-Path $env:LOCALAPPDATA "gnoc-chat\portable\$v"
+          if (-not (Test-Path (Join-Path $dir '.complete'))) { throw "the portable build did not unpack into $dir" }
+          if (-not (Test-Path (Join-Path $dir 'python\python.exe'))) { throw "no bundled Python in $dir" }
       - name: Install it from the zip, as a user would (no WSL, no admin)
         run: |
           $zip = Get-ChildItem dist/*-windows.zip | Select-Object -First 1
@@ -113,7 +145,7 @@ jobs:
           GNOC_NO_UPDATE_CHECK: "1"
         run: |
           $gnoc = Join-Path $env:LOCALAPPDATA 'gnoc-chat\bin\gnoc.cmd'
-          & $gnoc help | Select-Object -First 5
+          $helpOut = & $gnoc help; $helpOut | Select-Object -First 5
           if ($LASTEXITCODE -ne 0) { throw "gnoc help failed ($LASTEXITCODE)" }
           $menu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\gnoc chat'
           foreach ($n in 'gnoc chat (window).lnk', 'gnoc chat (terminal).lnk', 'gnoc code.lnk') {
@@ -147,7 +179,10 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: gnoc-chat-windows
-          path: dist/*-windows.zip
+          path: |
+            dist/*.exe
+            dist/*-windows.zip
+            dist/SHA256SUMS.txt
           retention-days: 14
 
   secrets:

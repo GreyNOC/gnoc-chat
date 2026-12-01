@@ -6,6 +6,7 @@ install-windows.cmd. The layout is what gnoc_update._unpack_zip accepts: one top
 forward slashes, no links, no absolute or `..` paths, and install-windows.ps1 at its root.
 
     python scripts/tools/build_windows_zip.py [--out DIR]
+    python scripts/tools/build_windows_zip.py --folder DIR    the same files copied into DIR (the bundled build's app\\)
 
 The files are the ones git tracks (so a stray local file never ships), minus CI-only folders. Signing and the
 release manifest are the release builder's job; this makes the package it signs.
@@ -46,7 +47,22 @@ def build(out_dir):
     return dest, len(names)
 
 
+def copy_to(folder):
+    import shutil
+    n = 0
+    for name, path in tracked_files():
+        dest = os.path.join(folder, *name.split("/"))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copy2(path, dest)
+        n += 1
+    return n
+
+
 def main(argv):
+    if "--folder" in argv:
+        folder = os.path.abspath(argv[argv.index("--folder") + 1])
+        print(f"{folder}  ({copy_to(folder)} files)")
+        return 0
     out_dir = os.path.join(ROOT, "dist")
     if "--out" in argv:
         out_dir = os.path.abspath(argv[argv.index("--out") + 1])

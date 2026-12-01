@@ -71,10 +71,18 @@ If macOS says the file "cannot be opened because it is from an unidentified deve
 it and choose **Open**, then **Open** again. You can also open Terminal in the folder and run
 `bash install.sh`.
 
-**Windows 10 and 11**: `gnoc-chat-<version>-windows.zip`
+**Windows 10 and 11**: `gnoc-chat-<version>-setup.exe` (installer) or `gnoc-chat-<version>-portable.exe`
 
-Right-click the zip and choose **Extract All**, open the folder, and double-click
-**install-windows.cmd**.
+- **Installer**: double-click `gnoc-chat-<version>-setup.exe`. It installs for your user only (no administrator
+  rights), with its own Python inside, so there is nothing else to install first. When it finishes, gnoc chat
+  opens and asks one question: a **free model on this PC** (it picks one that fits your machine and downloads it)
+  or a **cloud model** (pick the provider, paste your API key). Then you are chatting. Uninstall from Settings >
+  Apps, like any program; your settings in `%USERPROFILE%\.gnoc` stay.
+- **Portable**: `gnoc-chat-<version>-portable.exe` is the same program in one file. Double-click it and it opens;
+  nothing is installed (it unpacks itself once into `%LOCALAPPDATA%\gnoc-chat\portable`). From a terminal,
+  `gnoc-chat-<version>-portable.exe chat` (or `help`, `setup` ...) runs the command line instead.
+- **From the zip** (`gnoc-chat-<version>-windows.zip`, needs Python 3.10+ or offers to install it): right-click,
+  **Extract All**, double-click **install-windows.cmd**.
 
 It installs gnoc natively: no WSL, no administrator rights. One package gives you both ways in, and you
 can use either or both (same settings, same workspace in `%USERPROFILE%\.gnoc`):

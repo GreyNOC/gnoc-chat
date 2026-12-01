@@ -9,6 +9,9 @@ writes a `gnoc.cmd` that runs this file with the Python it found. This file:
   3. once a day asks gnoc_update.py whether a newer release is out (and hands over to its launcher),
   4. runs scripts/gnoc with the private environment's Python and every argument it was given.
 
+In the bundled Windows build (setup.exe / the portable .exe), gnoc.exe and gnoc-chat.exe run this file with the
+Python that ships beside them and set GNOC_BUNDLED=1: step 1 is skipped, the packages are already installed.
+
 It runs on every platform (the test suite checks it on Linux) but only Windows uses it. `gnoc gui` opens the
 desktop window (scripts/gnoc_gui.py) instead of the terminal chat.
 """
@@ -134,13 +137,18 @@ def maybe_update(py, argv):
 
 
 def main(argv):
+    if argv[:1] == ["__prepare"]:   # the installer's last step: workspace and first-run files, start nothing
+        os.environ["GNOC_LAUNCHER_PREPARE"] = "1"
+        argv = argv[1:]
     if argv[:1] == ["update"]:
         return subprocess.call([sys.executable, os.path.join(APP, "scripts", "gnoc_update.py"), "update"] + argv[1:])
     venv = os.environ.get("GNOC_VENV") or os.path.join(DATA, "venv")
     ws = os.environ.setdefault("GNOC_WORKSPACE", os.path.join(os.path.expanduser("~"), ".gnoc"))
     os.environ["GNOC_WS"] = ws
     os.environ.setdefault("GNOC_ALLOW_STOCK", "1")
-    py = ensure_venv(venv)
+    # The bundled build (gnoc.exe / gnoc-chat.exe, the installer and the portable .exe) carries its own Python with
+    # every package already installed: use it as it is, no private environment to build.
+    py = sys.executable if os.environ.get("GNOC_BUNDLED") == "1" else ensure_venv(venv)
     ensure_workspace(py, ws)
     if os.environ.get("GNOC_LAUNCHER_PREPARE") == "1":   # the installer: build everything now, start nothing
         return 0

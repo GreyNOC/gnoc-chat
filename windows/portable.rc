@@ -1,0 +1,4 @@
+// gnoc-chat-portable.exe: the icon, the version details, and the whole bundled build as one resource.
+1 ICON "gnoc.ico"
+#include "version.rc"
+PAYLOAD RCDATA "payload.zip"
