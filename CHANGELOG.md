@@ -31,6 +31,12 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   REQUIRE_SIGNED=true makes a tag build refuse to ship unsigned. A tag `v*` attaches the files to a draft GitHub release.
 - First run in the window: a setup panel (free local model sized to the PC, or a cloud provider + API key checked
   with one live call), then straight into the chat. `/setup` in the window reopens it.
+- Window fixes from an end-to-end QA pass: it no longer opens stuck on "starting gnoc" with Send hidden (and the
+  page now follows the server's busy flag on every poll); Stop is safe at any moment and stops claude workers like
+  Ctrl-C; `/help` and other long command output is shown whole (it was cut to its last 12,000 characters); New chat,
+  `/resume` and `/fork` show the conversation they switch to; a cloud key that fails its check no longer replaces
+  the key that worked; setup, folder and New chat clicks during a turn say why they wait instead of doing nothing;
+  `--port` errors are a message, not a traceback.
 - CI: a blocking Windows job installs the package from the zip, runs `gnoc help` and the window's server end to
   end, and keeps the zip as a build artifact; the full suite runs on Windows as advisory, like macOS.
   `scripts/tools/build_windows_zip.py` builds the package.
