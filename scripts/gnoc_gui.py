@@ -305,12 +305,10 @@ class Hub:
             set_repo(a, rest or "off")
             self._emit_repo()
             return _clean(out.text).strip() or "ok"
-        a._typed_line = line
-        try:
-            from gnoc_core.commands import handle_slash
-            handle_slash(a, line, {})
-        finally:
-            a._typed_line = None
+        # NOT marked as typed at gnoc's keyboard (agent._typed_line): the typed-only commands, /file above all, stay
+        # with the terminal chat, the one place that marker is set (test_gnoc_file_command holds that list)
+        from gnoc_core.commands import handle_slash
+        handle_slash(a, line, {})
         return out.text
 
     def _emit_repo(self):

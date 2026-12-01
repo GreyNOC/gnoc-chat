@@ -97,7 +97,7 @@ $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer
 $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vs) { throw "Visual Studio C++ tools not found" }
 $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
-$cl = '/nologo /O2 /W3 /DUNICODE /D_UNICODE'
+$cl = '/nologo /O2 /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS'
 @"
 @echo off
 call "$vcvars" >nul || exit /b 1
