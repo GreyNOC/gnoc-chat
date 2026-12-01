@@ -148,6 +148,7 @@ class Hub:
             from gnoc_gateway import runner
             runner.configure(G, os.path.join(G.WS, ".claude", "state", "gui"))
             self.G = G
+            self.emit("status", busy=self.busy)   # the "starting" note above must not leave the page looking busy
         if self.agent is None:
             self.agent = self.G.Agent(interactive=False)
             self.agent.ctx.remote_denied = frozenset()
@@ -223,6 +224,44 @@ class Hub:
             self.emit("answer", text=answer, log="" if slash else said[-6000:], mono=slash)
         self.emit("status", busy=False)
 
+    def info(self):
+        """What the page shows around the conversation: the models, the open folder, the saved conversations."""
+        out = {"model": "", "worker": "", "folder": "", "code": False, "sid": "", "sessions": []}
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with contextlib.suppress(Exception):
+                self._load()
+            G = self.G
+            if G is None:
+                return out
+            with contextlib.suppress(Exception):
+                out["model"], out["worker"] = str(G.role_spec("lead") or ""), str(G.role_spec("worker") or "")
+            with contextlib.suppress(Exception):
+                root = G._ACTIVE_ROOT[0] or G.WS
+                out["folder"], out["code"] = root, os.path.realpath(root) != os.path.realpath(G.WS)
+            with contextlib.suppress(Exception):
+                out["sid"] = str((self.agent.s or {}).get("sid") or "")
+            with contextlib.suppress(Exception):
+                out["sessions"] = [{"sid": r["sid"], "title": _clean(r.get("title") or "")[:120], "n": int(r.get("n") or 0),
+                                    "updated": str(r.get("updated") or "")}
+                                   for r in G.list_sessions(40) if r.get("n")]
+        return out
+
+    def _emit_transcript(self):
+        """The conversation the agent now holds (after /new, /resume, /fork), for the page to draw again: what the
+        user typed and the answers, without tool calls, tool output or the harness's own injected messages."""
+        msgs = []
+        own = getattr(self.G, "_own_text", None)
+        for m in (self.agent.s.get("history") or []) if self.agent else []:
+            role, c = m.get("role"), m.get("content")
+            if role not in ("user", "assistant") or not isinstance(c, str) or not c.strip():
+                continue
+            if role == "assistant" and m.get("tool_calls"):
+                continue
+            if role == "user" and own is not None and not own(c):
+                continue
+            msgs.append({"role": role, "text": _clean(c).strip()[:20000]})
+        self.emit("transcript", messages=msgs[-200:])
+
     # ------------------------------------------------------------------ first-run setup (onboarding)
     def setup_status(self):
         """{'ready', 'how', 'providers', 'local'}: whether a model answers now, and the two ways to get one."""
@@ -293,6 +332,7 @@ class Hub:
             self.agent = None
             self._load()
             self._emit_repo()
+            self._emit_transcript()
             return "Started a new conversation."
         if cmd == "setup":   # the window's own setup panel instead of the terminal walk-through
             self.emit("onboard")
@@ -309,6 +349,8 @@ class Hub:
         # with the terminal chat, the one place that marker is set (test_gnoc_file_command holds that list)
         from gnoc_core.commands import handle_slash
         handle_slash(a, line, {})
+        if cmd in ("resume", "fork", "continue"):
+            self._emit_transcript()
         return out.text
 
     def _emit_repo(self):
@@ -502,6 +544,8 @@ def make_handler(hub, token, host_ok):
                 except Exception as e:  # noqa: BLE001 - the page then offers setup anyway
                     return self._json(200, {"ready": False, "how": f"{type(e).__name__}: {e}", "providers": [],
                                             "local": {}})
+            if u.path == "/api/info":
+                return self._json(200, hub.info())
             if u.path == "/api/events":
                 try:
                     after = int(q.get("after", ["0"])[0])
@@ -593,187 +637,13 @@ def main(argv):
     return 0
 
 
-PAGE = r"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>gnoc chat</title>
-<style>
-:root{--bg:#0f1115;--panel:#161a21;--line:#262c36;--text:#e6e9ef;--muted:#8a93a3;--accent:#4fb3ff;--ok:#3ecf8e;
---warn:#f5b941;--bad:#ff6b6b;--code:#0b0d11;--user:#1d2633}
-@media (prefers-color-scheme: light){:root{--bg:#f6f7f9;--panel:#fff;--line:#dde1e7;--text:#1b1f27;--muted:#636c7a;
---accent:#0a6cd6;--ok:#178a58;--warn:#a86b00;--bad:#c62828;--code:#f0f2f5;--user:#e8f0fb}}
-*{box-sizing:border-box}html,body{height:100%;margin:0}[hidden]{display:none!important}
-body{background:var(--bg);color:var(--text);font:15px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif;
-display:flex;flex-direction:column}
-header{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line);
-background:var(--panel)}
-header b{font-size:16px;letter-spacing:.3px}header .sp{flex:1}
-#state{color:var(--muted);font-size:13px}
-button{font:inherit;font-size:13px;color:var(--text);background:transparent;border:1px solid var(--line);
-border-radius:6px;padding:5px 10px;cursor:pointer}button:hover{border-color:var(--accent)}
-button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-button.ok{border-color:var(--ok);color:var(--ok)}button.bad{border-color:var(--bad);color:var(--bad)}
-main{flex:1;overflow-y:auto;padding:18px 16px}
-.wrap{max-width:900px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
-.msg{padding:10px 14px;border-radius:10px;background:var(--panel);border:1px solid var(--line);
-overflow-wrap:anywhere}
-.msg.user{background:var(--user);align-self:flex-end;max-width:85%;white-space:pre-wrap}
-.msg.err{border-color:var(--bad)}
-.msg pre{background:var(--code);padding:10px;border-radius:6px;overflow-x:auto;font:13px/1.45 Consolas,monospace}
-.msg pre.out{background:none;padding:0;margin:0;white-space:pre-wrap;font:12.5px/1.45 Consolas,monospace}
-.msg code{font:13px Consolas,monospace;background:var(--code);padding:1px 4px;border-radius:4px}
-.msg pre code{padding:0;background:none}
-details{font-size:13px;color:var(--muted);margin-top:6px}details pre{white-space:pre-wrap;max-height:320px;
-overflow:auto;background:var(--code);padding:8px;border-radius:6px;font:12px/1.4 Consolas,monospace}
-.live{font:12px/1.4 Consolas,monospace;color:var(--muted);white-space:pre-wrap;max-height:220px;overflow:auto;
-border-left:3px solid var(--accent);padding:6px 10px;background:var(--panel);border-radius:0 8px 8px 0}
-.appr{border:1px solid var(--warn);border-radius:10px;padding:10px 14px;background:var(--panel)}
-.appr pre{white-space:pre-wrap;font:12px/1.4 Consolas,monospace;background:var(--code);padding:8px;
-border-radius:6px;max-height:260px;overflow:auto}.appr .row{display:flex;gap:8px;margin-top:8px}
-.onboard h2{margin:0 0 4px;font-size:20px}.onboard h3{margin:0 0 6px;font-size:15px}
-.cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}
-@media (max-width:700px){.cards{grid-template-columns:1fr}}
-.card{border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px}
-.card p{margin:0}.muted{color:var(--muted);font-size:13px}
-.card select,.card input{font:inherit;font-size:14px;color:var(--text);background:var(--bg);border:1px solid var(--line);
-border-radius:6px;padding:7px 8px}.card button{align-self:flex-start}
-button.link{border:0;color:var(--muted);text-decoration:underline;padding:0}
-nav.tabs{display:flex;gap:2px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:2px}
-.tab{border:0;border-radius:6px;padding:4px 14px}.tab.on{background:var(--accent);color:#fff}
-#codebar{border-bottom:1px solid var(--line);background:var(--panel);padding:8px 16px}
-#codebar .wrap{gap:6px}.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-#folder{flex:1;min-width:200px;font:13px Consolas,monospace;color:var(--text);background:var(--bg);
-border:1px solid var(--line);border-radius:6px;padding:6px 8px}
-.repo{font:13px Consolas,monospace;color:var(--ok);overflow-wrap:anywhere}.row .sp{flex:1}
-.chip{font:12px Consolas,monospace;color:var(--muted);border-style:dashed}
-footer{border-top:1px solid var(--line);background:var(--panel);padding:10px 16px}
-footer .wrap{flex-direction:row;align-items:flex-end;gap:8px}
-textarea{flex:1;resize:none;min-height:44px;max-height:220px;font:inherit;color:var(--text);
-background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px}
-textarea:focus{outline:none;border-color:var(--accent)}
-.hint{color:var(--muted);font-size:12px;text-align:center;margin-top:6px}
-@media (max-width:600px){header{flex-wrap:wrap}.msg.user{max-width:100%}}
-</style></head><body>
-<header><b>gnoc</b><nav class="tabs"><button id="tChat" class="tab on">Chat</button><button id="tCode" class="tab">Code</button></nav>
-<span id="state">ready</span><span class="sp"></span>
-<button id="term" title="Open the terminal chat in its own window">Terminal</button>
-<button id="new" title="Start a new conversation">New chat</button></header>
-<div id="codebar" hidden><div class="wrap">
- <div id="pick" class="row"><input id="folder" placeholder="Project folder, e.g. C:\Users\you\source\my-app (or a GitHub owner/repo)">
-  <button id="browse">Browse…</button><button id="openf" class="primary">Open</button></div>
- <div id="recent" class="row"></div>
- <div id="inrepo" class="row" hidden><span class="repo" id="repo"></span><span class="sp"></span>
-  <button data-cmd="/changes" title="What gnoc changed in this folder">Changes</button>
-  <button data-cmd="/review" title="Have the worker model review the uncommitted diff">Review</button>
-  <button data-cmd="/undo" title="Undo gnoc's last change">Undo</button>
-  <button id="oc" title="OpenCode in a terminal window, in this folder">OpenCode</button>
-  <button id="closef" title="Leave this folder (back to Chat)">Close folder</button></div>
-</div></div>
-<main id="main"><div class="wrap" id="log">
-<div id="onboard" class="msg onboard" hidden>
- <h2>Welcome to gnoc</h2>
- <p>gnoc needs an AI model to talk to. Pick one; this takes a minute or a few, once.</p>
- <div class="cards">
-  <div class="card"><h3>Free and private</h3>
-   <p>A model that runs on this PC. Nothing you type leaves it.</p>
-   <p class="muted" id="localinfo">Checking this PC…</p>
-   <button id="goLocal" class="primary">Set up the free model</button></div>
-  <div class="card"><h3>Cloud model</h3>
-   <p>Fast on any PC. Needs an API key; your conversation goes to that company.</p>
-   <select id="prov"></select>
-   <input id="apikey" type="password" placeholder="Paste your API key" autocomplete="off">
-   <button id="goCloud" class="primary">Connect</button></div>
- </div>
- <p id="obmsg" class="muted"></p>
- <button id="skip" class="link">Skip for now</button>
-</div>
-<div class="msg">Hi. This is gnoc in a window: the same agent as <code>gnoc chat</code> in a terminal.
-<b>Chat</b> to talk and research; <b>Code</b> to open a project folder and have gnoc read, edit and test it.
-Anything it wants to run or change asks you first, right here. Type <code>/help</code> for commands.</div>
-</div></main>
-<footer><div class="wrap"><textarea id="box" rows="1" placeholder="Message gnoc  (Enter sends, Shift+Enter: new line)"></textarea>
-<button id="send" class="primary">Send</button><button id="stop" class="bad" hidden>Stop</button></div>
-<div class="hint">Approvals appear in the conversation. Closing the window ends this session; the conversation is saved.</div></footer>
-<script>
-const T="__TOKEN__";let last=0,busy=false,live=null,onRepo=()=>{};
-const $=id=>document.getElementById(id),log=$("log"),main=$("main"),box=$("box");
-function esc(s){return s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
-function md(s){const parts=s.split(/```[^\n]*\n?/);return parts.map((p,i)=>i%2?"<pre><code>"+esc(p)+"</code></pre>":
-esc(p).replace(/`([^`\n]+)`/g,"<code>$1</code>").replace(/\*\*([^*\n]+)\*\*/g,"<b>$1</b>")
-.replace(/^#{1,4} (.*)$/gm,"<b>$1</b>").replace(/\n/g,"<br>")).join("")}
-function stick(){const near=main.scrollHeight-main.scrollTop-main.clientHeight<120;return()=>{if(near)main.scrollTop=main.scrollHeight}}
-function add(cls,html){const s=stick(),d=document.createElement("div");d.className=cls;d.innerHTML=html;log.appendChild(d);s();return d}
-async function api(path,body){const r=await fetch(path,{method:body?"POST":"GET",headers:{"X-Gnoc-Token":T,
-"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined});return r.json()}
-function setBusy(b,note){busy=b;$("send").hidden=b;$("stop").hidden=!b;$("state").textContent=note||(b?"working…":"ready")}
-function handle(e){
- if(e.kind==="user"){add("msg user",esc(e.text))}
- else if(e.kind==="progress"){if(!e.text.trim())return;const s=stick();if(!live){live=add("live","")}live.textContent=e.text.slice(-3000);live.scrollTop=live.scrollHeight;s()}
- else if(e.kind==="answer"||e.kind==="error"){if(live){live.remove();live=null}
-  const d=add("msg"+(e.kind==="error"?" err":""),e.mono?"<pre class=out>"+esc(e.text)+"</pre>":md(e.text));
-  if(e.log&&e.log.trim()&&e.log.trim()!==e.text.trim()){const x=document.createElement("details");
-   x.innerHTML="<summary>What gnoc did</summary><pre>"+esc(e.log)+"</pre>";d.appendChild(x)}}
- else if(e.kind==="approval"){const d=add("appr","<b>Allow "+esc(e.tool)+"?</b><pre>"+esc(e.detail)+
-  "</pre><div class=row><button class=ok>Allow</button><button class=bad>Deny</button></div>");d.id="a-"+e.id;
-  const [y,n]=d.querySelectorAll("button");y.onclick=()=>api("/api/approve",{id:e.id,yes:true});
-  n.onclick=()=>api("/api/approve",{id:e.id,yes:false});document.title="gnoc chat: approval needed"}
- else if(e.kind==="approval_done"){const d=$("a-"+e.id);if(d){d.querySelector(".row").outerHTML=
-  "<div style='margin-top:6px;color:var(--"+(e.yes?"ok":"bad")+")'>"+(e.yes?"Allowed":"Denied")+"</div>"}
-  document.title="gnoc chat"}
- else if(e.kind==="status"){setBusy(e.busy,e.note)}
- else if(e.kind==="note"){add("msg",esc(e.text))}
- else if(e.kind==="repo"){onRepo(e)}
- else if(e.kind==="onboard"){checkSetup(true);main.scrollTop=0}
- else if(e.kind==="setup"){if(live){live.remove();live=null}
-  if(e.ok){$("onboard").hidden=true;add("msg","\u2705 "+esc(e.text));box.focus()}
-  else{$("obmsg").textContent="That did not work: "+e.text;$("onboard").hidden=false;
-   if(e.log){const x=document.createElement("details");x.innerHTML="<summary>Details</summary><pre>"+esc(e.log)+"</pre>";
-   $("obmsg").appendChild(x)}}}}
-async function poll(){for(;;){try{const r=await api("/api/events?after="+last);r.events.forEach(handle);last=r.last}
- catch(err){$("state").textContent="gnoc stopped (close this window)";await new Promise(r=>setTimeout(r,3000))}}}
-async function send(){const t=box.value.trim();if(!t||busy)return;box.value="";grow();const r=await api("/api/send",{text:t});
- if(r.result==="busy")add("msg err","Still working on the last message. Press Stop to interrupt it.")}
-function grow(){box.style.height="auto";box.style.height=Math.min(box.scrollHeight,220)+"px"}
-box.addEventListener("input",grow);
-box.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send()}});
-$("send").onclick=send;$("stop").onclick=()=>api("/api/stop",{});
-$("new").onclick=()=>{if(!busy)api("/api/send",{text:"/new"})};
-$("term").onclick=async()=>{const r=await api("/api/open",{what:"chat"});add("msg",esc(r.result||r.error))};
-let mode="chat",repo="";
-function recents(){try{return JSON.parse(localStorage.getItem("gnoc.recent")||"[]")}catch(e){return []}}
-function remember(p){try{const r=[p,...recents().filter(x=>x!==p)].slice(0,6);localStorage.setItem("gnoc.recent",JSON.stringify(r))}catch(e){}}
-function drawRecent(){const el=$("recent");el.innerHTML="";recents().forEach(p=>{const b=document.createElement("button");
- b.className="chip";b.textContent=p;b.onclick=()=>openFolder(p);el.appendChild(b)})}
-function setMode(m){mode=m;$("tChat").classList.toggle("on",m==="chat");$("tCode").classList.toggle("on",m==="code");
- $("codebar").hidden=m!=="code";$("pick").hidden=!!repo;$("recent").hidden=!!repo;$("inrepo").hidden=!repo;drawRecent();
- box.placeholder=m==="code"?(repo?"Tell gnoc what to build or fix in this folder  (Enter sends)":"Open a project folder above to start coding"):
- "Message gnoc  (Enter sends, Shift+Enter: new line)";if(m==="code"&&!repo)$("folder").focus();else box.focus()}
-function openFolder(p){p=(p||"").trim();if(!p||busy)return;api("/api/send",{text:"/repo "+p})}
-$("tChat").onclick=()=>{if(repo&&!busy)api("/api/send",{text:"/repo off"});setMode("chat")};
-$("tCode").onclick=()=>setMode("code");
-$("openf").onclick=()=>openFolder($("folder").value);
-$("folder").addEventListener("keydown",e=>{if(e.key==="Enter")openFolder($("folder").value)});
-$("browse").onclick=async()=>{$("state").textContent="choose a folder…";const r=await api("/api/pickfolder",{start:$("folder").value});
- setBusy(busy);if(r.path){$("folder").value=r.path;openFolder(r.path)}};
-$("closef").onclick=()=>{if(!busy)api("/api/send",{text:"/repo off"})};
-$("oc").onclick=async()=>{const r=await api("/api/open",{what:"code",folder:repo});add("msg",esc(r.result||r.error))};
-document.querySelectorAll("#inrepo [data-cmd]").forEach(b=>b.onclick=()=>{if(!busy)api("/api/send",{text:b.dataset.cmd})});
-onRepo=e=>{repo=e.code?e.path:"";$("repo").textContent=repo?"\u{1F4C2} "+repo:"";if(repo){remember(repo);setMode("code")}
- else if(mode==="code")setMode("code")};
-async function checkSetup(force){try{const r=await api("/api/setup");if(r.ready&&!force)return;
- const sel=$("prov");sel.innerHTML="";(r.providers||[]).forEach(p=>{const o=document.createElement("option");o.value=p.name;
- o.textContent=p.name.charAt(0).toUpperCase()+p.name.slice(1)+"  ("+p.model+")";sel.appendChild(o)});
- if(r.local&&r.local.model)$("localinfo").textContent="Downloads "+r.local.model+" ("+r.local.size+"), suited to "+r.local.why+".";
- $("onboard").hidden=false}catch(e){}}
-$("goLocal").onclick=()=>{$("obmsg").textContent="";$("onboard").hidden=true;api("/api/setup",{kind:"local"})};
-$("goCloud").onclick=()=>{const k=$("apikey").value.trim();if(!k){$("apikey").focus();return}
- $("obmsg").textContent="";$("onboard").hidden=true;api("/api/setup",{kind:"cloud",provider:$("prov").value,key:k});$("apikey").value=""};
-$("skip").onclick=()=>{$("onboard").hidden=true;add("msg","No model yet. Type <code>/setup</code> or reopen the window when you are ready.")};
-checkSetup();
-{const q=new URLSearchParams(location.search);if(q.get("mode")==="code"){setMode("code");
- if(q.get("folder")){$("folder").value=q.get("folder");openFolder(q.get("folder"))}}}
-history.replaceState(null,"","/?t="+T);box.focus();poll();
-</script></body></html>
-"""
+def _page():
+    """The window's page (gnoc_gui.html, next to this file): read once, at import."""
+    with open(os.path.join(HERE, "gnoc_gui.html"), encoding="utf-8") as f:
+        return f.read()
+
+
+PAGE = _page()
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
