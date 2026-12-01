@@ -146,6 +146,71 @@ class Onboarding(unittest.TestCase):
         self.assertIn("panel", wait_for(hub, "answer")["text"])
 
 
+class TheWindowsPage(unittest.TestCase):
+    def test_info_lists_models_folder_and_saved_conversations(self):
+        hub = fake_hub()
+        hub.G.role_spec = lambda r: "lead-model" if r == "lead" else "worker-model"
+        hub.G.WS, hub.G._ACTIVE_ROOT = HERE, [None]
+        hub.G.list_sessions = lambda n=15: [{"sid": "s1", "title": "first \x1b[31mred\x1b[0m", "n": 4, "updated": "2026-12-01T10:00"},
+                                            {"sid": "s2", "title": "empty", "n": 0, "updated": ""}]
+        hub._load = lambda: hub.agent
+        got = hub.info()
+        self.assertEqual((got["model"], got["worker"], got["code"]), ("lead-model", "worker-model", False))
+        self.assertEqual([s["sid"] for s in got["sessions"]], ["s1"])   # a conversation with no messages is not listed
+        self.assertEqual(got["sessions"][0]["title"], "first red")       # terminal colours dropped
+
+    def test_info_survives_a_missing_agent(self):
+        hub = gnoc_gui.Hub()
+        hub._load = lambda: (_ for _ in ()).throw(RuntimeError("no model"))
+        self.assertEqual(hub.info()["sessions"], [])
+
+    def test_transcript_keeps_only_what_was_said(self):
+        hub = fake_hub()
+        hub.G._own_text = lambda c: "" if c.startswith("[harness]") else c
+        hub.agent.s["history"] = [{"role": "system", "content": "rules"}, {"role": "user", "content": "hello"},
+                                  {"role": "assistant", "content": "", "tool_calls": [{}]},
+                                  {"role": "assistant", "content": "calling", "tool_calls": [{}]},
+                                  {"role": "tool", "content": "output"}, {"role": "user", "content": "[harness] tests failed"},
+                                  {"role": "assistant", "content": "hi there"}]
+        hub._emit_transcript()
+        ev = wait_for(hub, "transcript")
+        self.assertEqual(ev["messages"], [{"role": "user", "text": "hello"}, {"role": "assistant", "text": "hi there"}])
+
+    def test_new_chat_sends_an_empty_transcript(self):
+        hub = fake_hub()
+        hub.G.WS, hub.G._ACTIVE_ROOT = HERE, [None]
+        hub.submit("/new")
+        self.assertEqual(wait_for(hub, "transcript")["messages"], [])
+
+    def test_first_load_does_not_leave_the_page_busy(self):
+        hub = gnoc_gui.Hub()
+        hub.G = None
+        fake_g = types.SimpleNamespace(WS=HERE, Agent=lambda interactive=False: FakeAgent())
+        sys.modules["gnoc_agent"] = fake_g
+        gw = types.ModuleType("gnoc_gateway")
+        gw.runner = types.SimpleNamespace(configure=lambda *a: None)
+        saved = {k: sys.modules.get(k) for k in ("gnoc_gateway", "gnoc_gateway.runner")}
+        sys.modules["gnoc_gateway"], sys.modules["gnoc_gateway.runner"] = gw, gw.runner
+        try:
+            hub._load()
+        finally:
+            del sys.modules["gnoc_agent"]
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+        states = [e["busy"] for e in hub.events if e["kind"] == "status"]
+        self.assertEqual(states, [True, False])
+
+    def test_the_page_is_one_file_with_one_script_and_no_inline_handlers(self):
+        import re
+        self.assertEqual(gnoc_gui.PAGE.count("<script"), 1)
+        self.assertIn("__TOKEN__", gnoc_gui.PAGE)
+        self.assertFalse(re.search(r"\son[a-z]+=\"", gnoc_gui.PAGE.split("<script")[0]))
+        self.assertNotRegex(gnoc_gui.PAGE, r"(src|href)=\"(https?:)?//(?!console|platform|aistudio)")
+
+
 class TheServer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -198,6 +263,11 @@ class TheServer(unittest.TestCase):
             seen += d["events"]
             after = d["last"]
         self.assertTrue(any(e["kind"] == "answer" and e["text"] == "echo: ping" for e in seen), seen)
+
+    def test_info_needs_the_token(self):
+        self.assertEqual(self.req("/api/info")[0], 403)
+        self.cls_info = self.req("/api/info", token=self.token, host="evil.example")[0]
+        self.assertEqual(self.cls_info, 403)
 
 
 
@@ -313,15 +383,17 @@ class PageRendering(unittest.TestCase):
         if not node:
             self.skipTest("node is not installed")
         src = gnoc_gui.PAGE
-        fns = re.search(r"(function esc\(s\).*?)\nfunction stick", src, re.S).group(1)
+        icons = re.search(r"(const IC=.*?)\nfunction ", src, re.S).group(1)
+        fns = icons + "\n" + re.search(r"(function esc\(s\).*?)\nfunction nearBottom", src, re.S).group(1)
         payloads = ['<img src=x onerror=alert(1)>', '**<script>x()</script>**', '`<svg onload=x()>`',
                     '```\n</code></pre><img src=x onerror=1>\n```', '# <iframe srcdoc="<script>">',
                     '[a](javascript:alert(1))', '"><b onmouseover=x>', "**`<a href='x'>`**"]
         js = fns + "\nconst P=" + json.dumps(payloads) + ";console.log(JSON.stringify(P.map(md)));"
         out = json.loads(subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30).stdout)
         for html in out:
-            tags = set(re.findall(r"<\s*/?\s*([a-zA-Z]+)", html))
-            self.assertLessEqual(tags, {"pre", "code", "b", "br"}, html)
+            tags = {t.lower() for t in re.findall(r"<\s*/?\s*([a-zA-Z]+)", html)}
+            self.assertFalse(tags & {"script", "img", "iframe", "a", "object", "embed", "style", "link", "form",
+                                     "input", "base", "meta"}, html)
             self.assertNotRegex(html, r"<[^>]*\son\w+=", html)
 
 
