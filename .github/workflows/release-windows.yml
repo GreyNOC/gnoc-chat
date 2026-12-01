@@ -1,0 +1,84 @@
+# The signed Windows release: gnoc-chat-<version>-setup.exe, gnoc-chat-<version>-portable.exe, the zip and
+# SHA256SUMS.txt, attached to the GitHub release of the tag.
+#
+# Runs when a tag v* is pushed, or by hand (Actions > Release (Windows) > Run workflow), which builds and keeps the
+# files as an artifact without publishing anything. Signing switches on by itself once a certificate is configured;
+# until then the files are built unsigned (Windows SmartScreen warns on first run). Set the repository variable
+# REQUIRE_SIGNED=true once signing is set up, so a tag build can never ship unsigned by accident.
+# Configure one of (Settings > Secrets and variables > Actions):
+#   Azure Trusted Signing: AZURE_TS_ENDPOINT, AZURE_TS_ACCOUNT, AZURE_TS_PROFILE,
+#                          AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET
+#   a .pfx certificate:    WINDOWS_PFX_BASE64, WINDOWS_PFX_PASSWORD
+name: Release (Windows)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      require_signed:
+        description: "Fail when no signing certificate is configured"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and sign
+    runs-on: windows-latest
+    timeout-minutes: 60
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build, sign and check
+        env:
+          AZURE_TS_ENDPOINT: ${{ secrets.AZURE_TS_ENDPOINT }}
+          AZURE_TS_ACCOUNT: ${{ secrets.AZURE_TS_ACCOUNT }}
+          AZURE_TS_PROFILE: ${{ secrets.AZURE_TS_PROFILE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+          REQUIRE_SIGNED: ${{ vars.REQUIRE_SIGNED == 'true' || inputs.require_signed }}
+        run: |
+          $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/tools/build_windows_release.ps1', '-Out', 'dist')
+          if ($env:REQUIRE_SIGNED -eq 'true') { $a += '-RequireSigned' }
+          powershell @a
+          if ($LASTEXITCODE -ne 0) { throw "the release build failed" }
+      - name: Show the signatures
+        run: Get-ChildItem dist/*.exe | ForEach-Object { $s = Get-AuthenticodeSignature $_.FullName; "{0}: {1} {2}" -f $_.Name, $s.Status, $s.SignerCertificate.Subject }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gnoc-chat-windows-release
+          path: dist/*
+          retention-days: 30
+
+  publish:
+    name: Attach to the GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write   # only this job, only to create the release and upload its files
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gnoc-chat-windows-release
+          path: dist
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 || gh release create "$TAG" -R "$REPO" --draft --title "gnoc chat $TAG" --notes "Windows: download gnoc-chat-*-setup.exe (installer) or gnoc-chat-*-portable.exe (no install). Checksums in SHA256SUMS.txt. Unsigned builds: Windows SmartScreen asks once, choose More info > Run anyway."
+          gh release upload "$TAG" -R "$REPO" --clobber dist/*

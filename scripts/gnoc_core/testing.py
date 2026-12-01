@@ -1,4 +1,5 @@
 """Test discovery and invocation: find the tests that cover a change, and never run a Python test file bare."""
+import gnoc_compat  # noqa: E402 - BASH/SH: Git for Windows bash on native Windows
 import json
 import os
 import re
@@ -359,7 +360,7 @@ def test_argv(r, path, name=None, coverage=False):
             note = "coverage for Rust needs cargo-llvm-cov or tarpaulin; ran without it"
         return argv, note
     if ext == ".sh":
-        return ["bash", path], ("name= is ignored for a shell test" if name else "")
+        return [gnoc_compat.BASH, path], ("name= is ignored for a shell test" if name else "")
     return None, f"do not know how to run {rel} (python, js/ts, go, rust and bash test files; or omit files for the suite)"
 
 

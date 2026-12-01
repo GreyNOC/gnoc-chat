@@ -506,7 +506,9 @@ def handle_slash(agent, line, legacy):
             finally:
                 SPIN.stop()
             say(gnoc_recall.render(rows, rest.strip()))
-    elif cmd == "agents" and sys.stdin.isatty() and sys.stdout.isatty() and not rest.strip():
+    elif (cmd == "agents" and sys.stdin.isatty() and sys.stdout.isatty() and not rest.strip()
+          and __import__("importlib").util.find_spec("curses") is not None):
+        # native Windows has no curses: there /agents prints the table below instead of the picker
         # only a bare /agents opens the picker; "/agents list 5" and "/agents 5" print the table (QAQC 2026-11-19)
         import gnoc_agents_ui
         try:

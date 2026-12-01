@@ -1,4 +1,5 @@
 """Hunt search, ghost paths, program/site, goals, graph, findings and oracle-adjacent tools."""
+import gnoc_compat  # noqa: E402 - BASH/SH: Git for Windows bash on native Windows
 from gnoc_core.runtime import bind
 from gnoc_core.toolargs import precheck_hook
 
@@ -1571,7 +1572,7 @@ def _check_runner(r, base=False):
             box["dir"] = d
         env = gnoc_secrets.child_env(dict(PYTHONDONTWRITEBYTECODE="1", GIT_TERMINAL_PROMPT="0",  # T1.7
                                           PATH=os.environ.get("PATH", ""), HOME=box["dir"], PYTHONPATH=box["dir"]))
-        pr = _run_group(["bash", "-c", cmd], cwd=box["dir"], capture_output=True, text=True, timeout=60,
+        pr = _run_group([gnoc_compat.BASH, "-c", cmd], cwd=box["dir"], capture_output=True, text=True, timeout=60,
                             stdin=subprocess.DEVNULL, env=env)
         return pr.returncode, (pr.stdout or "") + (pr.stderr or "")
 

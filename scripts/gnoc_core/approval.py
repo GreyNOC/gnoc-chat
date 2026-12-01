@@ -514,12 +514,16 @@ def _approve(name, args, interactive, approver=None):
         detail = json.dumps(args, default=str)[:300] if args else "(no arguments: the tool's default action)"
     if approver is not None:
         if name in ("edit_file", "write_file"):   # a phone shows no diff panel: put the first rows in the question
+            # the desktop window has room for the whole diff (gnoc_gui sets preview_rows); a phone keeps 12
+            keep = int(getattr(approver, "preview_rows", 12) or 12)
             try:
-                rows = _preview(name, args)[:12]
+                rows = _preview(name, args)
             except Exception:  # noqa: BLE001 - the path alone is still a question he can answer
                 rows = []
             if rows:
-                detail = f"{detail}\n" + "\n".join(str(r) for r in rows)
+                detail = f"{detail}\n" + "\n".join(str(r) for r in rows[:keep])
+                if len(rows) > keep:   # never cut silently: an unseen row is an unapproved row
+                    detail += f"\n[... {len(rows) - keep} more diff rows not shown]"
         return _remote_answer(approver, name, detail)
     rows = _preview(name, args) if name in ("edit_file", "write_file") else []
     if rows:
@@ -591,8 +595,17 @@ def _remote_answer(approver, name, detail):
     Never 'a': auto mode is a standing yes to everything that follows, and a phone message is not the place to
     hand that out. An approver that raises, times out or returns anything else is a no.
     """
+    # The question is cut to what the approver can show (1500 characters for a phone, more for the desktop window,
+    # which sets detail_limit). It used to be cut silently: a command padded past 1500 characters reached the window
+    # with its tail ("; rm -rf ~") gone, and the user approved what they could not see (GUI security pass,
+    # 2026-12-01). A cut question now says so in its last line.
+    detail = str(detail)
+    limit = int(getattr(approver, "detail_limit", 1500) or 1500)
+    if len(detail) > limit:
+        detail = (detail[:limit] + f"\n[TRUNCATED: {len(detail) - limit} more characters not shown. "
+                  "Deny unless you know the whole request.]")
     try:
-        return "y" if approver(name, str(detail)[:1500]) is True else "n"
+        return "y" if approver(name, detail) is True else "n"
     except Exception:  # noqa: BLE001 - a broken channel is an unanswered question
         return "n"
 
