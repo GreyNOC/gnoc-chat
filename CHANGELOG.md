@@ -27,7 +27,8 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   gnoc at the end) and `gnoc-chat-<version>-portable.exe` (one file, unpacks itself once, installs nothing), both
   with their own Python and packages inside, launched by small native `gnoc.exe` / `gnoc-chat.exe` programs
   (`windows/`). Authenticode signing through Azure Trusted Signing or a .pfx (`scripts/tools/sign_windows.ps1`);
-  a tag build refuses to ship unsigned. A tag `v*` attaches the files to a draft GitHub release.
+  signing switches on when a certificate is configured (unsigned until then), and the repository variable
+  REQUIRE_SIGNED=true makes a tag build refuse to ship unsigned. A tag `v*` attaches the files to a draft GitHub release.
 - First run in the window: a setup panel (free local model sized to the PC, or a cloud provider + API key checked
   with one live call), then straight into the chat. `/setup` in the window reopens it.
 - CI: a blocking Windows job installs the package from the zip, runs `gnoc help` and the window's server end to
