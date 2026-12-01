@@ -914,6 +914,10 @@ def _update_windows(files, v, mine, assume_yes, quiet, say, paired=True, restart
     """Native Windows: download the signed windows zip, unpack it, and run ITS installer (-Quiet). The installer copies
     the release into %LOCALAPPDATA%\\gnoc-chat\\app\\<version> and points the gnoc command at it."""
     import zipfile
+    if os.environ.get("GNOC_BUNDLED") == "1":
+        # setup.exe / the portable .exe: a new version is a new installer (signed as a whole), not a zip to unpack
+        print(f"gnoc update: gnoc chat {v} is out. Download the new installer or portable .exe from {PAGE}")
+        return 1
     meta = files.get("windows")
     if not meta:
         print(f"gnoc update: this release has no Windows package. Download it from {PAGE}")

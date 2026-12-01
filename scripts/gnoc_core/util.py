@@ -20,7 +20,9 @@ def _read_n(p, n=None):
     """Whole-file read with optional character limit; a missing file is empty."""
     try:
         with open(p, encoding="utf-8", errors="replace") as f:
-            return f.read(n) if n else f.read()
+            # `n is None`, not `if n`: a limit of 0 means "read nothing", and reading the whole file
+            # instead is the opposite of what the caller asked for.
+            return f.read() if n is None else f.read(n)
     except OSError:
         return ""
 
@@ -194,13 +196,25 @@ def _parse_literal(s):
 
 def _atomic_json(path, obj):
     """Write JSON so a crash, Ctrl-C or full disk mid-write leaves the OLD file intact, never a torn one.
-    default=str: one stray non-JSON value in a history must not make the whole conversation unsavable."""
+    default=str: one stray non-JSON value in a history must not make the whole conversation unsavable.
+
+    The temp file is created 0600 and no destination mode is inherited, because every file this writes is
+    private (a saved chat, a compaction segment, last-model-error): a saved conversation quotes the same
+    text the lineage segments chmod to 0600, and `open(tmp, "w")` used to create it world-readable
+    (0644) while `os.replace` then carried that mode over the old, harder file."""
     tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    fd = None
     try:
-        with open(tmp, "w") as f:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            fd = None   # the with-block owns it now
             json.dump(obj, f, default=str)
+        os.chmod(tmp, 0o600)   # an older temp (a name we reuse) could predate the 0600 open
         os.replace(tmp, path)
     except BaseException:
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
         with contextlib.suppress(OSError):
             os.remove(tmp)
         raise

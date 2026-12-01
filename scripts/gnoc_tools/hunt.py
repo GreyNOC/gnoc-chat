@@ -1,5 +1,38 @@
 """Hunt search, ghost paths, program/site, goals, graph, findings and oracle-adjacent tools."""
+import gnoc_compat  # noqa: E402 - BASH/SH: Git for Windows bash on native Windows
 from gnoc_core.runtime import bind
+from gnoc_core.toolargs import precheck_hook
+
+
+def _redteam_needs_checks(args):
+    """A drill with no check named is the WHOLE drill, and its requests are real ones at the live site.
+
+    site_redteam() with no arguments 2026-11-29: it ran every check against your-site.example (11.8s, the
+    requests visible in the site's own security feed). An empty call must not be that decision: name the
+    parts, or say `all` when every check really is what is meant (the tool already reads all/everything/
+    full/default/drill as that)."""
+    a = args or {}
+    if a.get("checks") or a.get("area"):
+        return None
+    return ("bad arguments: site_redteam needs checks=<the parts to test>. With no checks it runs the WHOLE "
+            "drill against the live site, and those are real requests in its feed: name them (headers, cookies, "
+            "cors, authz, traversal, ...) or send checks='all' when every check is what you mean.")
+
+
+precheck_hook("site_redteam", _redteam_needs_checks)
+
+
+def _review_needs_scope(args):
+    """No arguments at all = a model review of this branch's whole diff: minutes of work nobody asked for."""
+    if any(v not in (None, "", [], {}) for v in (args or {}).values()):
+        return None
+    return ("bad arguments: code_review needs scope=<what to review>. With no arguments it starts a model "
+            "review of this branch's whole diff: pass scope='diff' for the changes, or scope='files' "
+            "paths=['<file>', ...] to review named files.")
+
+
+precheck_hook("code_review", _review_needs_scope)
+
 
 
 def _local_page(url, method="GET", headers=None):
@@ -1106,8 +1139,18 @@ def change_dir(ctx, d, task=""):
         "PLAIN", "WS", "_ACTIVE_ROOT", "_graph_import_scope", "_system_root",
         "gnoc_collab", "gnoc_goal", "os", "repo_is_live", "resolve_program", "write_gchat",
     )
+    # `~` is how a model names a home folder, and realpath() does NOT expand it: passing "~" through stored a
+    # literal, non-existent root in _ACTIVE_ROOT (and in ctx.s["repo"], which survives a resume), so every
+    # later read/write/bash resolved against "~/..." and failed with ENOENT while the chat still said
+    # "working directory -> ~". Expand, require a real path, and store the canonical one: t_change_dir's
+    # _dir_from already resolves, so this only closes the trap for a direct caller (a slash handler, a plugin).
+    d = os.path.expanduser(str(d or "")).strip()
+    if not d:
+        return "refused: change_dir needs a directory (change_dir(path='<folder>'))"
     home = os.path.expanduser("~")
     rd = os.path.realpath(d)
+    if not os.path.isdir(rd):
+        return f"refused: {d} is not a directory that exists ({rd}); list_dir or find_file to locate it first"
     if rd == "/tmp" or _system_root(rd) \
             or any(rd == os.path.join(home, s) or rd.startswith(os.path.join(home, s) + os.sep)
                    for s in (".config", ".ssh", ".claude", ".gnupg", ".local", ".cache", ".mozilla")):
@@ -1115,6 +1158,7 @@ def change_dir(ctx, d, task=""):
         # (`/home` and `~/.config` were accepted once, which exposed .credentials.json). ~ itself is allowed
         # since 2026-11-06, the same as a launch from ~; the secret guards keep its credential files out.
         return f"refused: {d} is not a project directory (a system root or a credential store)"
+    d = rd
     _ACTIVE_ROOT[0] = d
     ctx.s["repo"] = None if d == WS else d
     gnoc_goal.scope_to(d)  # moving to another repo moves to that repo's own goal (WS -> the global hunt goal)
@@ -1528,7 +1572,7 @@ def _check_runner(r, base=False):
             box["dir"] = d
         env = gnoc_secrets.child_env(dict(PYTHONDONTWRITEBYTECODE="1", GIT_TERMINAL_PROMPT="0",  # T1.7
                                           PATH=os.environ.get("PATH", ""), HOME=box["dir"], PYTHONPATH=box["dir"]))
-        pr = _run_group(["bash", "-c", cmd], cwd=box["dir"], capture_output=True, text=True, timeout=60,
+        pr = _run_group([gnoc_compat.BASH, "-c", cmd], cwd=box["dir"], capture_output=True, text=True, timeout=60,
                             stdin=subprocess.DEVNULL, env=env)
         return pr.returncode, (pr.stdout or "") + (pr.stderr or "")
 

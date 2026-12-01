@@ -25,8 +25,8 @@ Version: see the `VERSION` file. Released under the MIT license.
 
 ## What you need
 
-- **Linux or macOS** with **Python 3.10 or newer**, or **Windows 10/11**, where gnoc runs inside WSL
-  (Microsoft's built-in Linux). The Windows installer sets WSL up for you.
+- **Linux or macOS** with **Python 3.10 or newer**, or **Windows 10/11**, where gnoc runs natively (no WSL).
+  The Windows installer finds Python 3.10+ or offers to install it for you.
 - **A model.** Either one on your computer (free and private; gnoc downloads and runs it itself), or
   an API key from a frontier lab (Anthropic Claude, OpenAI, Google, xAI, Meta, Mistral, DeepSeek, Moonshot,
   Alibaba) or any OpenAI-compatible service such as OpenRouter or Groq.
@@ -71,16 +71,38 @@ If macOS says the file "cannot be opened because it is from an unidentified deve
 it and choose **Open**, then **Open** again. You can also open Terminal in the folder and run
 `bash install.sh`.
 
-**Windows 10 and 11**: `gnoc-chat-<version>-windows.zip`
+**Windows 10 and 11**: `gnoc-chat-<version>-setup.exe` (installer) or `gnoc-chat-<version>-portable.exe`
 
-Right-click the zip and choose **Extract All**, open the folder, and double-click
-**install-windows.cmd**.
+- **Installer**: double-click `gnoc-chat-<version>-setup.exe`. It installs for your user only (no administrator
+  rights), with its own Python inside, so there is nothing else to install first. When it finishes, gnoc chat
+  opens and asks one question: a **free model on this PC** (it picks one that fits your machine and downloads it)
+  or a **cloud model** (pick the provider, paste your API key). Then you are chatting. Uninstall from Settings >
+  Apps, like any program; your settings in `%USERPROFILE%\.gnoc` stay.
+- **Portable**: `gnoc-chat-<version>-portable.exe` is the same program in one file. Double-click it and it opens;
+  nothing is installed (it unpacks itself once into `%LOCALAPPDATA%\gnoc-chat\portable`). From a terminal,
+  `gnoc-chat-<version>-portable.exe chat` (or `help`, `setup` ...) runs the command line instead.
+- **From the zip** (`gnoc-chat-<version>-windows.zip`, needs Python 3.10+ or offers to install it): right-click,
+  **Extract All**, double-click **install-windows.cmd**.
 
-- If you have never used WSL, the installer turns it on and installs Ubuntu. Windows asks for
-  administrator permission. **Restart** when it finishes, open **Ubuntu** from the Start menu once
-  to pick a Linux username and password, then double-click **install-windows.cmd** again.
-- The second run copies gnoc into Ubuntu, installs it, adds a **gnoc chat** shortcut to your Start
-  menu, and adds a `gnoc` command to Windows terminals.
+It installs gnoc natively: no WSL, no administrator rights. One package gives you both ways in, and you
+can use either or both (same settings, same workspace in `%USERPROFILE%\.gnoc`):
+
+- **The window**: Start menu > **gnoc chat** > **gnoc chat (window)**, or `gnoc gui` in a terminal. The same
+  agent in a desktop window (Microsoft Edge's app mode, which every Windows 10/11 has), with two tabs:
+  **Chat**, and **Code**: open a project folder (Browse..., a path, a recent folder or a GitHub `owner/repo`) and
+  gnoc reads, edits and tests it, with **Changes**, **Review** and **Undo** one click away. Start menu >
+  **gnoc code** (or `gnoc gui --code [folder]`) opens the window straight in Code mode. Anything it wants to run
+  or change shows **Allow** / **Deny** buttons; **Stop** interrupts a turn; **Terminal** and **OpenCode** open
+  the terminal chat, or OpenCode in the open folder, in their own window.
+- **The command line**: `gnoc chat`, `gnoc code`, `gnoc help` ... in PowerShell, cmd or Windows Terminal
+  (open a new terminal after installing so it sees the `gnoc` command), or Start menu > **gnoc chat (terminal)**.
+
+The installer needs Python 3.10 or newer; if there is none it offers to install Python 3.12 with winget, for
+your user only. Optional extras it mentions when missing: **OpenCode** for `gnoc code`
+(`npm install -g opencode-ai`), and **Git for Windows** (`winget install --id Git.Git -e`) for the bug-bounty
+harness's bash-scripted workers. On Windows the agent's shell is PowerShell. `install-windows.ps1 -Uninstall`
+removes it again (your `.gnoc` folder stays). The previous WSL install is still there:
+`powershell -ExecutionPolicy Bypass -File install-windows.ps1 -Wsl`.
 
 **Any system, by hand**: `gnoc-chat-<version>-source.zip` holds every file. Unpack it and run
 `./install.sh` on Linux or macOS. Mac users who prefer Terminal can use
@@ -142,7 +164,7 @@ no and gnoc uses the Ollama as it is.
 
 **Memory.** A model stays loaded 10 minutes after the last message (`GNOC_KEEP_ALIVE` changes it), and
 closing your last `gnoc chat` unloads it at once, so the engine holds no model memory while gnoc is not in
-use. On WSL, Windows gets that memory back only when WSL hands it over: add this to
+use. (Native Windows needs nothing here.) On WSL, Windows gets that memory back only when WSL hands it over: add this to
 `%UserProfile%\.wslconfig` and run `wsl --shutdown` once, and it is returned as soon as it is freed:
 
 ```ini
@@ -610,8 +632,8 @@ gnoc phone pull qwen3:1.7b     # download a model onto the phone (over the phone
 
 A model on the phone is `<model>@phone`: in the chat, `/model worker qwen3:4b@phone` makes it gnoc's
 helper. A phone runs models on its CPU (a recent flagship does a 4B model at roughly 7 tokens a second)
-and gets hot under long load, so it suits short side jobs, not the lead model. Under Windows, gnoc runs
-in WSL, which only sees a USB phone after it is attached with
+and gets hot under long load, so it suits short side jobs, not the lead model. On native Windows, adb
+sees a USB phone directly; a WSL install only sees it after it is attached with
 [usbipd](https://learn.microsoft.com/windows/wsl/connect-usb).
 
 ## gnoc inside Termux (Android)
@@ -808,8 +830,10 @@ rm -rf <the folder you unpacked>          # the program
 rm -rf ~/.gnoc ~/.config/gnoc
 ```
 
-With the .deb: `sudo apt remove gnoc-chat`. On Windows, also delete the **gnoc chat** Start menu
-shortcut and the folder `%LOCALAPPDATA%\gnoc-chat`, and run the lines above inside Ubuntu.
+With the .deb: `sudo apt remove gnoc-chat`. On Windows (native): run
+`powershell -ExecutionPolicy Bypass -File install-windows.ps1 -Uninstall` from the unpacked package (it keeps
+`%USERPROFILE%\.gnoc`; delete that folder too to remove your data). A WSL install: delete the **gnoc chat** Start
+menu shortcut and the folder `%LOCALAPPDATA%\gnoc-chat`, and run the lines above inside Ubuntu.
 
 ## Check your download
 
