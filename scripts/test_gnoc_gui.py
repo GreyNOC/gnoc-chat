@@ -182,26 +182,8 @@ class TheWindowsPage(unittest.TestCase):
         hub.submit("/new")
         self.assertEqual(wait_for(hub, "transcript")["messages"], [])
 
-    def test_first_load_does_not_leave_the_page_busy(self):
-        hub = gnoc_gui.Hub()
-        hub.G = None
-        fake_g = types.SimpleNamespace(WS=HERE, Agent=lambda interactive=False: FakeAgent())
-        sys.modules["gnoc_agent"] = fake_g
-        gw = types.ModuleType("gnoc_gateway")
-        gw.runner = types.SimpleNamespace(configure=lambda *a: None)
-        saved = {k: sys.modules.get(k) for k in ("gnoc_gateway", "gnoc_gateway.runner")}
-        sys.modules["gnoc_gateway"], sys.modules["gnoc_gateway.runner"] = gw, gw.runner
-        try:
-            hub._load()
-        finally:
-            del sys.modules["gnoc_agent"]
-            for k, v in saved.items():
-                if v is None:
-                    sys.modules.pop(k, None)
-                else:
-                    sys.modules[k] = v
-        states = [e["busy"] for e in hub.events if e["kind"] == "status"]
-        self.assertEqual(states, [True, False])
+    # the first load leaving the page busy: QaRegressions.test_first_agent_load_does_not_leave_the_window_busy
+    # (a copy here deleted the real gnoc_agent from sys.modules, and every later test file saw a second copy of it)
 
     def test_the_page_is_one_file_with_one_script_and_no_inline_handlers(self):
         import re
