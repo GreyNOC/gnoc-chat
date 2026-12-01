@@ -80,10 +80,15 @@ def _ctx_overflow_fix(host, body, n_tokens, cap=None):
 
 
 def _to_openai(messages):
-    """Ollama-shaped history -> OpenAI chat messages (tool calls need ids and string arguments)."""
+    """Ollama-shaped history -> OpenAI chat messages (tool calls need ids and string arguments).
+
+    `role` is read with .get and an unknown role is sent as a plain user turn: this runs for every
+    OpenAI-format provider, and one history entry with no `role` used to raise KeyError here and kill the
+    request before it was ever made (every other consumer of the same history uses .get already)."""
     out, pending = [], []
-    for i, m in enumerate(messages):
-        if m["role"] == "assistant" and m.get("tool_calls"):
+    for i, m in enumerate(messages or []):
+        role = str(m.get("role") or "")
+        if role == "assistant" and m.get("tool_calls"):
             calls = []
             for j, c in enumerate(m["tool_calls"]):
                 cid = c.get("id") or f"call_{i}_{j}"
@@ -93,11 +98,12 @@ def _to_openai(messages):
                     "arguments": args if isinstance(args, str) else json.dumps(args)}})
             pending = [c["id"] for c in calls]
             out.append({"role": "assistant", "content": m.get("content") or "", "tool_calls": calls})
-        elif m["role"] == "tool":
-            out.append({"role": "tool", "content": m["content"],
+        elif role == "tool":
+            out.append({"role": "tool", "content": m.get("content") or "",
                         "tool_call_id": pending.pop(0) if pending else f"call_{i}"})
         else:
-            out.append({"role": m["role"], "content": m.get("content") or ""})
+            out.append({"role": role if role in ("system", "user", "assistant") else "user",
+                        "content": m.get("content") or ""})
     return out
 
 

@@ -1,4 +1,5 @@
 """Which shell commands only read (they run without approval), the bash deny list, and the scope gates a command passes before it runs."""
+import gnoc_compat  # noqa: E402 - BASH/SH: Git for Windows bash on native Windows
 import os
 import re
 from .runtime import bind
@@ -619,7 +620,7 @@ def _scope_gate_bash(cmd, program):
     payload = {"tool_name": "Bash", "tool_input": {"command": pinned}, "cwd": WS, "session_id": "gnoc-agent"}
     env = gnoc_secrets.child_env({"HUNT_TARGET": program} if program else {})   # T1.7
     try:
-        r = subprocess.run(["bash", hook], input=json.dumps(payload), capture_output=True, text=True,
+        r = subprocess.run([gnoc_compat.BASH, hook], input=json.dumps(payload), capture_output=True, text=True,
                            timeout=20, cwd=WS, env=env)
     except (subprocess.TimeoutExpired, OSError) as e:
         return f"blocked: the scope gate did not answer ({type(e).__name__}); a command it cannot check does not run"

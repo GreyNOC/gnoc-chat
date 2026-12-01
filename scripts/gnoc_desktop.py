@@ -9,6 +9,7 @@ Gating lives in gnoc_agent (the bot must ask the user, the grant ends with the t
 work. The model is text-only, so "seeing" the screen means OCR text with coordinates; the PNG is kept on disk for
 the user (and for evidence).
 """
+import gnoc_compat  # noqa: E402 - BASH/SH: Git for Windows bash on native Windows
 import json
 import os
 import shutil
@@ -77,7 +78,7 @@ def _keep_recent(d, keep=KEEP_SHOTS):
 
 def _probe(target):
     if target == "local":
-        out = subprocess.run(["bash", "-s"], input=gnoc_link.PROBE, capture_output=True, text=True).stdout
+        out = subprocess.run([gnoc_compat.BASH, "-s"], input=gnoc_link.PROBE, capture_output=True, text=True).stdout
         return json.loads(out.strip().splitlines()[-1])
     link = gnoc_link.load().get(target)
     if not link:
@@ -124,7 +125,7 @@ def shot(target="local"):
     script = _env_prefix(probe) + f'f=$(mktemp --suffix=.png); {cmd} >/dev/null 2>&1 && cat "$f"; rm -f "$f"'
     err = b""
     if target == "local":
-        r = subprocess.run(["bash", "-c", script], capture_output=True, timeout=40)
+        r = subprocess.run([gnoc_compat.BASH, "-c", script], capture_output=True, timeout=40)
         data, code = r.stdout, r.returncode
     else:
         code, data, err = gnoc_link.run(gnoc_link.load()[target], "bash -s", stdin=script.encode(), timeout=60,

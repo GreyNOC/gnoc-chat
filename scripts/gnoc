@@ -36,6 +36,7 @@
                             file read/write/edit and bash via OpenCode's default agent, backed by a
                             local model, with its normal approval prompts (never --auto). Defaults to
                             the workspace and whatever model+host the hunter role points at.
+  gnoc gui                  gnoc chat in a desktop window (Edge/Chrome app window, same agent and approvals)
   gnoc gpus                 which model each role resolves to, which llm hosts answer and what they
                             have loaded, and the local GPUs with busy percent and VRAM
   gnoc pair <address> <key> use another computer's GPU through its gnoc engine (`gnoc-engine share on` there
@@ -3999,7 +4000,14 @@ def do_code(args):
     _ensure_opencode_model(pname, model)
     print(dim(f"opencode in {repo}  model {pname}/{model}  (normal approval prompts; Ctrl-D or /exit to leave)"),
           flush=True)
-    rc = subprocess.call(["opencode", repo, "-m", f"{pname}/{model}"], cwd=WS)
+    # shutil.which finds opencode.cmd / opencode.exe on Windows (npm and scoop install a .cmd that CreateProcess alone
+    # does not find by its bare name)
+    oc = shutil.which("opencode")
+    if not oc:
+        print(red("gnoc code needs OpenCode: install it with  npm install -g opencode-ai  (or see opencode.ai), "
+                  "then run gnoc code again"))
+        return
+    rc = subprocess.call([oc, repo, "-m", f"{pname}/{model}"], cwd=WS)
     if rc != 0:
         print(red(f"opencode exited {rc}"))
 
@@ -5369,7 +5377,7 @@ def menu():
                 print()
 
 
-COMMANDS = ["setup", "privacy", "engine", "pair", "gateway", "split", "chair", "dash", "leads", "lab", "sandbox", "droid", "models", "chat", "collab", "graph", "mcp", "dchat", "code", "prune", "inbox", "pivot", "zip", "bundle", "orch", "ship", "mine", "dupcheck", "status", "watch", "menu", "stop", "resume", "lock", "unlock", "lane", "lanes", "kill-lane",
+COMMANDS = ["setup", "privacy", "engine", "pair", "gateway", "split", "chair", "dash", "leads", "lab", "sandbox", "droid", "models", "chat", "collab", "graph", "mcp", "dchat", "code", "gui", "prune", "inbox", "pivot", "zip", "bundle", "orch", "ship", "mine", "dupcheck", "status", "watch", "menu", "stop", "resume", "lock", "unlock", "lane", "lanes", "kill-lane",
             "outcomes", "reports", "needs", "handoff", "fleet", "hq", "svc", "submit", "qaqc",
             # kept in sync with main()'s dispatch table by hand (there is no single source for both) -
             # these four were real, working commands that tab-completion in watch()/chair's box
@@ -5658,6 +5666,9 @@ def main(argv):
         "phone": lambda: do_phone(args),
         "dchat": lambda: do_dchat(args),
         "code": lambda: do_code(args),
+        # gnoc chat in a desktop window (Edge/Chrome app window over the same agent)
+        "gui": lambda: sys.exit(passthrough([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                          "gnoc_gui.py")] + args)),
         "prune": lambda: do_prune(args),
         "zip": lambda: do_zip(args),
         "bundle": lambda: sys.exit(passthrough([sys.executable, os.path.join(WS, "scripts/bundle-report.py")] + args)),

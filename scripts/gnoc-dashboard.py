@@ -22,6 +22,7 @@ Data comes ONLY from scripts/gnoc's own Feed collectors, imported read-only (nev
 """
 from __future__ import annotations
 
+import gnoc_compat  # noqa: E402 - BASH/SH: Git for Windows bash on native Windows
 import copy
 import hashlib
 import importlib.machinery
@@ -1951,7 +1952,7 @@ class App:
     GNOC = os.path.join(WS, "scripts/gnoc")
 
     def child_cmd(self, line):
-        return ["bash", "-lc", line[1:]] if line.startswith("!") else [sys.executable, self.GNOC] + line.split()
+        return [gnoc_compat.BASH, "-lc", line[1:]] if line.startswith("!") else [sys.executable, self.GNOC] + line.split()
 
     def run_captured(self, line):
         box = self.box
