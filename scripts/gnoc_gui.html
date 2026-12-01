@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>gnoc chat</title>
+<style>
+:root{--bg:#0e1014;--side:#13161c;--panel:#181c23;--panel2:#1e232c;--line:#2a313c;--text:#e7eaf0;--muted:#939cac;
+--accent:#5cb8ff;--on-accent:#06121f;--ok:#3ecf8e;--warn:#f5b941;--bad:#ff7070;--code:#0a0c10;--user:#1f2a3a;
+--add:rgba(62,207,142,.14);--del:rgba(255,112,112,.14);--hunk:#8ab4f8;--focus:#8fcbff;--shadow:0 8px 30px rgba(0,0,0,.45);
+color-scheme:dark}
+:root[data-theme=light]{--bg:#f6f7f9;--side:#eef0f4;--panel:#fff;--panel2:#f3f5f8;--line:#d9dee6;--text:#1a1e26;
+--muted:#596273;--accent:#0a66c9;--on-accent:#fff;--ok:#137a4d;--warn:#9a6200;--bad:#c42b2b;--code:#f1f3f6;--user:#e6effb;
+--add:rgba(19,122,77,.12);--del:rgba(196,43,43,.10);--hunk:#2357b5;--focus:#0a66c9;--shadow:0 8px 30px rgba(20,30,50,.15);
+color-scheme:light}
+@media (prefers-color-scheme: light){:root:not([data-theme=dark]){--bg:#f6f7f9;--side:#eef0f4;--panel:#fff;
+--panel2:#f3f5f8;--line:#d9dee6;--text:#1a1e26;--muted:#596273;--accent:#0a66c9;--on-accent:#fff;--ok:#137a4d;
+--warn:#9a6200;--bad:#c42b2b;--code:#f1f3f6;--user:#e6effb;--add:rgba(19,122,77,.12);--del:rgba(196,43,43,.10);
+--hunk:#2357b5;--focus:#0a66c9;--shadow:0 8px 30px rgba(20,30,50,.15);color-scheme:light}}
+:root{font-size:15px}:root[data-size=s]{font-size:14px}:root[data-size=l]{font-size:17px}
+*{box-sizing:border-box}html,body{height:100%;margin:0}[hidden]{display:none!important}
+body{background:var(--bg);color:var(--text);font:1rem/1.55 "Segoe UI",system-ui,-apple-system,sans-serif;
+display:flex;overflow:hidden}
+.mono,code,pre,kbd{font-family:"Cascadia Code","Cascadia Mono",Consolas,ui-monospace,monospace}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+button{font:inherit;font-size:.87rem;color:var(--text);background:transparent;border:1px solid var(--line);
+border-radius:7px;padding:5px 10px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;line-height:1.3}
+button:hover:not(:disabled){border-color:var(--accent)}button:disabled{opacity:.5;cursor:default}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+button.ghost{border-color:transparent}button.ghost:hover:not(:disabled){background:var(--panel2);border-color:transparent}
+button.ok{border-color:var(--ok);color:var(--ok)}button.bad{border-color:var(--bad);color:var(--bad)}
+button.ok.solid{background:var(--ok);color:#fff}button.ok.solid kbd{color:#fff;border-color:rgba(255,255,255,.7)}
+button.icon{padding:5px;border-color:transparent}button.icon:hover{background:var(--panel2)}
+svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+kbd{font-size:.75rem;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;color:var(--muted)}
+input,select,textarea{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:7px 9px}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 25%,transparent)}
+.muted{color:var(--muted)}.small{font-size:.82rem}.sp{flex:1}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* ------------------------------------------------ sidebar */
+aside{width:268px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;
+min-height:0}
+body.noside aside{display:none}
+.brand{display:flex;align-items:center;gap:8px;padding:12px 12px 8px}.brand b{font-size:1.1rem;letter-spacing:.3px}
+.logo{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,var(--accent),#7b6cff);display:grid;
+place-items:center;color:#fff;font-weight:700;font-size:.85rem}
+.sidepad{padding:4px 12px;display:flex;flex-direction:column;gap:8px}
+#newchat{justify-content:center;padding:8px}
+.seg{display:flex;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:2px}
+.seg button{flex:1;justify-content:center;border:0;border-radius:6px;padding:5px}
+.seg button[aria-selected=true]{background:var(--panel2);box-shadow:inset 0 0 0 1px var(--line);font-weight:600}
+.folder{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--panel);font-size:.85rem}
+.folder .name{font-weight:600;display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.folder .path{color:var(--muted);font-size:.75rem;overflow-wrap:anywhere}
+h4{margin:10px 12px 4px;font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+#sessions{flex:1;overflow-y:auto;padding:0 6px 8px;min-height:60px}
+.sess{width:100%;text-align:left;border:0;display:block;padding:7px 8px;border-radius:7px;font-size:.86rem}
+.sess:hover{background:var(--panel2)}.sess[aria-current=true]{background:var(--panel2);font-weight:600}
+.sess .t{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sess .m{display:block;color:var(--muted);font-size:.72rem}
+.sidefoot{border-top:1px solid var(--line);padding:8px;display:flex;flex-direction:column;gap:2px}
+.sidefoot button{width:100%;border:0;justify-content:flex-start}.sidefoot button:hover{background:var(--panel2)}
+#modelbtn .mn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:"Cascadia Mono",Consolas,monospace;font-size:.78rem}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
+/* ------------------------------------------------ main column */
+.col{flex:1;display:flex;flex-direction:column;min-width:0}
+.top{display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--panel);min-height:50px}
+#title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:46vw}
+.pill{font-size:.78rem;border-radius:999px;padding:2px 10px;border:1px solid var(--line);color:var(--muted);
+display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.pill.busy{color:var(--accent);border-color:var(--accent)}.pill.wait{color:var(--warn);border-color:var(--warn)}
+.pill.off{color:var(--bad);border-color:var(--bad)}
+#codeacts{display:flex;gap:4px;flex-wrap:wrap}
+#banner{background:color-mix(in srgb,var(--bad) 15%,var(--panel));color:var(--text);border-bottom:1px solid var(--bad);
+padding:6px 16px;font-size:.87rem}
+main{flex:1;overflow-y:auto;padding:22px 18px 10px;scroll-behavior:smooth}
+@media (prefers-reduced-motion: reduce){main{scroll-behavior:auto}*{animation:none!important;transition:none!important}}
+.wrap{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+/* messages */
+.msg{position:relative;overflow-wrap:anywhere}
+.msg.user{align-self:flex-end;max-width:82%;background:var(--user);border-radius:14px 14px 4px 14px;padding:9px 14px;white-space:pre-wrap}
+.msg.bot{padding:2px 2px 0 38px}
+.msg.bot::before{content:"g";position:absolute;left:0;top:2px;width:26px;height:26px;border-radius:7px;
+background:linear-gradient(135deg,var(--accent),#7b6cff);color:#fff;font-weight:700;font-size:.85rem;display:grid;place-items:center}
+.msg.err{border:1px solid var(--bad);border-radius:10px;padding:10px 14px 10px 38px;background:color-mix(in srgb,var(--bad) 8%,var(--panel))}
+.msg.err::before{content:"!";background:var(--bad)}
+.msg.sys.cmdline{font-family:"Cascadia Mono",Consolas,monospace;font-size:.8rem;align-self:flex-end}
+.msg.sys{align-self:center;color:var(--muted);font-size:.85rem;text-align:center;max-width:90%}
+.body>:first-child{margin-top:0}.body>:last-child{margin-bottom:0}
+.body p{margin:0 0 .7em}.body ul,.body ol{margin:0 0 .7em;padding-left:1.4em}.body li{margin:.15em 0}
+.body h1,.body h2,.body h3,.body h4{margin:1em 0 .4em;line-height:1.3}.body h1{font-size:1.3rem}.body h2{font-size:1.15rem}
+.body h3,.body h4{font-size:1rem}.body blockquote{margin:0 0 .7em;border-left:3px solid var(--line);padding-left:12px;color:var(--muted)}
+.body a{color:var(--accent)}.body hr{border:0;border-top:1px solid var(--line);margin:1em 0}
+.body table{border-collapse:collapse;margin:0 0 .7em;font-size:.9rem;display:block;overflow-x:auto}
+.body th,.body td{border:1px solid var(--line);padding:4px 10px;text-align:left}.body th{background:var(--panel2)}
+.body code{font-size:.86em;background:var(--code);border:1px solid var(--line);padding:1px 5px;border-radius:5px}
+.cb{border:1px solid var(--line);border-radius:9px;overflow:hidden;margin:0 0 .8em;background:var(--code)}
+.cb .hd{display:flex;align-items:center;padding:3px 6px 3px 12px;font-size:.75rem;color:var(--muted);border-bottom:1px solid var(--line);background:var(--panel2)}
+.cb pre{margin:0;padding:10px 12px;overflow-x:auto;font-size:.84rem;line-height:1.5}
+.cb pre code{border:0;background:none;padding:0;font-size:inherit}
+pre.out{margin:0;white-space:pre-wrap;font-size:.83rem;line-height:1.5;background:var(--code);border:1px solid var(--line);
+border-radius:9px;padding:10px 12px;overflow-x:auto}
+.dl{display:block}.dl.a{background:var(--add)}.dl.d{background:var(--del)}.dl.h{color:var(--hunk)}.dl.f{color:var(--muted);font-weight:600}
+.acts{display:flex;gap:2px;margin-top:4px;opacity:0;transition:opacity .15s}
+.msg:hover .acts,.msg:focus-within .acts,.msg.last .acts{opacity:1}
+.acts button{padding:3px 6px;font-size:.78rem;color:var(--muted);border-color:transparent}
+.acts button:hover{color:var(--text);background:var(--panel2)}
+.msg.user .acts{position:absolute;right:4px;bottom:-26px}
+details.did{margin-top:6px;font-size:.84rem;color:var(--muted)}details.did summary{cursor:pointer;width:max-content}
+details.did pre{white-space:pre-wrap;max-height:340px;overflow:auto;background:var(--code);border:1px solid var(--line);
+padding:8px 10px;border-radius:8px;font-size:.78rem;line-height:1.45}
+/* working */
+.work{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:10px 12px;margin-left:38px}
+.work .row{display:flex;align-items:center;gap:10px}
+.spin{width:16px;height:16px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+.work .step{font-size:.85rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.work pre{margin:8px 0 0;font-size:.78rem;line-height:1.45;color:var(--muted);white-space:pre-wrap;max-height:240px;overflow:auto;
+background:var(--code);border-radius:8px;padding:8px 10px}
+/* approvals */
+.appr{border:1px solid var(--warn);border-radius:12px;background:var(--panel);padding:12px 14px;margin-left:38px;
+box-shadow:0 0 0 3px color-mix(in srgb,var(--warn) 15%,transparent)}
+.appr:focus{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--warn) 40%,transparent)}
+.appr .h{display:flex;align-items:center;gap:8px;font-weight:600}.appr .h svg{color:var(--warn)}
+.appr pre{white-space:pre-wrap;unicode-bidi:plaintext;font-size:.8rem;line-height:1.5;background:var(--code);border:1px solid var(--line);padding:8px 10px;
+border-radius:8px;max-height:320px;overflow:auto;margin:8px 0}
+.appr .warn{margin-top:8px;padding:6px 10px;border-radius:8px;background:color-mix(in srgb,var(--bad) 14%,transparent);
+border:1px solid var(--bad);color:var(--text);font-size:.85rem;font-weight:600}
+.appr .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.appr.done{border-color:var(--line);box-shadow:none}.appr.done pre{max-height:120px}
+.verdict{font-size:.85rem;font-weight:600}.verdict.y{color:var(--ok)}.verdict.n{color:var(--bad)}
+/* empty state + onboarding */
+.hero{margin:6vh auto 0;text-align:center;max-width:640px}
+.hero h1{font-size:1.6rem;margin:10px 0 4px}.hero p{color:var(--muted);margin:0 0 18px}
+.hero .logo{width:44px;height:44px;font-size:1.3rem;border-radius:12px;margin:0 auto}
+.sugs{display:grid;grid-template-columns:1fr 1fr;gap:10px;text-align:left}
+.sug{display:block;text-align:left;padding:10px 12px;border-radius:10px;background:var(--panel);font-size:.88rem;white-space:normal}
+.sug b{display:block;font-size:.9rem;margin-bottom:2px}.sug span{color:var(--muted)}
+.codebar{border-bottom:1px solid var(--line);background:var(--panel);padding:10px 18px}.cbw{max-width:860px;margin:0 auto}
+.picker{display:flex;gap:6px;margin-bottom:8px}.picker input{flex:1;min-width:0;font-family:"Cascadia Mono",Consolas,monospace;font-size:.85rem}
+.chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.chip{font-size:.78rem;border-radius:999px;font-family:"Cascadia Mono",Consolas,monospace;color:var(--muted)}
+.onboard{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;text-align:left}
+.onboard h2{margin:0 0 4px;font-size:1.3rem}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}
+.card{border:1px solid var(--line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:8px;background:var(--panel2)}
+.card h3{margin:0;font-size:1rem;display:flex;align-items:center;gap:8px}.card p{margin:0}
+.card .tag{font-size:.7rem;font-weight:600;border-radius:999px;padding:1px 8px;background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.card button.primary{align-self:flex-start}.keyrow{display:flex;gap:6px}.keyrow input{flex:1;min-width:0}
+button.link{border:0;color:var(--muted);text-decoration:underline;padding:0}
+a.ext{color:var(--accent);font-size:.82rem}
+/* composer */
+footer{padding:8px 18px 12px}
+.composer{max-width:860px;margin:0 auto;position:relative;border:1px solid var(--line);border-radius:14px;background:var(--panel);
+padding:8px 8px 6px 12px;transition:border-color .15s}
+.composer:focus-within{border-color:var(--accent)}
+#box{width:100%;resize:none;min-height:26px;max-height:240px;border:0;background:none;padding:4px 0;box-shadow:none;display:block}
+.cbar{display:flex;align-items:center;gap:8px;margin-top:4px}
+.cbar .hint{font-size:.75rem;color:var(--muted)}
+#send,#stop{border-radius:9px;padding:6px 12px}
+#slash{position:absolute;left:8px;right:8px;bottom:calc(100% + 6px);background:var(--panel);border:1px solid var(--line);
+border-radius:10px;box-shadow:var(--shadow);max-height:300px;overflow-y:auto;padding:4px;z-index:5}
+#slash .it{display:flex;gap:10px;padding:6px 10px;border-radius:7px;cursor:pointer;font-size:.86rem}
+#slash .it b{font-family:"Cascadia Mono",Consolas,monospace;font-weight:500;min-width:110px}
+#slash .it span{color:var(--muted)}#slash .it[aria-selected=true]{background:var(--panel2)}
+.below{max-width:860px;margin:6px auto 0;font-size:.74rem;color:var(--muted);text-align:center}
+/* dialogs + toasts */
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--text);padding:0;width:min(520px,92vw);box-shadow:var(--shadow)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+dialog .dh{display:flex;align-items:center;padding:14px 16px;border-bottom:1px solid var(--line)}dialog .dh b{font-size:1.05rem}
+dialog .db{padding:14px 16px;display:flex;flex-direction:column;gap:14px;max-height:70vh;overflow-y:auto}
+.field{display:flex;flex-direction:column;gap:5px}.field>label,.field>.lbl{font-weight:600;font-size:.88rem}
+.opts{display:flex;gap:4px}.opts button[aria-pressed=true]{background:var(--panel2);border-color:var(--accent)}
+.keys{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:.88rem;align-items:center}
+#toasts{position:fixed;right:16px;bottom:16px;display:flex;flex-direction:column;gap:8px;z-index:20}
+.toast{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 12px;box-shadow:var(--shadow);font-size:.86rem;max-width:380px}
+@media (max-width:860px){aside{position:fixed;z-index:10;height:100%;box-shadow:var(--shadow)}body:not(.sideopen) aside{display:none}
+ .sugs,.cards{grid-template-columns:1fr}#title{max-width:40vw}.msg.user{max-width:100%}}
+</style></head><body class="">
+<aside id="side" aria-label="Sidebar">
+ <div class="brand"><div class="logo" aria-hidden="true">g</div><b>gnoc</b><span class="sp"></span>
+  <button class="icon" id="hideside" title="Hide sidebar (Ctrl+B)" aria-label="Hide sidebar"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button></div>
+ <div class="sidepad">
+  <button id="newchat" class="primary" title="New conversation (Alt+N)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New chat</button>
+  <div class="seg" role="tablist" aria-label="Mode">
+   <button role="tab" id="tChat" aria-selected="true" title="Chat: talk and research (Alt+1)">Chat</button>
+   <button role="tab" id="tCode" aria-selected="false" title="Code: work in a project folder (Alt+2)">Code</button></div>
+  <div id="foldercard" class="folder" hidden><div class="name"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span id="fname"></span></div>
+   <div class="path mono" id="repo"></div>
+   <div style="display:flex;gap:4px;margin-top:6px"><button id="oc" title="OpenCode in a terminal window, in this folder">OpenCode</button>
+   <button id="closef" title="Leave this folder and go back to Chat">Close folder</button></div></div>
+ </div>
+ <h4 id="sesshd">Conversations</h4>
+ <nav id="sessions" aria-labelledby="sesshd"></nav>
+ <div class="sidefoot">
+  <button id="modelbtn" title="Model (click to change)"><span class="dot" id="mdot"></span><span class="mn" id="mname">model…</span></button>
+  <button id="term" title="Open the terminal chat in its own window"><svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg>Terminal</button>
+  <button id="keysbtn" title="Keyboard shortcuts (Ctrl+/)"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>Shortcuts</button>
+  <button id="setbtn" title="Settings (Ctrl+,)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button>
+ </div>
+</aside>
+<div class="col">
+ <div class="top">
+  <button class="icon" id="showside" title="Show sidebar (Ctrl+B)" aria-label="Show sidebar" hidden><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
+  <span id="title">New conversation</span>
+  <span id="state" class="pill" role="status"><span id="statetext">starting…</span></span>
+  <span class="sp"></span>
+  <div id="codeacts" hidden>
+   <button data-cmd="/changes" title="What gnoc changed in this folder (diff)"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/></svg>Changes</button>
+   <button data-cmd="/review" title="Have the worker model review the uncommitted diff"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>Review</button>
+   <button data-cmd="/undo" title="Undo gnoc's last change"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>Undo</button>
+  </div>
+ </div>
+ <div id="pick" class="codebar" hidden><div class="cbw">
+     <div class="picker"><label class="sr" for="folder">Project folder</label>
+      <input id="folder" placeholder="C:\Users\you\source\my-app  or  owner/repo on GitHub">
+      <button id="browse"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Browse…</button>
+      <button id="openf" class="primary">Open</button></div>
+     <div id="recent" class="chips"></div>
+    </div></div>
+ <div id="banner" role="alert" hidden></div>
+ <main id="main" tabindex="-1"><div class="wrap" id="log" aria-live="polite" aria-relevant="additions">
+  <div id="empty" class="hero">
+   <div id="onboard" class="onboard" hidden>
+    <h2>Welcome to gnoc</h2>
+    <p class="muted" style="margin:0">gnoc needs an AI model to talk to. Pick one; it takes a minute, once. You can change it any time in Settings.</p>
+    <div class="cards">
+     <div class="card"><h3>Free and private <span class="tag">recommended</span></h3>
+      <p>A model that runs on this PC. Nothing you type leaves it.</p>
+      <p class="muted small" id="localinfo">Checking this PC…</p>
+      <button id="goLocal" class="primary">Set up the free model</button></div>
+     <div class="card"><h3>Cloud model</h3>
+      <p>Fast on any PC. Needs an API key, and your conversation goes to that company.</p>
+      <label class="sr" for="prov">Provider</label><select id="prov"></select>
+      <div class="keyrow"><label class="sr" for="apikey">API key</label><input id="apikey" type="password" placeholder="Paste your API key" autocomplete="off" spellcheck="false">
+       <button id="showkey" type="button" title="Show or hide the key" aria-label="Show key"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
+      <a id="keylink" class="ext" target="_blank" rel="noopener noreferrer" hidden>Where do I get a key?</a>
+      <button id="goCloud" class="primary">Connect</button></div>
+    </div>
+    <p id="obmsg" class="muted small" role="alert"></p>
+    <button id="skip" class="link">Skip for now</button>
+   </div>
+   <div id="welcome">
+    <div class="logo" aria-hidden="true">g</div>
+    <h1 id="htitle">What can gnoc do for you?</h1>
+    <p id="hsub">Ask anything. Whatever gnoc wants to run or change asks you first, right here.</p>
+    <div class="sugs" id="sugs"></div>
+   </div>
+  </div>
+ </div></main>
+ <footer>
+  <div class="composer">
+   <div id="slash" role="listbox" aria-label="Commands" hidden></div>
+   <label class="sr" for="box">Message</label>
+   <textarea id="box" rows="1" placeholder="Message gnoc" aria-describedby="hint" autocomplete="off"></textarea>
+   <div class="cbar"><span class="hint" id="hint">Enter to send · Shift+Enter for a new line · / for commands</span><span class="sp"></span>
+    <button id="send" class="primary" title="Send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+    <button id="stop" class="bad" title="Stop (Esc)" hidden><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>Stop</button></div>
+  </div>
+  <div class="below">Closing the window ends this session. Your conversation is saved.</div>
+ </footer>
+</div>
+<dialog id="dlgSet" aria-labelledby="setT"><div class="dh"><b id="setT">Settings</b><span class="sp"></span><button class="icon" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+ <div class="db">
+  <div class="field"><span class="lbl">Model</span>
+   <div class="muted small">Talking to <span class="mono" id="curLead">…</span>; helper model <span class="mono" id="curWorker">…</span></div>
+   <div style="display:flex;gap:6px"><label class="sr" for="modelIn">Model name</label><input id="modelIn" list="modelList" placeholder="e.g. qwen3:8b, claude, gpt, model@provider" style="flex:1;min-width:0">
+    <datalist id="modelList"></datalist><button id="modelGo" class="primary">Switch</button></div>
+   <div><button id="rerun" class="link">Set up a model again…</button></div></div>
+  <div class="field"><span class="lbl" id="thL">Theme</span><div class="opts" role="group" aria-labelledby="thL" data-set="theme">
+   <button data-v="system">System</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
+  <div class="field"><span class="lbl" id="szL">Text size</span><div class="opts" role="group" aria-labelledby="szL" data-set="size">
+   <button data-v="s">Small</button><button data-v="m">Medium</button><button data-v="l">Large</button></div></div>
+  <div class="field"><span class="lbl" id="skL">Send with</span><div class="opts" role="group" aria-labelledby="skL" data-set="send">
+   <button data-v="enter">Enter</button><button data-v="ctrl">Ctrl+Enter</button></div></div>
+  <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="openLogs"> Show what gnoc did under each answer, opened</label>
+ </div></dialog>
+<dialog id="dlgKeys" aria-labelledby="keysT"><div class="dh"><b id="keysT">Keyboard shortcuts</b><span class="sp"></span><button class="icon" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+ <div class="db"><div class="keys">
+  <span><kbd>Enter</kbd></span><span>Send (Shift+Enter for a new line; switchable in Settings)</span>
+  <span><kbd>Esc</kbd></span><span>Stop the current answer, or close a menu</span>
+  <span><kbd>↑</kbd></span><span>Edit your last message (in an empty box)</span>
+  <span><kbd>/</kbd></span><span>Commands</span>
+  <span><kbd>Alt</kbd>+<kbd>Y</kbd> / <kbd>Alt</kbd>+<kbd>N</kbd></span><span>Allow / deny the request on screen (Y / N when it has focus)</span>
+  <span><kbd>Alt</kbd>+<kbd>N</kbd></span><span>New chat</span>
+  <span><kbd>Alt</kbd>+<kbd>1</kbd> / <kbd>Alt</kbd>+<kbd>2</kbd></span><span>Chat / Code</span>
+  <span><kbd>Alt</kbd>+<kbd>C</kbd></span><span>Copy the last answer</span>
+  <span><kbd>Ctrl</kbd>+<kbd>B</kbd></span><span>Show or hide the sidebar</span>
+  <span><kbd>Ctrl</kbd>+<kbd>,</kbd></span><span>Settings</span>
+  <span><kbd>Ctrl</kbd>+<kbd>/</kbd></span><span>This list</span>
+ </div></div></dialog>
+<div id="toasts" aria-live="polite"></div>
+<script nonce="__NONCE__">
+const T="__TOKEN__";
+const $=id=>document.getElementById(id),log=$("log"),main=$("main"),box=$("box");
+const IC={copy:'<svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
+ ok:'<svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>',retry:'<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>',
+ edit:'<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',shield:'<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M12 8v5M12 16h.01"/></svg>'};
+let last=0,busy=false,mode="chat",repo="",work=null,turnT0=0,lastUser="",lastAnswer="",failures=0,info={},setupInfo=null,curTitle="";
+const S=(()=>{let s={};try{s=JSON.parse(localStorage.getItem("gnoc.settings")||"{}")}catch(e){}return Object.assign({theme:"system",size:"m",send:"enter",openLogs:false,side:true},s)})();
+function saveS(){try{localStorage.setItem("gnoc.settings",JSON.stringify(S))}catch(e){}}
+function applyS(){const r=document.documentElement;if(S.theme==="system")r.removeAttribute("data-theme");else r.dataset.theme=S.theme;
+ r.dataset.size=S.size;$("hint").textContent=(S.send==="ctrl"?"Ctrl+Enter to send · Enter for a new line":"Enter to send · Shift+Enter for a new line")+" · / for commands";
+ document.querySelectorAll(".opts").forEach(g=>g.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",S[g.dataset.set]===b.dataset.v)));
+ $("openLogs").checked=!!S.openLogs;sideState()}
+function sideState(){const narrow=matchMedia("(max-width:860px)").matches;document.body.classList.toggle("noside",!narrow&&!S.side);
+ $("showside").hidden=narrow?document.body.classList.contains("sideopen"):S.side}
+function toggleSide(){if(matchMedia("(max-width:860px)").matches)document.body.classList.toggle("sideopen");else{S.side=!S.side;saveS()}sideState()}
+
+/* ---------------------------------------------------------------- text rendering */
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function isDiff(t){const l=t.split("\n");return l.some(x=>/^@@ .* @@/.test(x))||(l.some(x=>x.startsWith("+++ "))&&l.some(x=>x.startsWith("--- ")))}
+function diffHtml(t){return t.split("\n").map(x=>{const c=/^(\+\+\+|---) /.test(x)||/^diff --git/.test(x)?"f":x.startsWith("@@")?"h":x.startsWith("+")?"a":x.startsWith("-")?"d":"";
+ return '<span class="dl '+c+'">'+(esc(x)||" ")+"</span>"}).join("")}
+function inline(s){const codes=[];s=s.replace(/`([^`\n]+)`/g,(m,c)=>{codes.push(c);return "\u0000"+(codes.length-1)+"\u0000"});
+ s=esc(s).replace(/\*\*([^*\n]+)\*\*/g,"<b>$1</b>").replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g,"$1<i>$2</i>")
+ .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+ .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g,'$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+ return s.replace(/\u0000(\d+)\u0000/g,(m,i)=>"<code>"+esc(codes[+i])+"</code>")}
+function codeBlock(code,lang){const d=isDiff(code)||lang==="diff";return '<div class="cb"><div class="hd"><span>'+esc(lang||"text")+
+ '</span><span class="sp"></span><button class="ghost cp" title="Copy code">'+IC.copy+'Copy</button></div><pre><code>'+(d?diffHtml(code):esc(code))+"</code></pre></div>"}
+function md(src){const L=String(src).replace(/\r/g,"").split("\n"),out=[];let i=0;
+ const para=[];const flush=()=>{if(para.length){out.push("<p>"+para.map(inline).join("<br>")+"</p>");para.length=0}};
+ while(i<L.length){let l=L[i];const f=l.match(/^\s*```\s*([\w+#.-]*)/);
+  if(f){flush();const buf=[];i++;while(i<L.length&&!/^\s*```\s*$/.test(L[i]))buf.push(L[i++]);i++;out.push(codeBlock(buf.join("\n"),f[1]));continue}
+  if(!l.trim()){flush();i++;continue}
+  let h=l.match(/^(#{1,4})\s+(.*)$/);if(h){flush();const n=Math.min(h[1].length+1,4);out.push("<h"+n+">"+inline(h[2])+"</h"+n+">");i++;continue}
+  if(/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)){flush();out.push("<hr>");i++;continue}
+  if(/^\s*>/.test(l)){flush();const b=[];while(i<L.length&&/^\s*>/.test(L[i]))b.push(L[i++].replace(/^\s*>\s?/,""));out.push("<blockquote>"+md(b.join("\n"))+"</blockquote>");continue}
+  if(/^\s*\|.*\|\s*$/.test(l)&&i+1<L.length&&/^\s*\|?\s*:?-{2,}/.test(L[i+1])){flush();const row=x=>x.trim().replace(/^\||\|$/g,"").split("|").map(c=>c.trim());
+   let t="<table><thead><tr>"+row(l).map(c=>"<th>"+inline(c)+"</th>").join("")+"</tr></thead><tbody>";i+=2;
+   while(i<L.length&&/^\s*\|.*\|\s*$/.test(L[i]))t+="<tr>"+row(L[i++]).map(c=>"<td>"+inline(c)+"</td>").join("")+"</tr>";out.push(t+"</tbody></table>");continue}
+  const li=l.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+  if(li){flush();const ol=/\d/.test(li[2]);const items=[];
+   while(i<L.length){const m=L[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+    if(m&&(/\d/.test(m[2])===ol||m[1].length>=2)){items.push((m[1].length>=2?"&nbsp;&nbsp;&nbsp;":"")+inline(m[3]));i++}
+    else if(L[i].trim()&&/^\s{2,}/.test(L[i])&&items.length){items[items.length-1]+="<br>"+inline(L[i].trim());i++}else break}
+   const st=ol?li[2].match(/\d+/)[0]:"1";out.push((ol?'<ol start="'+st+'">':"<ul>")+items.map(x=>"<li>"+x+"</li>").join("")+(ol?"</ol>":"</ul>"));continue}
+  para.push(l);i++}
+ flush();return out.join("")}
+
+/* ---------------------------------------------------------------- page plumbing */
+function nearBottom(){return main.scrollHeight-main.scrollTop-main.clientHeight<140}
+function stick(){const near=nearBottom();return()=>{if(near)main.scrollTop=main.scrollHeight}}
+function el(tag,cls,html){const d=document.createElement(tag);if(cls)d.className=cls;if(html!=null)d.innerHTML=html;return d}
+function add(node){const s=stick();$("empty").hidden=true;log.appendChild(node);s();return node}
+async function api(path,body){const r=await fetch(path,{method:body?"POST":"GET",headers:{"X-Gnoc-Token":T,"Content-Type":"application/json"},
+ body:body?JSON.stringify(body):undefined});if(!r.ok)throw new Error("HTTP "+r.status);return r.json()}
+function toast(t,ms){const d=el("div","toast");d.textContent=t;$("toasts").appendChild(d);setTimeout(()=>d.remove(),ms||3500)}
+async function copy(t,btn){try{await navigator.clipboard.writeText(t)}catch(e){const a=el("textarea");a.value=t;document.body.appendChild(a);a.select();document.execCommand("copy");a.remove()}
+ if(btn){const o=btn.innerHTML;btn.innerHTML=IC.ok+"Copied";setTimeout(()=>btn.innerHTML=o,1400)}else toast("Copied")}
+log.addEventListener("click",e=>{const b=e.target.closest(".cp");if(b){copy(b.closest(".cb").querySelector("code").innerText,b)}});
+function setTitle(t){curTitle=t||"";$("title").textContent=curTitle||(mode==="code"&&repo?repo.split(/[\\/]/).filter(Boolean).pop():"New conversation");
+ document.title=(pendingCount()?"\u25CF Approval needed \u00B7 ":"")+(curTitle?curTitle.slice(0,40)+" \u00B7 ":"")+"gnoc chat"}
+function pendingCount(){return log.querySelectorAll(".appr:not(.done)").length}
+function setState(kind,text){const p=$("state");p.className="pill "+(kind||"");$("statetext").textContent=text}
+function refreshState(){if(failures>1)return setState("off","disconnected");if(pendingCount())return setState("wait","needs your OK");
+ if(busy){const s=Math.floor((Date.now()-turnT0)/1000);return setState("busy",turnT0?"working "+Math.floor(s/60)+":"+String(s%60).padStart(2,"0"):"working…")}setState("","ready")}
+setInterval(()=>{refreshState();if(work&&turnT0){const s=Math.floor((Date.now()-turnT0)/1000);work.querySelector(".tm").textContent=Math.floor(s/60)+":"+String(s%60).padStart(2,"0")}},1000);
+function setBusy(b,note){const was=busy;busy=b;$("send").hidden=b;$("stop").hidden=!b;if(b&&!was)turnT0=Date.now();
+ if(b&&note&&!work){ensureWork().querySelector(".step").textContent=note}
+ if(!b){turnT0=0;if(work){work.remove();work=null}}
+ document.querySelectorAll("[data-cmd],#closef,#newchat,.sess,#openf,#browse").forEach(x=>x.disabled=b);refreshState();setTitle(curTitle)}
+function ensureWork(){if(work)return work;work=el("div","work",'<div class="row"><span class="spin" aria-hidden="true"></span><span class="step">Thinking…</span>'+
+ '<span class="tm muted small">0:00</span><button class="ghost tg" aria-expanded="false">Details</button><button class="bad st" title="Stop (Esc)">Stop</button></div><pre hidden></pre>');
+ work.setAttribute("aria-label","gnoc is working");work.querySelector(".st").onclick=stop;
+ const tg=work.querySelector(".tg");tg.onclick=()=>{const p=work.querySelector("pre"),o=p.hidden;p.hidden=!o;tg.setAttribute("aria-expanded",o);tg.textContent=o?"Hide":"Details";if(o)p.scrollTop=p.scrollHeight};
+ return add(work)}
+function didBlock(text){const x=el("details","did");x.open=!!S.openLogs;const n=text.split("\n").filter(l=>/^\s*[●•✓✔>]/.test(l)).length;
+ x.innerHTML="<summary>What gnoc did"+(n?" ("+n+" step"+(n>1?"s":"")+")":"")+"</summary><pre>"+(isDiff(text)?diffHtml(text):esc(text))+"</pre>";return x}
+function botMsg(text,opt){opt=opt||{};const d=el("div","msg bot"+(opt.err?" err":""));const b=el("div","body");
+ if(opt.mono)b.innerHTML='<pre class="out">'+(isDiff(text)?diffHtml(text):esc(text))+"</pre>";else b.innerHTML=md(text);d.appendChild(b);
+ if(opt.log)d.appendChild(didBlock(opt.log));
+ const a=el("div","acts");const c=el("button","",IC.copy+"Copy");c.title="Copy this answer";c.onclick=()=>copy(text,c);a.appendChild(c);
+ if(opt.retry){const r=el("button","",IC.retry+(opt.err?"Try again":"Retry"));r.title="Send your last message again";r.onclick=()=>{if(!busy&&lastUser)sendText(lastUser)};a.appendChild(r)}
+ d.appendChild(a);return d}
+function userMsg(text){const d=el("div","msg user");d.textContent=text;const a=el("div","acts");const e=el("button","",IC.edit+"Edit");
+ e.title="Put this message back in the box";e.onclick=()=>{box.value=text;grow();box.focus()};const c=el("button","",IC.copy+"Copy");c.onclick=()=>copy(text,c);
+ a.append(e,c);d.appendChild(a);return d}
+function markLast(){log.querySelectorAll(".msg.last").forEach(x=>x.classList.remove("last"));const m=[...log.querySelectorAll(".msg.bot")].pop();if(m)m.classList.add("last")}
+function clearLog(){[...log.children].forEach(c=>{if(c.id!=="empty")c.remove()});work=null;$("empty").hidden=false;curTitle="";drawEmpty()}
+
+/* ---------------------------------------------------------------- events from gnoc */
+function handle(e){
+ if(e.kind==="user"){lastUser=e.text;if(/^\/(new|clear)\b/.test(e.text)){clearLog();return}
+  if(e.text.startsWith("/")){add(el("div","msg sys cmdline")).textContent="\u203A "+e.text;return}
+  if(!curTitle)setTitle(e.text.slice(0,70));add(userMsg(e.text))}
+ else if(e.kind==="progress"){if(!e.text.trim())return;const w=ensureWork(),s=stick(),p=w.querySelector("pre");p.textContent=e.text.slice(-4000);
+  const ls=e.text.trim().split("\n").filter(x=>x.trim());w.querySelector(".step").textContent=(ls.pop()||"").trim();if(!p.hidden)p.scrollTop=p.scrollHeight;s()}
+ else if(e.kind==="answer"||e.kind==="error"){if(work){work.remove();work=null}const err=e.kind==="error";
+  if(err&&e.text==="stopped"){add(el("div","msg sys","Stopped."));return}
+  if(!err&&/^\/(new|clear)\b/.test(lastUser)){$("empty").hidden=!!log.querySelector(".msg");return}
+  if(!err&&e.mono&&e.text.length<160&&!e.text.includes("\n")){add(el("div","msg sys")).textContent=e.text;loadInfo();return}
+  if(!err)lastAnswer=e.text;
+  add(botMsg(err?"That did not work: "+e.text:e.text,{err,mono:e.mono,log:e.log&&e.log.trim()!==e.text.trim()?e.log:"",retry:!(lastUser||"").startsWith("/")}));markLast();
+  if(document.hidden)document.title="\u2713 Answer ready \u00B7 gnoc chat";loadInfo()}
+ else if(e.kind==="approval"){const d=el("div","appr",'<div class="h">'+IC.shield+'<span>gnoc wants to use <span class="mono">'+esc(e.tool)+'</span></span></div>'+(e.warn||[]).map(w=>'<div class="warn">\u26A0 '+esc(w)+"</div>").join("")+'<pre>'+
+   (isDiff(e.detail)?diffHtml(e.detail):esc(e.detail))+'</pre><div class="row"><button class="ok solid" title="Allow (Alt+Y)">Allow <kbd>Y</kbd></button>'+
+   '<button class="bad" title="Deny (Alt+N)">Deny <kbd>N</kbd></button><span class="muted small">Nothing runs until you choose.</span></div>');
+  d.id="a-"+e.id;d.tabIndex=-1;d.setAttribute("role","alertdialog");d.setAttribute("aria-label","gnoc asks to use "+e.tool);
+  const [y,n]=d.querySelectorAll("button");y.onclick=()=>decide(e.id,true);n.onclick=()=>decide(e.id,false);
+  if(work)log.insertBefore(d,work);else add(d);const s=stick();s();if(document.activeElement!==box||!box.value)d.focus({preventScroll:true});
+  d.scrollIntoView({block:"nearest"});refreshState();setTitle(curTitle)}
+ else if(e.kind==="approval_done"){const d=$("a-"+e.id);if(d){d.classList.add("done");d.removeAttribute("role");
+  d.querySelector(".row").outerHTML='<div class="verdict '+(e.yes?"y":"n")+'">'+(e.yes?"\u2713 Allowed":"\u2715 Denied")+"</div>";
+  if(d.contains(document.activeElement)||document.activeElement===d)box.focus()}refreshState();setTitle(curTitle)}
+ else if(e.kind==="status"){setBusy(e.busy,e.note)}
+ else if(e.kind==="note"){add(el("div","msg sys")).textContent=e.text}
+ else if(e.kind==="repo"){onRepo(e)}
+ else if(e.kind==="transcript"){clearLog();(e.messages||[]).forEach(m=>{if(m.role==="user"){lastUser=m.text;if(!curTitle)setTitle(m.text.slice(0,70));add(userMsg(m.text))}
+  else add(botMsg(m.text,{}))});markLast();main.scrollTop=main.scrollHeight}
+ else if(e.kind==="onboard"){showOnboard(true)}
+ else if(e.kind==="setup"){if(work){work.remove();work=null}
+  if(e.ok){$("onboard").hidden=true;drawEmpty();add(el("div","msg sys")).textContent="\u2713 "+e.text;box.focus();loadInfo()}
+  else{$("empty").hidden=false;$("onboard").hidden=false;$("welcome").hidden=true;$("obmsg").textContent="That did not work: "+e.text;
+   if(e.log){$("obmsg").appendChild(didBlock(e.log))}}}}
+function decide(id,yes){api("/api/approve",{id,yes}).catch(()=>toast("Could not reach gnoc"))}
+async function poll(){for(;;){try{const r=await api("/api/events?after="+last);if(failures>1){$("banner").hidden=true;toast("Reconnected")}failures=0;
+  r.events.forEach(ev=>{try{handle(ev)}catch(err){console.error(err)}});last=r.last;
+  // the server's own flag is the truth: a status event that never came must not leave the page stuck either way
+  if(r.busy!==busy)setBusy(r.busy)}
+ catch(err){failures++;if(failures>1){$("banner").hidden=false;$("banner").textContent=failures>6?
+  "gnoc has stopped. Close this window and open gnoc again; your conversation is saved.":"Lost touch with gnoc. Trying again…"}
+  refreshState();await new Promise(r=>setTimeout(r,Math.min(1000*failures,5000)))}}}
+
+/* ---------------------------------------------------------------- sending */
+async function sendText(t){t=(t||"").trim();if(!t)return false;if(busy){toast("gnoc is still working. Press Stop (Esc) to interrupt.");return false}
+ try{const r=await api("/api/send",{text:t});if(r.result==="busy"){toast("gnoc is still working. Press Stop (Esc) to interrupt.");return false}return true}
+ catch(e){toast("Could not reach gnoc");return false}}
+async function send(){const t=box.value.trim();if(!t)return;hideSlash();if(await sendText(t)){box.value="";grow()}}
+function stop(){api("/api/stop",{}).catch(()=>{})}
+function grow(){box.style.height="auto";box.style.height=Math.min(box.scrollHeight,240)+"px"}
+
+/* slash commands */
+const CMDS=[["/help","All commands"],["/new","Start a new conversation"],["/model","Show or switch the model: /model <name>"],
+ ["/sessions","List saved conversations"],["/resume","Resume a saved conversation: /resume <n>"],["/fork","Copy a conversation into a new one"],
+ ["/repo","Open a project folder: /repo <path | owner/repo>"],["/changes","What gnoc changed in the open folder"],
+ ["/review","Review the uncommitted diff"],["/undo","Undo gnoc's last change"],["/plan","Plan before doing"],["/tasks","The task list"],
+ ["/effort","How hard the model thinks: /effort low|medium|high"],["/usage","Tokens and cost so far"],["/setup","Choose a model again"]];
+let slashSel=0,slashItems=[];
+function drawSlash(){const v=box.value;if(!/^\/\S*$/.test(v)){hideSlash();return}slashItems=CMDS.filter(c=>c[0].startsWith(v.toLowerCase()));
+ if(!slashItems.length){hideSlash();return}slashSel=Math.min(slashSel,slashItems.length-1);const m=$("slash");m.hidden=false;
+ m.innerHTML=slashItems.map((c,i)=>'<div class="it" role="option" id="sl'+i+'" aria-selected="'+(i===slashSel)+'"><b>'+c[0]+"</b><span>"+esc(c[1])+"</span></div>").join("");
+ box.setAttribute("aria-activedescendant","sl"+slashSel);m.querySelectorAll(".it").forEach((x,i)=>x.onmousedown=ev=>{ev.preventDefault();pickSlash(i)})}
+function hideSlash(){$("slash").hidden=true;slashItems=[];box.removeAttribute("aria-activedescendant")}
+function pickSlash(i){const c=slashItems[i][0];box.value=c+(["/model","/resume","/repo","/effort","/fork"].includes(c)?" ":"");hideSlash();grow();box.focus();
+ if(!box.value.endsWith(" "))send()}
+box.addEventListener("input",()=>{grow();slashSel=0;drawSlash()});
+box.addEventListener("keydown",e=>{
+ if(!$("slash").hidden){if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();slashSel=(slashSel+(e.key==="ArrowDown"?1:-1)+slashItems.length)%slashItems.length;drawSlash();return}
+  if(e.key==="Tab"||(e.key==="Enter"&&!e.shiftKey)){e.preventDefault();pickSlash(slashSel);return}if(e.key==="Escape"){e.preventDefault();hideSlash();return}}
+ if(e.key==="ArrowUp"&&!box.value&&lastUser&&!lastUser.startsWith("/")){e.preventDefault();box.value=lastUser;grow();return}
+ if(e.key==="Enter"&&!e.isComposing){const ctrl=e.ctrlKey||e.metaKey;if(S.send==="ctrl"?ctrl:(!e.shiftKey&&!ctrl)){e.preventDefault();send()}}});
+box.addEventListener("blur",()=>setTimeout(hideSlash,100));
+$("send").onclick=send;$("stop").onclick=stop;
+
+/* ---------------------------------------------------------------- empty state, modes, folders */
+const SUG={chat:[["Explain a concept","Explain how TLS certificate pinning works, with an example"],["Draft something","Write a PowerShell script that cleans up old log files"],
+ ["Research","Summarize the latest guidance on securing SSH servers"],["Think it through","Help me plan a home lab network with VLANs"]],
+ code:[["Get oriented","Explain how this project is laid out and where to start"],["Fix tests","Run the tests and fix whatever fails"],
+ ["Add a feature","Add input validation to the main entry point, with tests"],["Review","Review my uncommitted changes for bugs"]]};
+function drawEmpty(){const code=mode==="code";$("pick").hidden=!(code&&!repo);
+ $("htitle").textContent=code?(repo?"What should gnoc build or fix?":"Open a project folder above"):"What can gnoc do for you?";
+ $("hsub").textContent=code?(repo?"gnoc reads, edits and tests "+repo.split(/[\\/]/).filter(Boolean).pop()+". Every edit and command asks you first."
+  :"gnoc works inside a folder: it reads the project, edits files and runs its tests, asking you before each change.")
+  :"Ask anything. Whatever gnoc wants to run or change asks you first, right here.";
+ const g=$("sugs");g.innerHTML="";if(!(code&&!repo))SUG[mode].forEach(s=>{const b=el("button","sug","<b>"+esc(s[0])+"</b><span>"+esc(s[1])+"</span>");
+  b.onclick=()=>{box.value=s[1];grow();box.focus()};g.appendChild(b)});drawRecent()}
+function recents(){try{return JSON.parse(localStorage.getItem("gnoc.recent")||"[]")}catch(e){return []}}
+function remember(p){try{localStorage.setItem("gnoc.recent",JSON.stringify([p,...recents().filter(x=>x!==p)].slice(0,6)))}catch(e){}}
+function drawRecent(){const r=$("recent");r.innerHTML="";const l=recents();if(l.length)r.appendChild(el("span","muted small","Recent:"));
+ l.forEach(p=>{const b=el("button","chip");b.textContent=p.split(/[\\/]/).filter(Boolean).pop()||p;b.title=p;b.onclick=()=>openFolder(p);r.appendChild(b)})}
+function setMode(m){mode=m;$("tChat").setAttribute("aria-selected",m==="chat");$("tCode").setAttribute("aria-selected",m==="code");
+ $("foldercard").hidden=!(m==="code"&&repo);$("codeacts").hidden=!(m==="code"&&repo);
+ box.placeholder=m==="code"?(repo?"Tell gnoc what to build or fix":"Open a project folder first, or just ask"):"Message gnoc";
+ drawEmpty();setTitle(curTitle);if(m==="code"&&!repo)$("folder").focus();else box.focus()}
+function openFolder(p){p=(p||"").trim();if(!p)return;sendText("/repo "+p)}
+$("tChat").onclick=()=>{if(repo){if(busy)return toast("Wait for gnoc to finish first");sendText("/repo off")}setMode("chat")};
+$("tCode").onclick=()=>setMode("code");
+$("openf").onclick=()=>openFolder($("folder").value);
+$("folder").addEventListener("keydown",e=>{if(e.key==="Enter")openFolder($("folder").value)});
+$("browse").onclick=async()=>{setState("wait","choose a folder…");try{const r=await api("/api/pickfolder",{start:$("folder").value});
+ if(r.path){$("folder").value=r.path;openFolder(r.path)}}catch(e){toast("Could not open the folder dialog")}refreshState()};
+$("closef").onclick=()=>{if(!busy)sendText("/repo off")};
+$("oc").onclick=async()=>{try{const r=await api("/api/open",{what:"code",folder:repo});toast(r.result||r.error)}catch(e){toast("Could not reach gnoc")}};
+$("term").onclick=async()=>{try{const r=await api("/api/open",{what:"chat"});toast(r.result||r.error)}catch(e){toast("Could not reach gnoc")}};
+document.querySelectorAll("[data-cmd]").forEach(b=>b.onclick=()=>{if(!busy)sendText(b.dataset.cmd)});
+function onRepo(e){repo=e.code?e.path:"";$("repo").textContent=repo;$("fname").textContent=repo?repo.split(/[\\/]/).filter(Boolean).pop():"";
+ if(repo){remember(repo);setMode("code")}else if(mode==="code")setMode("code")}
+$("newchat").onclick=()=>{if(busy)return toast("Wait for gnoc to finish, or press Stop");sendText("/new")};
+$("hideside").onclick=toggleSide;$("showside").onclick=toggleSide;
+
+/* ---------------------------------------------------------------- sidebar info: model, conversations */
+function ago(iso){const t=Date.parse(iso);if(!t)return "";const s=(Date.now()-t)/1000;if(s<60)return "just now";if(s<3600)return Math.floor(s/60)+" min ago";
+ if(s<86400)return Math.floor(s/3600)+" h ago";if(s<86400*7)return Math.floor(s/86400)+" d ago";return new Date(t).toLocaleDateString()}
+async function loadInfo(){try{info=await api("/api/info")}catch(e){return}
+ const m=info.model||"no model";$("mname").textContent=m;$("modelbtn").title="Talking to "+m+" (click to change)";$("mdot").style.background=info.model?"":"var(--warn)";
+ $("curLead").textContent=info.model||"none";$("curWorker").textContent=info.worker||"none";
+ const n=$("sessions");n.innerHTML="";const ss=info.sessions||[];
+ if(!ss.length)n.appendChild(el("div","muted small","No saved conversations yet.")).style.padding="4px 8px";
+ ss.forEach(s=>{const cur=s.sid===info.sid;const b=el("button","sess",'<span class="t"></span><span class="m"></span>');
+  b.querySelector(".t").textContent=s.title||"(untitled)";b.querySelector(".m").textContent=ago(s.updated)+" \u00B7 "+s.n+" messages";b.title=s.title||"";
+  if(cur)b.setAttribute("aria-current","true");b.disabled=busy;b.onclick=()=>{if(!cur&&!busy)sendText("/resume "+s.sid)};n.appendChild(b)})}
+
+/* ---------------------------------------------------------------- dialogs + settings */
+const KEYURL={anthropic:"https://console.anthropic.com/settings/keys",openai:"https://platform.openai.com/api-keys",gemini:"https://aistudio.google.com/app/apikey",
+ google:"https://aistudio.google.com/app/apikey",xai:"https://console.x.ai/",mistral:"https://console.mistral.ai/api-keys",deepseek:"https://platform.deepseek.com/api_keys"};
+function openDlg(id){const d=$(id);if(!d.open)d.showModal()}
+document.querySelectorAll("dialog [data-close]").forEach(b=>b.onclick=()=>b.closest("dialog").close());
+document.querySelectorAll("dialog").forEach(d=>d.addEventListener("click",e=>{if(e.target===d)d.close()}));
+document.querySelectorAll(".opts").forEach(g=>g.querySelectorAll("button").forEach(b=>b.onclick=()=>{S[g.dataset.set]=b.dataset.v;saveS();applyS()}));
+$("openLogs").onchange=e=>{S.openLogs=e.target.checked;saveS()};
+$("setbtn").onclick=()=>{fillModels();openDlg("dlgSet")};$("modelbtn").onclick=()=>{fillModels();openDlg("dlgSet");$("modelIn").focus()};$("keysbtn").onclick=()=>openDlg("dlgKeys");
+function fillModels(){const dl=$("modelList");dl.innerHTML="";((setupInfo&&setupInfo.providers)||[]).forEach(p=>{const o=el("option");o.value=p.model+"@"+p.name;o.label=p.name;dl.appendChild(o)});
+ if(setupInfo&&setupInfo.local&&setupInfo.local.model){const o=el("option");o.value=setupInfo.local.model;o.label="on this PC";dl.appendChild(o)}}
+$("modelGo").onclick=async()=>{const v=$("modelIn").value.trim();if(!v)return $("modelIn").focus();if(await sendText("/model "+v)){$("dlgSet").close();$("modelIn").value=""}};
+$("modelIn").addEventListener("keydown",e=>{if(e.key==="Enter")$("modelGo").click()});
+$("rerun").onclick=()=>{$("dlgSet").close();showOnboard(true)};
+
+/* ---------------------------------------------------------------- onboarding */
+async function showOnboard(force){try{const r=setupInfo&&force?setupInfo:await api("/api/setup");setupInfo=r;if(r.ready&&!force)return;
+ const sel=$("prov");sel.innerHTML="";(r.providers||[]).forEach(p=>{const o=el("option");o.value=p.name;o.textContent=p.name.charAt(0).toUpperCase()+p.name.slice(1)+"  ("+p.model+")";sel.appendChild(o)});
+ keyLink();if(r.local&&r.local.model)$("localinfo").textContent="Downloads "+r.local.model+" ("+r.local.size+"), suited to "+r.local.why+".";
+ $("obmsg").textContent="";const em=$("empty");log.appendChild(em);em.hidden=false;$("welcome").hidden=true;$("onboard").hidden=false;
+ em.scrollIntoView({block:"start"});$("goLocal").focus({preventScroll:true})}catch(e){}}
+function keyLink(){const u=KEYURL[$("prov").value];$("keylink").hidden=!u;if(u)$("keylink").href=u}
+$("prov").onchange=keyLink;
+$("showkey").onclick=()=>{const k=$("apikey"),show=k.type==="password";k.type=show?"text":"password";$("showkey").setAttribute("aria-label",show?"Hide key":"Show key")};
+function obDone(){$("onboard").hidden=true;$("welcome").hidden=false;$("empty").hidden=!!log.querySelector(".msg,.work,.appr");drawEmpty()}
+$("goLocal").onclick=()=>{api("/api/setup",{kind:"local"}).then(r=>{if(r.result==="busy")toast("gnoc is busy; try again in a moment");else if(r.result!=="ok")$("obmsg").textContent="That did not start: "+(r.result||r.error);else{obDone();$("empty").hidden=true}})};
+$("goCloud").onclick=()=>{const k=$("apikey").value.trim();if(!k){$("obmsg").textContent="Paste your API key first.";$("apikey").focus();return}
+ api("/api/setup",{kind:"cloud",provider:$("prov").value,key:k}).then(r=>{if(r.result==="busy")toast("gnoc is busy; try again in a moment");else if(r.result!=="ok")$("obmsg").textContent="That did not start: "+(r.result||r.error);else{obDone();$("empty").hidden=true}});$("apikey").value=""};
+$("skip").onclick=()=>{obDone();add(el("div","msg sys","No model yet. Open Settings (Ctrl+,) or type /setup when you are ready."))};
+
+/* ---------------------------------------------------------------- global keys */
+document.addEventListener("keydown",e=>{const k=e.key.toLowerCase(),inField=/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+ const ap=log.querySelector(".appr:not(.done)");
+ if(ap&&((e.altKey&&(k==="y"||k==="n"))||(!inField&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&(k==="y"||k==="n")))){e.preventDefault();decide(ap.id.slice(2),k==="y");return}
+ if(e.key==="Escape"&&!document.querySelector("dialog[open]")&&$("slash").hidden&&busy){e.preventDefault();stop();return}
+ if(e.altKey&&k==="n"){e.preventDefault();$("newchat").click()}
+ else if(e.altKey&&k==="1"){e.preventDefault();$("tChat").click()}else if(e.altKey&&k==="2"){e.preventDefault();$("tCode").click()}
+ else if(e.altKey&&k==="c"){e.preventDefault();if(lastAnswer)copy(lastAnswer)}
+ else if((e.ctrlKey||e.metaKey)&&k==="b"){e.preventDefault();toggleSide()}
+ else if((e.ctrlKey||e.metaKey)&&k===","){e.preventDefault();$("setbtn").click()}
+ else if((e.ctrlKey||e.metaKey)&&k==="/"){e.preventDefault();openDlg("dlgKeys")}
+ else if(!inField&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&e.key.length===1&&!document.querySelector("dialog[open]")){box.focus()}});
+addEventListener("focus",()=>setTitle(curTitle));matchMedia("(max-width:860px)").addEventListener("change",sideState);
+
+/* ---------------------------------------------------------------- start */
+applyS();drawEmpty();setState("busy","starting…");
+showOnboard(false).then(loadInfo);
+{const q=new URLSearchParams(location.search);if(q.get("mode")==="code"){setMode("code");if(q.get("folder")){$("folder").value=q.get("folder");openFolder(q.get("folder"))}}}
+history.replaceState(null,"","/?t="+T);box.focus();poll();
+</script></body></html>

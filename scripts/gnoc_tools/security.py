@@ -1,5 +1,21 @@
 """Recon, scanning, identities and provisioning tools."""
 from gnoc_core.runtime import bind
+from gnoc_core.toolargs import precheck_hook
+
+
+def _sast_needs_path(args):
+    """No arguments = semgrep + gitleaks + npm over the whole working tree, each capped at 300-900s.
+
+    Measured 2026-11-29: sast() with no arguments was still scanning the repo after 90 seconds. The scan is
+    the tool's job, but starting it must be a decision: `path='.'` says the same thing on purpose."""
+    if any(v not in (None, "", [], {}) for v in (args or {}).values()):
+        return None
+    return ("bad arguments: sast needs path=<what to scan>. With no path it scans the whole working tree with "
+            "semgrep, gitleaks and npm (each capped at 300-900s): pass path='.' when the whole tree is what you "
+            "mean, or path='<file|dir>' to narrow it.")
+
+
+precheck_hook("sast", _sast_needs_path)
 
 
 def t_sast(ctx, path=".", scanners=None):

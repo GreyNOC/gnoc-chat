@@ -27,6 +27,7 @@ STOP stops lanes only (hunt, train); .claude/state/economy/PAUSE pauses the whol
 
 CLI:  gnoc company status | journal [n] | retro | manage   (python3 scripts/gnoc_company.py ...)
 """
+import gnoc_compat  # noqa: E402 - BASH/SH: Git for Windows bash on native Windows
 import fcntl
 import glob
 import json
@@ -1588,7 +1589,7 @@ def _bg(c, duty, steps):
     if j.get("pid") and _alive(j["pid"]):
         return f"{duty}: still running pid {j['pid']}"
     script = " ; ".join(" ".join(_q(a) for a in s) for s in steps)
-    pid, out = _spawn(duty, ["bash", "-c", script])
+    pid, out = _spawn(duty, [gnoc_compat.BASH, "-c", script])
     jobs[duty] = {"pid": pid, "out": os.path.relpath(out, WS), "started": _now(), "steps": len(steps)}
     journal("job", duty=duty, pid=pid, steps=len(steps))
     return f"{duty}: started pid {pid}"
@@ -1616,7 +1617,7 @@ def _token_configured():
 def books(c):
     steps = []
     if _token_configured():
-        steps.append(["bash", os.path.join(WS, "scripts/h1-feedback/sync.sh")])
+        steps.append([gnoc_compat.BASH, os.path.join(WS, "scripts/h1-feedback/sync.sh")])
     else:
         steps.append([sys.executable, os.path.join(WS, "scripts/learn/consolidate.py")])
     try:
@@ -1631,7 +1632,7 @@ def qa(c):
     steps = []
     if os.path.isfile(RESCUE_ENABLED):
         steps.append([sys.executable, os.path.join(WS, "scripts/learn/pipeline-sweep.py"), "sweep"])
-    steps.append(["bash", os.path.join(WS, "scripts/reports.sh"), "status"])
+    steps.append([gnoc_compat.BASH, os.path.join(WS, "scripts/reports.sh"), "status"])
     msg = _bg(c, "qa", steps)
     surfaced = surface_ready(c)
     return f"{msg}; surfaced {surfaced} READY"

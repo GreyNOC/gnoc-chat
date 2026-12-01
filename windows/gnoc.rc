@@ -1,0 +1,3 @@
+// Icon and version details for gnoc.exe and gnoc-chat.exe (version.rc is written by the build).
+1 ICON "gnoc.ico"
+#include "version.rc"

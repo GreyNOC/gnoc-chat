@@ -46,17 +46,29 @@ def _bg_reads(a):
 
 
 def _defend_reads(a):
-    """defend calls that only look. Answering, responding, enforcing, undoing, muting an alert, closing a case and
-    adding/removing endpoints change what the defender does or trusts."""
+    """defend calls that only LOOK. Anything this does not recognise counts as ACTING.
+
+    This is the taint rule's exemption ("this turn read someone else's text: no unattended actions after
+    it"), and it used to be default-allow: an action not in its two lists was exempt, so `sweep` - the
+    defender's start, which auto-applies the reversible allowlisted blocks - and any action added later
+    ran unattended after a web page, an email or an MCP reply. It is an allow-list now, and each entry
+    names the op it may carry. (The approval gates in _approval_required still run first and are
+    unchanged: this only decides the taint exemption.)
+    """
     a = a if isinstance(a, dict) else {}
-    act = str(a.get("action") or "sweep").lower()
-    op = str(a.get("op") or "").lower()
-    if act in ("answer", "respond", "undo", "enforce"):
-        return False
-    if act in ("alerts", "triage", "endpoints", "vulnwatch") and op and op not in (
-            "list", "show", "status", "get", "detail", "test", "check", "run"):
-        return False
-    return True
+    act = str(a.get("action") or "").strip().lower()
+    op = str(a.get("op") or "").strip().lower()
+    if act in ("setup", "network", "scope", "summary", "windows"):
+        return True                       # print the setup steps / read the network, summary and Windows state
+    if act in ("endpoints", "endpoint"):
+        return op in ("", "list", "show")  # add / rm change what the defender trusts; test / sweep ssh out
+    if act in ("alerts", "triage"):
+        return op in ("", "list", "show", "status", "get", "detail")   # suppress / mute / close / resolve act
+    if act == "vulnwatch":
+        return op not in ("run", "on", "off", "enable", "disable", "start", "stop")
+    if act in ("gateway", "gateways", "router"):
+        return not op                     # no op is the read-only report; any op configures or probes
+    return False                          # sweep, respond, answer, undo, enforce, auto, scan, discover, packets, ...
 
 
 def _mcp_reads(a):
@@ -502,12 +514,16 @@ def _approve(name, args, interactive, approver=None):
         detail = json.dumps(args, default=str)[:300] if args else "(no arguments: the tool's default action)"
     if approver is not None:
         if name in ("edit_file", "write_file"):   # a phone shows no diff panel: put the first rows in the question
+            # the desktop window has room for the whole diff (gnoc_gui sets preview_rows); a phone keeps 12
+            keep = int(getattr(approver, "preview_rows", 12) or 12)
             try:
-                rows = _preview(name, args)[:12]
+                rows = _preview(name, args)
             except Exception:  # noqa: BLE001 - the path alone is still a question he can answer
                 rows = []
             if rows:
-                detail = f"{detail}\n" + "\n".join(str(r) for r in rows)
+                detail = f"{detail}\n" + "\n".join(str(r) for r in rows[:keep])
+                if len(rows) > keep:   # never cut silently: an unseen row is an unapproved row
+                    detail += f"\n[... {len(rows) - keep} more diff rows not shown]"
         return _remote_answer(approver, name, detail)
     rows = _preview(name, args) if name in ("edit_file", "write_file") else []
     if rows:
@@ -579,8 +595,17 @@ def _remote_answer(approver, name, detail):
     Never 'a': auto mode is a standing yes to everything that follows, and a phone message is not the place to
     hand that out. An approver that raises, times out or returns anything else is a no.
     """
+    # The question is cut to what the approver can show (1500 characters for a phone, more for the desktop window,
+    # which sets detail_limit). It used to be cut silently: a command padded past 1500 characters reached the window
+    # with its tail ("; rm -rf ~") gone, and the user approved what they could not see (GUI security pass,
+    # 2026-12-01). A cut question now says so in its last line.
+    detail = str(detail)
+    limit = int(getattr(approver, "detail_limit", 1500) or 1500)
+    if len(detail) > limit:
+        detail = (detail[:limit] + f"\n[TRUNCATED: {len(detail) - limit} more characters not shown. "
+                  "Deny unless you know the whole request.]")
     try:
-        return "y" if approver(name, str(detail)[:1500]) is True else "n"
+        return "y" if approver(name, detail) is True else "n"
     except Exception:  # noqa: BLE001 - a broken channel is an unanswered question
         return "n"
 

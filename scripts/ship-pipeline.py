@@ -28,6 +28,7 @@ Output: <draft>/PIPELINE.md (one line per stage + the blockers) and <draft>/.pip
 (the cache). Exit 0 only when every stage passed: the draft is READY TO FILE. Nothing here
 ever files a report; filing stays `gnoc submit <dir> --send`, by hand.
 """
+import gnoc_compat  # noqa: E402 - BASH/SH: Git for Windows bash on native Windows
 import hashlib
 import json
 import os
@@ -170,7 +171,7 @@ def st_repro(d):
     rs = d.p("repro.sh")
     if not os.path.isfile(rs):
         return False, "no repro.sh"
-    rc, out = run(["bash", rs], cwd=d.dir, timeout=900, env={"HUNT_TARGET": d.program})
+    rc, out = run([gnoc_compat.BASH, rs], cwd=d.dir, timeout=900, env={"HUNT_TARGET": d.program})
     with open(d.p("REPRO-RUN-auto.txt"), "w") as f:
         f.write(f"# repro.sh run as shipped {now()} rc={rc}\n{out}")
     bad = re.search(r"MISMATCH|NOT FOUND|FAIL|Traceback", out)
