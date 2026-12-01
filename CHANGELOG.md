@@ -31,6 +31,12 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   REQUIRE_SIGNED=true makes a tag build refuse to ship unsigned. A tag `v*` attaches the files to a draft GitHub release.
 - First run in the window: a setup panel (free local model sized to the PC, or a cloud provider + API key checked
   with one live call), then straight into the chat. `/setup` in the window reopens it.
+- Window fixes from an end-to-end QA pass: it no longer opens stuck on "starting gnoc" with Send hidden (and the
+  page now follows the server's busy flag on every poll); Stop is safe at any moment and stops claude workers like
+  Ctrl-C; `/help` and other long command output is shown whole (it was cut to its last 12,000 characters); New chat,
+  `/resume` and `/fork` show the conversation they switch to; a cloud key that fails its check no longer replaces
+  the key that worked; setup, folder and New chat clicks during a turn say why they wait instead of doing nothing;
+  `--port` errors are a message, not a traceback.
 - No terminal windows flashing up: the gnoc engine on Windows runs under python.exe with a hidden console (it used
   to run detached or under pythonw, so every nvidia-smi / llama-server it started opened a window of its own), the
   gnoc window starts its programs hidden too, and the engine's logon task runs without a window. Both uninstallers

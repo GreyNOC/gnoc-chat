@@ -30,6 +30,9 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
 - Desktop window security pass (`claude/project-thread-27pcqi`, 2026-12-01): approval cards that show exactly what
   runs, a nonce CSP, stricter local-server checks, and safer console/launcher process starts. See
   `docs/plans/gui-security.md`.
+- Window functional QA (`claude/project-thread-ea1qr7`, 2026-12-01): end-to-end QA of `gnoc gui` and fixes for the
+  stuck first launch, Stop, truncated command output, conversation switching and the setup panel. See
+  `docs/plans/gui-functional-qa.md`.
 
 Design ideas for the Hermes-parity work were taken from the documentation and source of Nous Research's Hermes
 Agent (MIT). No Hermes code was copied.

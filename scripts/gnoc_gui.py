@@ -97,10 +97,16 @@ class _Stream(io.TextIOBase):
     """stdout/stderr while a turn or command runs: everything printed becomes live progress in the window."""
 
     KEEP = 12000
+    # A slash command's output IS its answer: /help alone is about 26,000 characters, and keeping only the tail
+    # showed it starting mid-sentence (QA 2026-12-01). The whole of it is kept up to this cap; progress still only
+    # ever sends the tail.
+    KEEP_ALL = 400000
 
     def __init__(self, on_text):
         super().__init__()
         self.text = ""
+        self._all = []
+        self._all_n = 0
         self.on_text = on_text
         self._lock = threading.Lock()
 
@@ -111,12 +117,22 @@ class _Stream(io.TextIOBase):
         return False
 
     def write(self, s):
+        s = str(s)
         with self._lock:
-            self.text = (self.text + str(s))[-self.KEEP:]
+            self.text = (self.text + s)[-self.KEEP:]
+            if self._all_n < self.KEEP_ALL:
+                self._all.append(s[:self.KEEP_ALL - self._all_n])
+                self._all_n += len(self._all[-1])
             text = self.text
         with contextlib.suppress(Exception):
             self.on_text(text)
         return len(s)
+
+    @property
+    def all_text(self):
+        """Everything written, from the start (up to KEEP_ALL), for a command whose output is the answer."""
+        with self._lock:
+            return "".join(self._all)
 
     def flush(self):
         return None
@@ -136,6 +152,17 @@ class Hub:
         self.last_poll = time.monotonic()
         self._last_progress = 0.0
         self._load_lock = threading.RLock()
+        # Stop raises KeyboardInterrupt in the job's thread. It may only land while the job is inside its own try
+        # block: one that arrived in the finally (or after it) killed the thread before it said "not busy", and the
+        # page stayed on "working…" with a Stop button that did nothing. _armed says where the job is; both sides
+        # change it only under _stop_lock.
+        self._stop_lock = threading.Lock()
+        self._armed = False
+        # contextlib.redirect_stdout swaps the process-wide sys.stdout. The setup check (an HTTP thread) did that
+        # while a turn had it redirected too, and whichever finished second restored the other's stream for good.
+        # A job holds this for its whole redirect; the check redirects only when it can take it at once.
+        self._io_lock = threading.Lock()
+        self._trimmed = 0
 
         def ask(tool, detail):
             return self.approver(tool, detail)
@@ -150,10 +177,13 @@ class Hub:
         with self.cond:
             data.update(n=len(self.events) + 1, kind=kind, t=time.time())
             self.events.append(data)
-            if len(self.events) > 4000:   # keep numbering; drop the bodies of very old progress events
-                for e in self.events[:-4000]:
-                    if e.get("kind") == "progress":
-                        e["text"] = ""
+            # keep numbering; drop the bodies of very old progress events. Only the newly old ones are visited:
+            # walking the whole list on every emit made a long session slower with every line of progress.
+            while len(self.events) - self._trimmed > 4000:
+                e = self.events[self._trimmed]
+                if e.get("kind") == "progress":
+                    e["text"] = ""
+                self._trimmed += 1
             self.cond.notify_all()
 
     def since(self, n, wait):
@@ -186,10 +216,15 @@ class Hub:
     def _load_locked(self):
         if self.G is None:
             self.emit("status", busy=True, note="starting gnoc (first time takes a few seconds)")
-            import gnoc_agent as G
-            from gnoc_gateway import runner
-            runner.configure(G, os.path.join(G.WS, ".claude", "state", "gui"))
-            self.G = G
+            try:
+                import gnoc_agent as G
+                from gnoc_gateway import runner
+                runner.configure(G, os.path.join(G.WS, ".claude", "state", "gui"))
+                self.G = G
+            finally:
+                # the page's first call (the setup check) loads the agent outside any turn, and nothing else
+                # cleared that "busy": every launch sat on "starting gnoc" with Send hidden (QA 2026-12-01)
+                self.emit("status", busy=self.busy)
         if self.agent is None:
             self.agent = self.G.Agent(interactive=False)
             self.agent.ctx.remote_denied = frozenset()
@@ -231,56 +266,122 @@ class Hub:
         self.worker.start()
         return "ok"
 
+    # ------------------------------------------------------------------ Stop's window
+    def _arm(self):
+        with self._stop_lock:
+            self._armed = True
+
+    def _disarm(self):
+        """Close Stop's window for this thread, and drop an interrupt that was raised for it but not delivered yet.
+        Retried because that interrupt can still arrive while this runs; once _armed is False no new one is sent."""
+        while True:
+            try:
+                with self._stop_lock:
+                    self._armed = False
+                    ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(threading.get_ident()), None)
+                return
+            except KeyboardInterrupt:
+                continue
+
+    def _sid(self):
+        with contextlib.suppress(Exception):
+            return (self.agent.s or {}).get("sid")
+        return None
+
+    def _transcript(self):
+        """The open conversation as the page shows it: the user's words and gnoc's answers, no tool traffic."""
+        rows = []
+        with contextlib.suppress(Exception):
+            for m in (self.agent.s.get("history") or [])[-200:]:
+                content = m.get("content")
+                if m.get("role") in ("user", "assistant") and isinstance(content, str) and content.strip():
+                    rows.append({"role": m["role"], "text": _clean(content)[:20000]})
+        return rows
+
     def _run(self, text):
         out = _Stream(self.progress)
         answer, err = "", None
         stdin = sys.stdin
+        before = self.agent
+        sid = self._sid()
+        slash = text.startswith("/")
         try:
-            sys.stdin = io.StringIO("")   # a prompt nobody can answer from the window reads end-of-input: a "no"
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-                a = self._load()
-                if text.startswith("/"):
-                    answer = self._slash(a, text, out)
-                else:
-                    a.s["_typed"] = text
-                    answer = a.turn(text) or ""
-                    if not answer.strip():
-                        answer = next((m.get("content") or "" for m in reversed(a.s.get("history") or [])
-                                       if m.get("role") == "assistant" and (m.get("content") or "").strip()), "")
+            self._arm()
+            with self._io_lock:
+                sys.stdin = io.StringIO("")   # a prompt nobody can answer from the window reads end-of-input: a no
+                try:
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                        a = self._load()
+                        if before is None:   # the first job builds the agent: its conversation is the start
+                            sid = self._sid()
+                        if slash:
+                            answer = self._slash(a, text, out)
+                        else:
+                            a.s["_typed"] = text
+                            answer = a.turn(text) or ""
+                            if not answer.strip():
+                                answer = next((m.get("content") or "" for m in reversed(a.s.get("history") or [])
+                                               if m.get("role") == "assistant" and (m.get("content") or "").strip()),
+                                              "")
+                finally:
+                    sys.stdin = stdin
         except KeyboardInterrupt:
             err = "stopped"
+            self._after_interrupt()
         except SystemExit:
             err = "that command tried to close gnoc; the window stays open"
         except Exception as e:  # noqa: BLE001 - the window survives; the error is the message
             err = f"{type(e).__name__}: {e}"
         finally:
-            sys.stdin = stdin
+            self._disarm()
             for aid in list(self.pending):   # nobody can answer an approval of a turn that ended
                 self.answer(aid, False)
             self.busy = False
         if err:
             self.emit("error", text=err, log=_clean(out.text)[-3000:])
         else:
-            said = _clean(out.text).strip()
+            said = _clean(out.all_text if slash else out.text).strip()
             answer = _clean(answer).strip() or (said[-1500:] if said else "(no answer)")
-            slash = text.startswith("/")   # a command's output is a terminal table: shown as such, once
+            if slash and self._sid() != sid:
+                # /new, /resume, /fork: the page shows the conversation it switched to, not the one it left
+                self.emit("transcript", messages=self._transcript())
             self.emit("answer", text=answer, log="" if slash else said[-6000:], mono=slash)
         self.emit("status", busy=False)
+
+    def _after_interrupt(self):
+        """What Ctrl-C does in the terminal chat besides stopping the turn (gnoc_core/cli.py)."""
+        with contextlib.suppress(Exception):
+            self.agent.interrupted = True
+        with contextlib.suppress(Exception):
+            from gnoc_core.agent import _stop_claude_workers
+            n = _stop_claude_workers()
+            if n:
+                self.emit("note", text=f"stopped {n} claude worker(s)")
 
     # ------------------------------------------------------------------ first-run setup (onboarding)
     def setup_status(self):
         """{'ready', 'how', 'providers', 'local'}: whether a model answers now, and the two ways to get one."""
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self._load()
-            import gnoc_cloud
-            import gnoc_setup
-            G = self.G
-            ok, how = gnoc_setup.usable(G.role_spec("lead"), G.role_spec("worker"))
-            provs = [{"name": n, "model": row[2]} for n, row in gnoc_cloud.providers().items()]
-            try:
-                model, size, why = gnoc_setup.recommend(gnoc_setup.machine())
-            except Exception:  # noqa: BLE001 - the card still offers the local path, unsized
-                model, size, why = "qwen3:8b", "5.2 GB", "most computers"
+        quiet = self._io_lock.acquire(blocking=False)
+        try:
+            if quiet:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    return self._setup_status()
+            return self._setup_status()   # a job owns stdout: anything printed here joins its log, nothing worse
+        finally:
+            if quiet:
+                self._io_lock.release()
+
+    def _setup_status(self):
+        self._load()
+        import gnoc_cloud
+        import gnoc_setup
+        G = self.G
+        ok, how = gnoc_setup.usable(G.role_spec("lead"), G.role_spec("worker"))
+        provs = [{"name": n, "model": row[2]} for n, row in gnoc_cloud.providers().items()]
+        try:
+            model, size, why = gnoc_setup.recommend(gnoc_setup.machine())
+        except Exception:  # noqa: BLE001 - the card still offers the local path, unsized
+            model, size, why = "qwen3:8b", "5.2 GB", "most computers"
         return {"ready": bool(ok), "how": how, "providers": provs,
                 "local": {"model": model, "size": size, "why": why}}
 
@@ -300,26 +401,33 @@ class Hub:
         ok, msg = False, ""
         stdin = sys.stdin
         try:
-            sys.stdin = io.StringIO("")
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-                self._load()
-                import gnoc_setup
-                G = self.G
-                if kind == "local":
-                    sio = gnoc_setup.Io(ask=_no_input, secret=_no_input)
-                    ok = bool(gnoc_setup.auto(sio, G.set_role, assume_yes=True))
-                elif kind == "cloud":
-                    ok, msg = _cloud_setup(G, provider, key)
-                if ok:
-                    ok, msg = gnoc_setup.usable(G.role_spec("lead"), G.role_spec("worker"))
-                    if ok:
-                        gnoc_setup._remember(done=time.time(), skipped=0)
+            self._arm()
+            with self._io_lock:
+                sys.stdin = io.StringIO("")
+                try:
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                        self._load()
+                        import gnoc_setup
+                        G = self.G
+                        if kind == "local":
+                            sio = gnoc_setup.Io(ask=_no_input, secret=_no_input)
+                            ok = bool(gnoc_setup.auto(sio, G.set_role, assume_yes=True))
+                        elif kind == "cloud":
+                            ok, msg = _cloud_setup(G, provider, key)
+                        else:
+                            msg = f"unknown setup {kind!r}"
+                        if ok:
+                            ok, msg = gnoc_setup.usable(G.role_spec("lead"), G.role_spec("worker"))
+                            if ok:
+                                gnoc_setup._remember(done=time.time(), skipped=0)
+                finally:
+                    sys.stdin = stdin
         except KeyboardInterrupt:
             msg = "setup stopped"
         except Exception as e:  # noqa: BLE001 - the window survives; the error is the message
             msg = f"{type(e).__name__}: {e}"
         finally:
-            sys.stdin = stdin
+            self._disarm()
             self.busy = False
         said = _clean(out.text).strip()
         if ok:
@@ -348,12 +456,12 @@ class Hub:
             from gnoc_core.cli import set_repo
             set_repo(a, rest or "off")
             self._emit_repo()
-            return _clean(out.text).strip() or "ok"
+            return _clean(out.all_text).strip() or "ok"
         # NOT marked as typed at gnoc's keyboard (agent._typed_line): the typed-only commands, /file above all, stay
         # with the terminal chat, the one place that marker is set (test_gnoc_file_command holds that list)
         from gnoc_core.commands import handle_slash
         handle_slash(a, line, {})
-        return out.text
+        return out.all_text
 
     def _emit_repo(self):
         """Tell the page which folder the agent works in: the workspace means Chat mode, anything else Code mode."""
@@ -371,7 +479,12 @@ class Hub:
             return False
         with contextlib.suppress(Exception):
             self.G.INTERRUPT.set()
-        ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(th.ident), ctypes.py_object(KeyboardInterrupt))
+        with self._stop_lock:
+            if not self._armed:   # the job is already past its try block: it is ending by itself
+                return True
+            self._armed = False   # one interrupt per job: a second click must not land in its except handler
+            ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(th.ident),
+                                                       ctypes.py_object(KeyboardInterrupt))
         return True
 
 
@@ -390,12 +503,17 @@ def _cloud_setup(G, provider, key):
     key = str(key or "").strip()
     if not key:
         return False, "paste the API key first"
+    undo = _key_snapshot(gnoc_cloud, provider)
     ok, msg = gnoc_cloud.save_key(provider, key)
     if not ok:
         return False, msg
     print("checking the key with one tiny request…", flush=True)
     ok, msg = gnoc_cloud.check(provider)
     if not ok:
+        # a mistyped key must not replace the one that worked (re-running setup to switch models with a bad paste
+        # used to leave gnoc with no working key at all), nor stay behind when there was none
+        with contextlib.suppress(Exception):
+            undo()
         return False, f"the key did not work: {msg}"
     model = provs[provider][2]
     for role in ("lead", "worker"):
@@ -403,6 +521,40 @@ def _cloud_setup(G, provider, key):
         if err:
             return False, f"could not set {role}: {err}"
     return True, f"{model} on {provider}"
+
+
+def _key_snapshot(gnoc_cloud, provider):
+    """Where the provider's key lives now, exactly, and a function that puts it back. A built-in provider's key is a
+    line of secrets.env plus the live environment variable (which may have come from the user's own environment and
+    must not be copied to disk); a custom provider's key sits inline in cloud-providers.json."""
+    if provider in gnoc_cloud._custom_read():
+        old = gnoc_cloud.key_for(provider)
+
+        def undo_custom():
+            if old:
+                gnoc_cloud.save_key(provider, old)
+            else:
+                gnoc_cloud.clear_key(provider)
+        return undo_custom
+    env = gnoc_cloud.providers()[provider][1]
+    had_env, old_env = env in os.environ, os.environ.get(env)
+    try:
+        with open(gnoc_cloud.SECRETS, encoding="utf-8", errors="replace") as fh:
+            old_file = fh.read()
+    except OSError:
+        old_file = None
+
+    def undo():
+        if old_file is None:
+            with contextlib.suppress(OSError):
+                os.remove(gnoc_cloud.SECRETS)
+        else:
+            gnoc_cloud._write_private(gnoc_cloud.SECRETS, old_file)
+        if had_env:
+            os.environ[env] = old_env or ""
+        else:
+            os.environ.pop(env, None)
+    return undo
 
 
 # ---------------------------------------------------------------------- side windows: gnoc code, terminal chat
@@ -574,7 +726,10 @@ def make_handler(hub, token, host_ok):
             self.send_response(code)
             self._headers("application/json", len(body))
             self.end_headers()
-            self.wfile.write(body)
+            # a window closed mid long-poll: the answer has nobody to go to, and a traceback per closed window
+            # on stderr helps nobody
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                self.wfile.write(body)
 
         def do_GET(self):
             u = urllib.parse.urlsplit(self.path)
@@ -671,10 +826,21 @@ def main(argv):
     port = 0
     if "--port" in argv:
         i = argv.index("--port")
-        port = int(argv[i + 1])
+        try:
+            port = int(argv[i + 1])
+            if not 0 <= port <= 65535:
+                raise ValueError(port)
+        except (IndexError, ValueError):
+            print("gnoc gui: --port needs a number from 0 to 65535 (0 picks a free one)", file=sys.stderr)
+            return 2
     token = secrets.token_urlsafe(24)
     hub = Hub()
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), None)
+    try:
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), None)
+    except OSError as e:   # --port N already taken (an open gnoc gui on it, most likely)
+        print(f"gnoc gui: cannot listen on 127.0.0.1:{port} ({e}); leave out --port to pick a free one",
+              file=sys.stderr)
+        return 2
     port = srv.server_address[1]
     srv.RequestHandlerClass = make_handler(hub, token, {f"127.0.0.1:{port}", f"localhost:{port}"})
     srv.daemon_threads = True
@@ -798,7 +964,7 @@ textarea:focus{outline:none;border-color:var(--accent)}
  <p id="obmsg" class="muted"></p>
  <button id="skip" class="link">Skip for now</button>
 </div>
-<div class="msg">Hi. This is gnoc in a window: the same agent as <code>gnoc chat</code> in a terminal.
+<div class="msg" id="intro">Hi. This is gnoc in a window: the same agent as <code>gnoc chat</code> in a terminal.
 <b>Chat</b> to talk and research; <b>Code</b> to open a project folder and have gnoc read, edit and test it.
 Anything it wants to run or change asks you first, right here. Type <code>/help</code> for commands.</div>
 </div></main>
@@ -806,7 +972,7 @@ Anything it wants to run or change asks you first, right here. Type <code>/help<
 <button id="send" class="primary">Send</button><button id="stop" class="bad" hidden>Stop</button></div>
 <div class="hint">Approvals appear in the conversation. Closing the window ends this session; the conversation is saved.</div></footer>
 <script nonce="__NONCE__">
-const T="__TOKEN__";let last=0,busy=false,live=null,onRepo=()=>{};
+const T="__TOKEN__";let last=0,busy=false,live=null,down=false,onRepo=()=>{};
 const $=id=>document.getElementById(id),log=$("log"),main=$("main"),box=$("box");
 function esc(s){return s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
 function md(s){const parts=s.split(/```[^\n]*\n?/);return parts.map((p,i)=>i%2?"<pre><code>"+esc(p)+"</code></pre>":
@@ -835,21 +1001,27 @@ function handle(e){
  else if(e.kind==="status"){setBusy(e.busy,e.note)}
  else if(e.kind==="note"){add("msg",esc(e.text))}
  else if(e.kind==="repo"){onRepo(e)}
+ else if(e.kind==="transcript"){if(live){live.remove();live=null}
+  [...log.children].forEach(c=>{if(c.id!=="onboard"&&c.id!=="intro")c.remove()});
+  (e.messages||[]).forEach(m=>add(m.role==="user"?"msg user":"msg",m.role==="user"?esc(m.text):md(m.text)))}
  else if(e.kind==="onboard"){checkSetup(true);main.scrollTop=0}
  else if(e.kind==="setup"){if(live){live.remove();live=null}
   if(e.ok){$("onboard").hidden=true;add("msg","\u2705 "+esc(e.text));box.focus()}
   else{$("obmsg").textContent="That did not work: "+e.text;$("onboard").hidden=false;
    if(e.log){const x=document.createElement("details");x.innerHTML="<summary>Details</summary><pre>"+esc(e.log)+"</pre>";
    $("obmsg").appendChild(x)}}}}
-async function poll(){for(;;){try{const r=await api("/api/events?after="+last);r.events.forEach(handle);last=r.last}
- catch(err){$("state").textContent="gnoc stopped (close this window)";await new Promise(r=>setTimeout(r,3000))}}}
+async function poll(){for(;;){try{const r=await api("/api/events?after="+last);r.events.forEach(handle);last=r.last;
+  // the server's own flag is the truth: a status event that never came must not leave Send hidden for good
+  if(down||r.busy!==busy){down=false;setBusy(r.busy)}}
+ catch(err){down=true;$("state").textContent="gnoc stopped (close this window)";await new Promise(r=>setTimeout(r,3000))}}}
+function idle(){if(!busy)return true;add("msg err","gnoc is still working on the last message. Wait for it, or press Stop.");return false}
 async function send(){const t=box.value.trim();if(!t||busy)return;box.value="";grow();const r=await api("/api/send",{text:t});
- if(r.result==="busy")add("msg err","Still working on the last message. Press Stop to interrupt it.")}
+ if(r.result==="busy"){if(!box.value){box.value=t;grow()}add("msg err","Still working on the last message. Press Stop to interrupt it.")}}
 function grow(){box.style.height="auto";box.style.height=Math.min(box.scrollHeight,220)+"px"}
 box.addEventListener("input",grow);
 box.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send()}});
 $("send").onclick=send;$("stop").onclick=()=>api("/api/stop",{});
-$("new").onclick=()=>{if(!busy)api("/api/send",{text:"/new"})};
+$("new").onclick=()=>{if(idle())api("/api/send",{text:"/new"})};
 $("term").onclick=async()=>{const r=await api("/api/open",{what:"chat"});add("msg",esc(r.result||r.error))};
 let mode="chat",repo="";
 function recents(){try{return JSON.parse(localStorage.getItem("gnoc.recent")||"[]")}catch(e){return []}}
@@ -860,16 +1032,17 @@ function setMode(m){mode=m;$("tChat").classList.toggle("on",m==="chat");$("tCode
  $("codebar").hidden=m!=="code";$("pick").hidden=!!repo;$("recent").hidden=!!repo;$("inrepo").hidden=!repo;drawRecent();
  box.placeholder=m==="code"?(repo?"Tell gnoc what to build or fix in this folder  (Enter sends)":"Open a project folder above to start coding"):
  "Message gnoc  (Enter sends, Shift+Enter: new line)";if(m==="code"&&!repo)$("folder").focus();else box.focus()}
-function openFolder(p){p=(p||"").trim();if(!p||busy)return;api("/api/send",{text:"/repo "+p})}
-$("tChat").onclick=()=>{if(repo&&!busy)api("/api/send",{text:"/repo off"});setMode("chat")};
+function openFolder(p){p=(p||"").trim();if(!p||!idle())return;api("/api/send",{text:"/repo "+p})}
+// leaving Code while a turn runs would show Chat with the agent still in the folder: refuse until it is done
+$("tChat").onclick=()=>{if(repo){if(!idle())return;api("/api/send",{text:"/repo off"})}setMode("chat")};
 $("tCode").onclick=()=>setMode("code");
 $("openf").onclick=()=>openFolder($("folder").value);
 $("folder").addEventListener("keydown",e=>{if(e.key==="Enter")openFolder($("folder").value)});
 $("browse").onclick=async()=>{$("state").textContent="choose a folder…";const r=await api("/api/pickfolder",{start:$("folder").value});
  setBusy(busy);if(r.path){$("folder").value=r.path;openFolder(r.path)}};
-$("closef").onclick=()=>{if(!busy)api("/api/send",{text:"/repo off"})};
+$("closef").onclick=()=>{if(idle())api("/api/send",{text:"/repo off"})};
 $("oc").onclick=async()=>{const r=await api("/api/open",{what:"code",folder:repo});add("msg",esc(r.result||r.error))};
-document.querySelectorAll("#inrepo [data-cmd]").forEach(b=>b.onclick=()=>{if(!busy)api("/api/send",{text:b.dataset.cmd})});
+document.querySelectorAll("#inrepo [data-cmd]").forEach(b=>b.onclick=()=>{if(idle())api("/api/send",{text:b.dataset.cmd})});
 onRepo=e=>{repo=e.code?e.path:"";$("repo").textContent=repo?"\u{1F4C2} "+repo:"";if(repo){remember(repo);setMode("code")}
  else if(mode==="code")setMode("code")};
 async function checkSetup(force){try{const r=await api("/api/setup");if(r.ready&&!force)return;
@@ -877,9 +1050,15 @@ async function checkSetup(force){try{const r=await api("/api/setup");if(r.ready&
  o.textContent=p.name.charAt(0).toUpperCase()+p.name.slice(1)+"  ("+p.model+")";sel.appendChild(o)});
  if(r.local&&r.local.model)$("localinfo").textContent="Downloads "+r.local.model+" ("+r.local.size+"), suited to "+r.local.why+".";
  $("onboard").hidden=false}catch(e){}}
-$("goLocal").onclick=()=>{$("obmsg").textContent="";$("onboard").hidden=true;api("/api/setup",{kind:"local"})};
-$("goCloud").onclick=()=>{const k=$("apikey").value.trim();if(!k){$("apikey").focus();return}
- $("obmsg").textContent="";$("onboard").hidden=true;api("/api/setup",{kind:"cloud",provider:$("prov").value,key:k});$("apikey").value=""};
+// a setup the server refused (a turn is running) used to hide the panel and do nothing at all
+async function startSetup(body){$("obmsg").textContent="";$("onboard").hidden=true;let r;
+ try{r=await api("/api/setup",body)}catch(e){r={result:"gnoc did not answer"}}
+ if(r.result!=="ok"){$("onboard").hidden=false;$("obmsg").textContent=r.result==="busy"?
+  "gnoc is still working on a message. Wait for it, or press Stop, then try again.":"That did not start: "+(r.result||r.error)}
+ return r.result==="ok"}
+$("goLocal").onclick=()=>startSetup({kind:"local"});
+$("goCloud").onclick=async()=>{const k=$("apikey").value.trim();if(!k){$("apikey").focus();return}
+ if(await startSetup({kind:"cloud",provider:$("prov").value,key:k}))$("apikey").value=""};
 $("skip").onclick=()=>{$("onboard").hidden=true;add("msg","No model yet. Type <code>/setup</code> or reopen the window when you are ready.")};
 checkSetup();
 {const q=new URLSearchParams(location.search);if(q.get("mode")==="code"){setMode("code");
