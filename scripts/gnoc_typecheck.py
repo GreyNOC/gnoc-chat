@@ -13,6 +13,7 @@ plan(root, files) -> list of (label, argv) or an explanation string when nothing
 """
 from __future__ import annotations
 
+import gnoc_compat  # noqa: E402 - BASH/SH: Git for Windows bash on native Windows
 import json
 import os
 import re
@@ -58,7 +59,7 @@ def plan(root, files=None):
     files = [f for f in (files or []) if f]
     own = _own_command(root)
     if own and not files:
-        return [(own, ["bash", "-lc", own])]
+        return [(own, [gnoc_compat.BASH, "-lc", own])]
     runs = []
     want_py = [f for f in files if f.endswith(PY_EXT)]
     want_ts = [f for f in files if f.endswith(TS_EXT)]

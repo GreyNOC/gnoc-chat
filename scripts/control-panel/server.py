@@ -10,6 +10,7 @@ so there is exactly one source of truth for what a role is set to.
 Binds 127.0.0.1 only; not reachable from the network. Run via pm2 (name: control-panel) or
 directly: python3 server.py, then open http://127.0.0.1:8787
 """
+import gnoc_compat  # noqa: E402 - BASH/SH: Git for Windows bash on native Windows
 import hmac
 import json
 import os
@@ -240,7 +241,7 @@ def exec_cmd():
     if line.startswith("!"):
         if os.environ.get("CONTROL_PANEL_ALLOW_SHELL") != "1":
             return jsonify({"ok": False, "out": "", "err": "shell escape disabled (set CONTROL_PANEL_ALLOW_SHELL=1)"}), 403
-        cmd = ["bash", "-lc", line[1:]]
+        cmd = [gnoc_compat.BASH, "-lc", line[1:]]
     else:
         if not CMD_RE.match(line):
             return jsonify({"ok": False, "out": "", "err": "command contains disallowed characters or is too long"}), 400

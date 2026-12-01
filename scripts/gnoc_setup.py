@@ -243,13 +243,35 @@ def ensure_workspace(ws=None, app=None, have_jq=None):
 
 
 # ------------------------------------------------------------------ this machine
+def _windows_ram_gb():
+    """Physical memory on Windows (no sysconf there), from GlobalMemoryStatusEx. 0.0 anywhere else."""
+    if os.name != "nt":
+        return 0.0
+    try:
+        import ctypes
+
+        class MEMORYSTATUSEX(ctypes.Structure):  # noqa: N801
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+        st = MEMORYSTATUSEX()
+        st.dwLength = ctypes.sizeof(st)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+            return st.ullTotalPhys / 2 ** 30
+    except Exception:  # noqa: BLE001 - an unknown size picks the middle model
+        pass
+    return 0.0
+
+
 def machine():
     """{'os', 'ram_gb', 'vram_gb', 'apple'}: enough to pick a model that fits."""
     ram = 0.0
     try:
         ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2 ** 30
     except (ValueError, OSError, AttributeError):
-        pass
+        ram = _windows_ram_gb()
     vram = 0.0
     if shutil.which("nvidia-smi"):
         try:

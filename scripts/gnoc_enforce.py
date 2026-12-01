@@ -15,6 +15,7 @@ Supported backends, chosen from the per-host profile:
 No credentials are stored here. An API token is read from the environment variable named by
 `gateway_api.token_env`; SSH uses the user's existing key (BatchMode, never a password prompt).
 """
+import gnoc_compat  # noqa: E402 - BASH/SH: Git for Windows bash on native Windows
 import ipaddress
 import json
 import os
@@ -252,7 +253,7 @@ def _ssh(dest, argv, timeout=40):
 
 def _ssh_script(dest, script, timeout=60):
     with D.on_host(dest):
-        return D._run(["sh", "-c", script], timeout)
+        return D._run([gnoc_compat.SH, "-c", script], timeout)
 
 
 def _ensure_nft(dest):
