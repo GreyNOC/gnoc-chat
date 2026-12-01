@@ -5,7 +5,26 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
-Nothing yet.
+### Native Windows (no WSL)
+
+- `install-windows.cmd` now installs gnoc natively on Windows 10/11: it finds Python 3.10+ (or offers to install it
+  with winget, per user), copies the release to `%LOCALAPPDATA%\gnoc-chat\app\<version>`, builds the private
+  environment, adds the `gnoc` command and a Start menu folder (window, terminal, gnoc code). No administrator
+  rights. `-Uninstall` removes it; `-Wsl` runs the previous WSL installer (now `install-windows-wsl.ps1`).
+- `gnoc gui`: gnoc in a desktop window (Edge/Chrome app mode over a token-protected 127.0.0.1 server) with Chat
+  and Code tabs. Code opens a project folder (native folder dialog, recent folders, or a GitHub owner/repo) and
+  the agent edits and tests it there, with Changes / Review / Undo buttons; `gnoc gui --code [folder]` and the
+  Start menu's "gnoc code" open it in Code mode. Allow/Deny approval buttons, Stop, New chat, and buttons that open
+  the terminal chat or OpenCode. Works on Linux and macOS too.
+- `gnoc-launcher.py`: the Windows launcher the updater already expected (venv, workspace junctions, update check).
+- `gnoc_compat` now also stands in for `termios`/`tty` (console modes, VT input), `select` on the console and on
+  pipes, and `readline`, so the terminal chat, type-ahead, Esc-to-interrupt and the pickers work in a Windows
+  console. Bash-scripted features run under Git for Windows' bash, never WSL's `bash.exe`.
+- `gnoc code` finds OpenCode's `.cmd` shim on Windows and says how to install it when it is missing; `/agents`
+  prints its table where curses is missing.
+- CI: a blocking Windows job installs the package from the zip, runs `gnoc help` and the window's server end to
+  end, and keeps the zip as a build artifact; the full suite runs on Windows as advisory, like macOS.
+  `scripts/tools/build_windows_zip.py` builds the package.
 
 ## 2026.11.28.1 (v0.0.4)
 

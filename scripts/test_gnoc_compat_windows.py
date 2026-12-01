@@ -76,8 +76,92 @@ class OnWindows(unittest.TestCase):
         self.assertTrue(os.path.isdir(os.path.join(link, "inner")))
         L._junction(link, target)   # again: a no-op, never an error
 
+    def test_terminal_modules_import(self):
+        import readline  # noqa: F401 - the stand-in (or pyreadline3)
+        import termios
+        import tty
+        self.assertTrue(callable(tty.setcbreak))
+        with self.assertRaises(termios.error):
+            termios.tcgetattr(os.open(os.devnull, os.O_RDONLY))   # not a console: the error termios gives a pipe
+
+    def test_select_waits_on_a_pipe(self):
+        import select
+        r, w = os.pipe()
+        try:
+            self.assertEqual(select.select([r], [], [], 0.1)[0], [])
+            os.write(w, b"x")
+            self.assertEqual(select.select([r], [], [], 1)[0], [r])
+            self.assertEqual(os.read(r, 1), b"x")
+        finally:
+            os.close(r)
+            os.close(w)
+
+    def test_select_still_takes_sockets(self):
+        import select
+        import socket
+        a, b = socket.socketpair()
+        try:
+            b.send(b"x")
+            self.assertEqual(select.select([a], [], [], 1)[0], [a])
+        finally:
+            a.close()
+            b.close()
+
+    def test_bash_is_never_wsl(self):
+        for exe in (gnoc_compat.BASH, gnoc_compat.SH):
+            self.assertNotIn("system32", exe.lower())
+
+    def test_the_agent_imports(self):
+        out = subprocess.run([sys.executable, "-c", "import gnoc_agent; print('ok')"], cwd=HERE,
+                             capture_output=True, text=True, timeout=300)
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        self.assertIn("ok", out.stdout)
+
 
 class Everywhere(unittest.TestCase):
+    def test_the_readline_stand_in_keeps_history(self):
+        rl = gnoc_compat._readline_module()
+        rl.add_history("one")
+        rl.add_history("two")
+        self.assertEqual(rl.get_current_history_length(), 2)
+        self.assertEqual(rl.get_history_item(2), "two")
+        rl.remove_history_item(0)
+        self.assertEqual(rl.get_history_item(1), "two")
+        for name in ("parse_and_bind", "set_completer", "set_pre_input_hook", "insert_text", "redisplay"):
+            getattr(rl, name)("x")   # every call gnoc makes is there and harmless
+        path = os.path.join(tempfile.mkdtemp(), "hist")
+        rl.write_history_file(path)
+        rl.clear_history()
+        rl.read_history_file(path)
+        self.assertEqual(rl.get_history_item(1), "two")
+
+    def test_the_termios_stand_in_has_what_tty_uses(self):
+        m = gnoc_compat._termios_module()
+        for name in ("ECHO", "ICANON", "ISIG", "VMIN", "VTIME", "TCSAFLUSH", "TCSADRAIN", "IGNBRK", "OPOST", "CS8",
+                     "IEXTEN", "NOFLSH", "TOSTOP", "ECHONL"):
+            self.assertTrue(hasattr(m, name), name)
+        mode = [0, 0, 0, m.ECHO | m.ICANON | m.ISIG, 0, 0, [0] * m.NCCS, 0x1f7]
+        new = list(mode)
+        new[3] &= ~(m.ECHO | m.ICANON)   # what tty.cfmakecbreak does
+        self.assertEqual(new[3], m.ISIG)
+        self.assertEqual(new[7], 0x1f7)  # the saved console mode rides along, so a restore is exact
+
+    def test_launcher_prepares_without_starting(self):
+        launcher = os.path.join(os.path.dirname(HERE), "gnoc-launcher.py")
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("gnoc_launcher_any", launcher)
+        L = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(L)
+        self.assertTrue(L.venv_python("v").endswith(os.path.join("Scripts", "python.exe") if WIN
+                                                     else os.path.join("bin", "python")))
+        base = tempfile.mkdtemp()
+        os.makedirs(os.path.join(base, "t"))
+        L._junction(os.path.join(base, "l"), os.path.join(base, "t"))
+        self.assertTrue(os.path.isdir(os.path.join(base, "l")))
+        os.makedirs(os.path.join(base, "real"))
+        L._junction(os.path.join(base, "real"), os.path.join(base, "t"))   # a real folder is never replaced
+        self.assertFalse(os.path.islink(os.path.join(base, "real")))
+
     def test_shell_argv(self):
         argv = gnoc_compat.shell_argv("echo hi")
         if WIN:

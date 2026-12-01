@@ -1,0 +1,631 @@
+#!/usr/bin/env python3
+"""gnoc_gui.py - gnoc chat in a desktop window (`gnoc gui`, the "gnoc chat (window)" Start menu entry).
+
+The same agent as the terminal chat (gnoc_agent.Agent), driven from a small page instead of a prompt. The window is
+Microsoft Edge (or Chrome/Chromium) in app mode, so there is no address bar and no tab strip, and nothing to install
+on Windows 10/11, where Edge is always present. Where neither is found the page opens in the default browser.
+
+How it fits together:
+  - a local HTTP server on 127.0.0.1 and a random port, answering only requests that carry this run's random token
+    and the exact Host it was started on (so another site in a browser cannot reach it, not even by DNS rebinding);
+  - one Agent, built non-interactive the way the messenger gateway builds it (gnoc_gateway/runner.py): every
+    approval comes to the window as Allow / Deny buttons, and nothing runs until it is answered;
+  - one turn at a time; Stop interrupts the turn the way Ctrl-C does in the terminal;
+  - slash commands go to the same handler as the terminal chat (/help, /model <name>, /new, /resume ...); those that
+    need a full-screen picker say so and leave the terminal to it;
+  - two modes: Chat, and Code, where you open a project folder (Browse..., a path, a recent folder, or a GitHub
+    owner/repo) and the agent works in it: reads its GNOC.md / CLAUDE.md / AGENTS.md, edits, runs its tests, with
+    Changes / Review / Undo one click away (/repo, /changes, /review, /undo underneath);
+  - "Terminal" and "OpenCode" buttons open the terminal chat, or OpenCode in the open folder, in a console window
+    of their own, so the window and the CLI are two ways into the same install, used one or the other or both.
+
+The window's conversation is saved like any chat (sessions/), under its own state folder so an open terminal chat
+and the window never overwrite each other's settings. The process ends when the window closes (or, when it had to
+use the default browser, a minute after the page stops polling).
+
+    gnoc gui [--code [FOLDER]] [--port N] [--no-window]     --code opens in Code mode (in FOLDER when given)
+"""
+import contextlib
+import ctypes
+import http.server
+import io
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import gnoc_compat  # noqa: E402
+
+gnoc_compat.install()
+
+APP = os.path.dirname(HERE)
+WIN = os.name == "nt"
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)|[\x00-\x08\x0b-\x1f]")
+IDLE_EXIT_S = 60          # default-browser mode: end when the page has not polled for this long
+POLL_WAIT_S = 20
+
+
+def _clean(text):
+    """Terminal output as plain text: colours and cursor moves dropped, carriage-return redraws collapsed."""
+    text = ANSI.sub(lambda m: "\n" if m.group(0) == "\n" else ("" if m.group(0) != "\r" else "\r"), str(text))
+    return "\n".join(line.rsplit("\r", 1)[-1] for line in text.split("\n"))
+
+
+class _Stream(io.TextIOBase):
+    """stdout/stderr while a turn or command runs: everything printed becomes live progress in the window."""
+
+    KEEP = 12000
+
+    def __init__(self, on_text):
+        super().__init__()
+        self.text = ""
+        self.on_text = on_text
+        self._lock = threading.Lock()
+
+    def writable(self):
+        return True
+
+    def isatty(self):
+        return False
+
+    def write(self, s):
+        with self._lock:
+            self.text = (self.text + str(s))[-self.KEEP:]
+            text = self.text
+        with contextlib.suppress(Exception):
+            self.on_text(text)
+        return len(s)
+
+    def flush(self):
+        return None
+
+
+class Hub:
+    """Events for the page (a numbered list it polls), the agent, and the approval in flight."""
+
+    def __init__(self):
+        self.events = []
+        self.cond = threading.Condition()
+        self.busy = False
+        self.worker = None
+        self.agent = None
+        self.G = None
+        self.pending = {}            # approval id -> [threading.Event, answer]
+        self.last_poll = time.monotonic()
+        self._last_progress = 0.0
+
+    # ------------------------------------------------------------------ events
+    def emit(self, kind, **data):
+        with self.cond:
+            data.update(n=len(self.events) + 1, kind=kind, t=time.time())
+            self.events.append(data)
+            if len(self.events) > 4000:   # keep numbering; drop the bodies of very old progress events
+                for e in self.events[:-4000]:
+                    if e.get("kind") == "progress":
+                        e["text"] = ""
+            self.cond.notify_all()
+
+    def since(self, n, wait):
+        self.last_poll = time.monotonic()
+        with self.cond:
+            if len(self.events) <= n:
+                self.cond.wait(wait)
+            out = self.events[n:]
+        # successive progress events replace each other on the page: send only the newest of a run
+        slim = []
+        for e in out:
+            if slim and e["kind"] == "progress" and slim[-1]["kind"] == "progress":
+                slim[-1] = e
+            else:
+                slim.append(e)
+        return slim, len(self.events)
+
+    def progress(self, text):
+        now = time.monotonic()
+        if now - self._last_progress < 0.25:   # a fast-printing tool must not flood the page
+            return
+        self._last_progress = now
+        self.emit("progress", text=_clean(text)[-6000:])
+
+    # ------------------------------------------------------------------ the agent
+    def _load(self):
+        if self.G is None:
+            self.emit("status", busy=True, note="starting gnoc (first time takes a few seconds)")
+            import gnoc_agent as G
+            from gnoc_gateway import runner
+            runner.configure(G, os.path.join(G.WS, ".claude", "state", "gui"))
+            self.G = G
+        if self.agent is None:
+            self.agent = self.G.Agent(interactive=False)
+            self.agent.ctx.remote_denied = frozenset()
+        self.agent.ctx.remote_approver = self.approver
+        return self.agent
+
+    def approver(self, tool, detail):
+        """Called by the agent's approval engine on the turn's thread: ask the window, wait for the click."""
+        aid = secrets.token_hex(4)
+        ev = threading.Event()
+        self.pending[aid] = [ev, False]
+        self.emit("approval", id=aid, tool=str(tool), detail=_clean(detail)[:4000])
+        ev.wait()
+        return self.pending.pop(aid, [None, False])[1] is True
+
+    def answer(self, aid, yes):
+        """The click. Only exactly True allows; the event for the page is sent here, before the waiting turn wakes,
+        so a Stop that interrupts that turn cannot leave the buttons on screen."""
+        slot = self.pending.get(aid)
+        if not slot or slot[0].is_set():
+            return False
+        slot[1] = yes is True
+        self.emit("approval_done", id=aid, yes=slot[1])
+        slot[0].set()
+        return True
+
+    def submit(self, text):
+        text = (text or "").strip()
+        if not text:
+            return "empty"
+        if self.busy:
+            return "busy"
+        self.busy = True
+        self.emit("user", text=text)
+        self.emit("status", busy=True)
+        self.worker = threading.Thread(target=self._run, args=(text,), daemon=True, name="gnoc-gui-turn")
+        self.worker.start()
+        return "ok"
+
+    def _run(self, text):
+        out = _Stream(self.progress)
+        answer, err = "", None
+        stdin = sys.stdin
+        try:
+            sys.stdin = io.StringIO("")   # a prompt nobody can answer from the window reads end-of-input: a "no"
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                a = self._load()
+                if text.startswith("/"):
+                    answer = self._slash(a, text, out)
+                else:
+                    a.s["_typed"] = text
+                    answer = a.turn(text) or ""
+                    if not answer.strip():
+                        answer = next((m.get("content") or "" for m in reversed(a.s.get("history") or [])
+                                       if m.get("role") == "assistant" and (m.get("content") or "").strip()), "")
+        except KeyboardInterrupt:
+            err = "stopped"
+        except SystemExit:
+            err = "that command tried to close gnoc; the window stays open"
+        except Exception as e:  # noqa: BLE001 - the window survives; the error is the message
+            err = f"{type(e).__name__}: {e}"
+        finally:
+            sys.stdin = stdin
+            for aid in list(self.pending):   # nobody can answer an approval of a turn that ended
+                self.answer(aid, False)
+            self.busy = False
+        if err:
+            self.emit("error", text=err, log=_clean(out.text)[-3000:])
+        else:
+            said = _clean(out.text).strip()
+            answer = _clean(answer).strip() or (said[-1500:] if said else "(no answer)")
+            slash = text.startswith("/")   # a command's output is a terminal table: shown as such, once
+            self.emit("answer", text=answer, log="" if slash else said[-6000:], mono=slash)
+        self.emit("status", busy=False)
+
+    def _slash(self, a, line, out):
+        cmd = line[1:].split(maxsplit=1)[0].lower() if len(line) > 1 else ""
+        if cmd in ("exit", "quit", "q"):
+            return "Close the window to leave. Your conversation is saved."
+        if cmd in ("new", "clear"):
+            self.agent = None
+            self._load()
+            self._emit_repo()
+            return "Started a new conversation."
+        if cmd in ("repo", "code"):
+            # Code mode: the same agent, pointed at a project folder (its GNOC.md / CLAUDE.md / AGENTS.md, edits,
+            # tests, /changes, /review, /undo), every edit and command still asking first
+            rest = line.split(maxsplit=1)[1].strip() if len(line.split(maxsplit=1)) > 1 else ""
+            from gnoc_core.cli import set_repo
+            set_repo(a, rest or "off")
+            self._emit_repo()
+            return _clean(out.text).strip() or "ok"
+        a._typed_line = line
+        try:
+            from gnoc_core.commands import handle_slash
+            handle_slash(a, line, {})
+        finally:
+            a._typed_line = None
+        return out.text
+
+    def _emit_repo(self):
+        """Tell the page which folder the agent works in: the workspace means Chat mode, anything else Code mode."""
+        with contextlib.suppress(Exception):
+            root = self.G._ACTIVE_ROOT[0] or self.G.WS
+            ws = os.path.realpath(self.G.WS)
+            self.emit("repo", path=root, code=os.path.realpath(root) != ws)
+
+    def stop(self):
+        """Ctrl-C for the window: interrupt the turn's thread, answer any open approval with no."""
+        for aid in list(self.pending):
+            self.answer(aid, False)
+        th = self.worker
+        if not (self.busy and th and th.is_alive()):
+            return False
+        with contextlib.suppress(Exception):
+            self.G.INTERRUPT.set()
+        ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(th.ident), ctypes.py_object(KeyboardInterrupt))
+        return True
+
+
+# ---------------------------------------------------------------------- side windows: gnoc code, terminal chat
+def open_console(args, cwd=None):
+    """Run `gnoc <args>` in a console window of its own. Returns a line for the page."""
+    gnoc = os.path.join(HERE, "gnoc")
+    argv = [sys.executable.replace("pythonw.exe", "python.exe"), gnoc] + list(args)
+    title = "gnoc " + " ".join(args)
+    try:
+        if WIN:
+            wt = shutil.which("wt")
+            if wt:
+                subprocess.Popen([wt, "new-tab", "--title", title] + argv, cwd=cwd)
+            else:
+                subprocess.Popen(argv, cwd=cwd, creationflags=subprocess.CREATE_NEW_CONSOLE)
+            return f"opened {title} in a new window"
+        if sys.platform == "darwin":
+            script = " ".join(_sh_quote(x) for x in argv)
+            subprocess.Popen(["osascript", "-e", f'tell application "Terminal" to do script "{script}"'])
+            return f"opened {title} in Terminal"
+        for term in ("x-terminal-emulator", "gnome-terminal", "konsole", "xterm"):
+            exe = shutil.which(term)
+            if exe:
+                subprocess.Popen([exe, "--"] + argv if term == "gnome-terminal" else [exe, "-e"] + argv, cwd=cwd)
+                return f"opened {title} in {term}"
+    except OSError as e:
+        return f"could not open a terminal ({e}); run  gnoc {' '.join(args)}  yourself"
+    return f"no terminal program found; run  gnoc {' '.join(args)}  in a terminal"
+
+
+def pick_folder(start=""):
+    """The system's own folder dialog, in a child process (Tk wants the main thread, the server has none to spare).
+    Returns the chosen folder, or "" when cancelled or when this Python has no Tk."""
+    code = ("import sys, tkinter, tkinter.filedialog as f\n"
+            "r = tkinter.Tk(); r.withdraw(); r.attributes('-topmost', True)\n"
+            "print(f.askdirectory(initialdir=sys.argv[1] or None, title='Open a project folder in gnoc code') or '')")
+    exe = sys.executable.replace("pythonw.exe", "python.exe")
+    try:
+        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if WIN else {}
+        r = subprocess.run([exe, "-c", code, start or os.path.expanduser("~")], capture_output=True, text=True,
+                           timeout=600, **kw)
+        return os.path.normpath(r.stdout.strip()) if r.stdout.strip() else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def _sh_quote(s):
+    return "'" + str(s).replace("'", "'\\''") + "'"
+
+
+# ---------------------------------------------------------------------- the browser window
+def find_browser():
+    """Edge first (every Windows 10/11 has it), then Chrome / Chromium. None: use the default browser."""
+    cands = []
+    if WIN:
+        for var in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+            base = os.environ.get(var)
+            if base:
+                cands += [os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"),
+                          os.path.join(base, "Google", "Chrome", "Application", "chrome.exe")]
+    elif sys.platform == "darwin":
+        cands += ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                  "/Applications/Chromium.app/Contents/MacOS/Chromium"]
+    for c in cands:
+        if os.path.isfile(c):
+            return c
+    for name in ("microsoft-edge", "google-chrome", "chromium", "chromium-browser", "msedge", "chrome"):
+        exe = shutil.which(name)
+        if exe:
+            return exe
+    return None
+
+
+def profile_dir():
+    base = (os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "gnoc-chat") if WIN
+            else os.path.join(os.path.expanduser("~"), ".local", "share", "gnoc-chat"))
+    return os.path.join(base, "gui-profile")
+
+
+def open_window(url):
+    """The app window's process (wait on it to know when the window closed), or None when the default browser
+    was used instead."""
+    exe = find_browser()
+    if exe:
+        try:
+            return subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={profile_dir()}", "--no-first-run",
+                                     "--no-default-browser-check", "--window-size=1100,820"],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+    import webbrowser
+    webbrowser.open(url)
+    return None
+
+
+# ---------------------------------------------------------------------- HTTP
+def make_handler(hub, token, host_ok):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        server_version = "gnoc-gui"
+
+        def log_message(self, *_a):
+            return
+
+        def _ok_origin(self):
+            return self.headers.get("Host", "") in host_ok
+
+        def _json(self, code, obj):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            u = urllib.parse.urlsplit(self.path)
+            q = urllib.parse.parse_qs(u.query)
+            if not self._ok_origin():
+                return self._json(403, {"error": "host"})
+            if u.path == "/":
+                if not secrets.compare_digest(q.get("t", [""])[0], token):
+                    return self._json(403, {"error": "token"})
+                body = PAGE.replace("__TOKEN__", token).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Security-Policy",
+                                 "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                                 "img-src data:; connect-src 'self'; frame-ancestors 'none'")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if not secrets.compare_digest(self.headers.get("X-Gnoc-Token", ""), token):
+                return self._json(403, {"error": "token"})
+            if u.path == "/api/events":
+                try:
+                    after = int(q.get("after", ["0"])[0])
+                except ValueError:
+                    after = 0
+                evs, last = hub.since(after, POLL_WAIT_S)
+                return self._json(200, {"events": evs, "last": last, "busy": hub.busy})
+            return self._json(404, {"error": "not found"})
+
+        def do_POST(self):
+            if not self._ok_origin() or not secrets.compare_digest(self.headers.get("X-Gnoc-Token", ""), token):
+                return self._json(403, {"error": "token"})
+            try:
+                n = min(int(self.headers.get("Content-Length") or 0), 1 << 20)
+                data = json.loads(self.rfile.read(n) or b"{}")
+            except (ValueError, OSError):
+                return self._json(400, {"error": "bad json"})
+            path = urllib.parse.urlsplit(self.path).path
+            if path == "/api/send":
+                return self._json(200, {"result": hub.submit(str(data.get("text", ""))[:100000])})
+            if path == "/api/approve":
+                return self._json(200, {"result": hub.answer(str(data.get("id", "")), data.get("yes") is True)})
+            if path == "/api/stop":
+                return self._json(200, {"result": hub.stop()})
+            if path == "/api/pickfolder":
+                return self._json(200, {"path": pick_folder(str(data.get("start") or ""))})
+            if path == "/api/open":
+                which = data.get("what")
+                if which == "code":
+                    folder = str(data.get("folder") or "").strip()
+                    args = ["code"] + ([folder] if folder else [])
+                    return self._json(200, {"result": open_console(args)})
+                if which == "chat":
+                    return self._json(200, {"result": open_console(["chat"])})
+                return self._json(400, {"error": "what"})
+            return self._json(404, {"error": "not found"})
+
+    return Handler
+
+
+def _std_streams():
+    """pythonw (the Start menu window) has no console: give it streams that accept writes and read as empty."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    if sys.stdin is None:
+        sys.stdin = io.StringIO("")
+
+
+def main(argv):
+    _std_streams()
+    port = 0
+    if "--port" in argv:
+        i = argv.index("--port")
+        port = int(argv[i + 1])
+    token = secrets.token_urlsafe(24)
+    hub = Hub()
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), None)
+    port = srv.server_address[1]
+    srv.RequestHandlerClass = make_handler(hub, token, {f"127.0.0.1:{port}", f"localhost:{port}"})
+    srv.daemon_threads = True
+    url = f"http://127.0.0.1:{port}/?t={token}"
+    if "--code" in argv:
+        i = argv.index("--code")
+        folder = argv[i + 1] if i + 1 < len(argv) and not argv[i + 1].startswith("--") else ""
+        url += "&mode=code" + ("&folder=" + urllib.parse.quote(os.path.abspath(folder)) if folder else "")
+    threading.Thread(target=srv.serve_forever, daemon=True, name="gnoc-gui-http").start()
+    print(f"gnoc gui: {url}", flush=True)
+    headless = "--no-window" in argv
+    win = None if headless else open_window(url)
+    started = time.monotonic()
+    try:
+        while True:
+            time.sleep(1)
+            if win is not None and win.poll() is not None:
+                if time.monotonic() - started > 5:
+                    break      # the window closed
+                win = None     # Edge handed the window to a browser already running: watch the page's polling
+            if win is None and not headless and time.monotonic() - hub.last_poll > IDLE_EXIT_S:
+                break
+    except KeyboardInterrupt:
+        pass
+    hub.stop()
+    srv.shutdown()
+    return 0
+
+
+PAGE = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>gnoc chat</title>
+<style>
+:root{--bg:#0f1115;--panel:#161a21;--line:#262c36;--text:#e6e9ef;--muted:#8a93a3;--accent:#4fb3ff;--ok:#3ecf8e;
+--warn:#f5b941;--bad:#ff6b6b;--code:#0b0d11;--user:#1d2633}
+@media (prefers-color-scheme: light){:root{--bg:#f6f7f9;--panel:#fff;--line:#dde1e7;--text:#1b1f27;--muted:#636c7a;
+--accent:#0a6cd6;--ok:#178a58;--warn:#a86b00;--bad:#c62828;--code:#f0f2f5;--user:#e8f0fb}}
+*{box-sizing:border-box}html,body{height:100%;margin:0}[hidden]{display:none!important}
+body{background:var(--bg);color:var(--text);font:15px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif;
+display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line);
+background:var(--panel)}
+header b{font-size:16px;letter-spacing:.3px}header .sp{flex:1}
+#state{color:var(--muted);font-size:13px}
+button{font:inherit;font-size:13px;color:var(--text);background:transparent;border:1px solid var(--line);
+border-radius:6px;padding:5px 10px;cursor:pointer}button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.ok{border-color:var(--ok);color:var(--ok)}button.bad{border-color:var(--bad);color:var(--bad)}
+main{flex:1;overflow-y:auto;padding:18px 16px}
+.wrap{max-width:900px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+.msg{padding:10px 14px;border-radius:10px;background:var(--panel);border:1px solid var(--line);
+overflow-wrap:anywhere}
+.msg.user{background:var(--user);align-self:flex-end;max-width:85%;white-space:pre-wrap}
+.msg.err{border-color:var(--bad)}
+.msg pre{background:var(--code);padding:10px;border-radius:6px;overflow-x:auto;font:13px/1.45 Consolas,monospace}
+.msg pre.out{background:none;padding:0;margin:0;white-space:pre-wrap;font:12.5px/1.45 Consolas,monospace}
+.msg code{font:13px Consolas,monospace;background:var(--code);padding:1px 4px;border-radius:4px}
+.msg pre code{padding:0;background:none}
+details{font-size:13px;color:var(--muted);margin-top:6px}details pre{white-space:pre-wrap;max-height:320px;
+overflow:auto;background:var(--code);padding:8px;border-radius:6px;font:12px/1.4 Consolas,monospace}
+.live{font:12px/1.4 Consolas,monospace;color:var(--muted);white-space:pre-wrap;max-height:220px;overflow:auto;
+border-left:3px solid var(--accent);padding:6px 10px;background:var(--panel);border-radius:0 8px 8px 0}
+.appr{border:1px solid var(--warn);border-radius:10px;padding:10px 14px;background:var(--panel)}
+.appr pre{white-space:pre-wrap;font:12px/1.4 Consolas,monospace;background:var(--code);padding:8px;
+border-radius:6px;max-height:260px;overflow:auto}.appr .row{display:flex;gap:8px;margin-top:8px}
+nav.tabs{display:flex;gap:2px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:2px}
+.tab{border:0;border-radius:6px;padding:4px 14px}.tab.on{background:var(--accent);color:#fff}
+#codebar{border-bottom:1px solid var(--line);background:var(--panel);padding:8px 16px}
+#codebar .wrap{gap:6px}.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#folder{flex:1;min-width:200px;font:13px Consolas,monospace;color:var(--text);background:var(--bg);
+border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+.repo{font:13px Consolas,monospace;color:var(--ok);overflow-wrap:anywhere}.row .sp{flex:1}
+.chip{font:12px Consolas,monospace;color:var(--muted);border-style:dashed}
+footer{border-top:1px solid var(--line);background:var(--panel);padding:10px 16px}
+footer .wrap{flex-direction:row;align-items:flex-end;gap:8px}
+textarea{flex:1;resize:none;min-height:44px;max-height:220px;font:inherit;color:var(--text);
+background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px}
+textarea:focus{outline:none;border-color:var(--accent)}
+.hint{color:var(--muted);font-size:12px;text-align:center;margin-top:6px}
+@media (max-width:600px){header{flex-wrap:wrap}.msg.user{max-width:100%}}
+</style></head><body>
+<header><b>gnoc</b><nav class="tabs"><button id="tChat" class="tab on">Chat</button><button id="tCode" class="tab">Code</button></nav>
+<span id="state">ready</span><span class="sp"></span>
+<button id="term" title="Open the terminal chat in its own window">Terminal</button>
+<button id="new" title="Start a new conversation">New chat</button></header>
+<div id="codebar" hidden><div class="wrap">
+ <div id="pick" class="row"><input id="folder" placeholder="Project folder, e.g. C:\Users\you\source\my-app (or a GitHub owner/repo)">
+  <button id="browse">Browse…</button><button id="openf" class="primary">Open</button></div>
+ <div id="recent" class="row"></div>
+ <div id="inrepo" class="row" hidden><span class="repo" id="repo"></span><span class="sp"></span>
+  <button data-cmd="/changes" title="What gnoc changed in this folder">Changes</button>
+  <button data-cmd="/review" title="Have the worker model review the uncommitted diff">Review</button>
+  <button data-cmd="/undo" title="Undo gnoc's last change">Undo</button>
+  <button id="oc" title="OpenCode in a terminal window, in this folder">OpenCode</button>
+  <button id="closef" title="Leave this folder (back to Chat)">Close folder</button></div>
+</div></div>
+<main id="main"><div class="wrap" id="log">
+<div class="msg">Hi. This is gnoc in a window: the same agent as <code>gnoc chat</code> in a terminal.
+<b>Chat</b> to talk and research; <b>Code</b> to open a project folder and have gnoc read, edit and test it.
+Anything it wants to run or change asks you first, right here. Type <code>/help</code> for commands.</div>
+</div></main>
+<footer><div class="wrap"><textarea id="box" rows="1" placeholder="Message gnoc  (Enter sends, Shift+Enter: new line)"></textarea>
+<button id="send" class="primary">Send</button><button id="stop" class="bad" hidden>Stop</button></div>
+<div class="hint">Approvals appear in the conversation. Closing the window ends this session; the conversation is saved.</div></footer>
+<script>
+const T="__TOKEN__";let last=0,busy=false,live=null,onRepo=()=>{};
+const $=id=>document.getElementById(id),log=$("log"),main=$("main"),box=$("box");
+function esc(s){return s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+function md(s){const parts=s.split(/```[^\n]*\n?/);return parts.map((p,i)=>i%2?"<pre><code>"+esc(p)+"</code></pre>":
+esc(p).replace(/`([^`\n]+)`/g,"<code>$1</code>").replace(/\*\*([^*\n]+)\*\*/g,"<b>$1</b>")
+.replace(/^#{1,4} (.*)$/gm,"<b>$1</b>").replace(/\n/g,"<br>")).join("")}
+function stick(){const near=main.scrollHeight-main.scrollTop-main.clientHeight<120;return()=>{if(near)main.scrollTop=main.scrollHeight}}
+function add(cls,html){const s=stick(),d=document.createElement("div");d.className=cls;d.innerHTML=html;log.appendChild(d);s();return d}
+async function api(path,body){const r=await fetch(path,{method:body?"POST":"GET",headers:{"X-Gnoc-Token":T,
+"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined});return r.json()}
+function setBusy(b,note){busy=b;$("send").hidden=b;$("stop").hidden=!b;$("state").textContent=note||(b?"working…":"ready")}
+function handle(e){
+ if(e.kind==="user"){add("msg user",esc(e.text))}
+ else if(e.kind==="progress"){if(!e.text.trim())return;const s=stick();if(!live){live=add("live","")}live.textContent=e.text.slice(-3000);live.scrollTop=live.scrollHeight;s()}
+ else if(e.kind==="answer"||e.kind==="error"){if(live){live.remove();live=null}
+  const d=add("msg"+(e.kind==="error"?" err":""),e.mono?"<pre class=out>"+esc(e.text)+"</pre>":md(e.text));
+  if(e.log&&e.log.trim()&&e.log.trim()!==e.text.trim()){const x=document.createElement("details");
+   x.innerHTML="<summary>What gnoc did</summary><pre>"+esc(e.log)+"</pre>";d.appendChild(x)}}
+ else if(e.kind==="approval"){const d=add("appr","<b>Allow "+esc(e.tool)+"?</b><pre>"+esc(e.detail)+
+  "</pre><div class=row><button class=ok>Allow</button><button class=bad>Deny</button></div>");d.id="a-"+e.id;
+  const [y,n]=d.querySelectorAll("button");y.onclick=()=>api("/api/approve",{id:e.id,yes:true});
+  n.onclick=()=>api("/api/approve",{id:e.id,yes:false});document.title="gnoc chat: approval needed"}
+ else if(e.kind==="approval_done"){const d=$("a-"+e.id);if(d){d.querySelector(".row").outerHTML=
+  "<div style='margin-top:6px;color:var(--"+(e.yes?"ok":"bad")+")'>"+(e.yes?"Allowed":"Denied")+"</div>"}
+  document.title="gnoc chat"}
+ else if(e.kind==="status"){setBusy(e.busy,e.note)}
+ else if(e.kind==="note"){add("msg",esc(e.text))}
+ else if(e.kind==="repo"){onRepo(e)}}
+async function poll(){for(;;){try{const r=await api("/api/events?after="+last);r.events.forEach(handle);last=r.last}
+ catch(err){$("state").textContent="gnoc stopped (close this window)";await new Promise(r=>setTimeout(r,3000))}}}
+async function send(){const t=box.value.trim();if(!t||busy)return;box.value="";grow();const r=await api("/api/send",{text:t});
+ if(r.result==="busy")add("msg err","Still working on the last message. Press Stop to interrupt it.")}
+function grow(){box.style.height="auto";box.style.height=Math.min(box.scrollHeight,220)+"px"}
+box.addEventListener("input",grow);
+box.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send()}});
+$("send").onclick=send;$("stop").onclick=()=>api("/api/stop",{});
+$("new").onclick=()=>{if(!busy)api("/api/send",{text:"/new"})};
+$("term").onclick=async()=>{const r=await api("/api/open",{what:"chat"});add("msg",esc(r.result||r.error))};
+let mode="chat",repo="";
+function recents(){try{return JSON.parse(localStorage.getItem("gnoc.recent")||"[]")}catch(e){return []}}
+function remember(p){try{const r=[p,...recents().filter(x=>x!==p)].slice(0,6);localStorage.setItem("gnoc.recent",JSON.stringify(r))}catch(e){}}
+function drawRecent(){const el=$("recent");el.innerHTML="";recents().forEach(p=>{const b=document.createElement("button");
+ b.className="chip";b.textContent=p;b.onclick=()=>openFolder(p);el.appendChild(b)})}
+function setMode(m){mode=m;$("tChat").classList.toggle("on",m==="chat");$("tCode").classList.toggle("on",m==="code");
+ $("codebar").hidden=m!=="code";$("pick").hidden=!!repo;$("recent").hidden=!!repo;$("inrepo").hidden=!repo;drawRecent();
+ box.placeholder=m==="code"?(repo?"Tell gnoc what to build or fix in this folder  (Enter sends)":"Open a project folder above to start coding"):
+ "Message gnoc  (Enter sends, Shift+Enter: new line)";if(m==="code"&&!repo)$("folder").focus();else box.focus()}
+function openFolder(p){p=(p||"").trim();if(!p||busy)return;api("/api/send",{text:"/repo "+p})}
+$("tChat").onclick=()=>{if(repo&&!busy)api("/api/send",{text:"/repo off"});setMode("chat")};
+$("tCode").onclick=()=>setMode("code");
+$("openf").onclick=()=>openFolder($("folder").value);
+$("folder").addEventListener("keydown",e=>{if(e.key==="Enter")openFolder($("folder").value)});
+$("browse").onclick=async()=>{$("state").textContent="choose a folder…";const r=await api("/api/pickfolder",{start:$("folder").value});
+ setBusy(busy);if(r.path){$("folder").value=r.path;openFolder(r.path)}};
+$("closef").onclick=()=>{if(!busy)api("/api/send",{text:"/repo off"})};
+$("oc").onclick=async()=>{const r=await api("/api/open",{what:"code",folder:repo});add("msg",esc(r.result||r.error))};
+document.querySelectorAll("#inrepo [data-cmd]").forEach(b=>b.onclick=()=>{if(!busy)api("/api/send",{text:b.dataset.cmd})});
+onRepo=e=>{repo=e.code?e.path:"";$("repo").textContent=repo?"\u{1F4C2} "+repo:"";if(repo){remember(repo);setMode("code")}
+ else if(mode==="code")setMode("code")};
+{const q=new URLSearchParams(location.search);if(q.get("mode")==="code"){setMode("code");
+ if(q.get("folder")){$("folder").value=q.get("folder");openFolder(q.get("folder"))}}}
+history.replaceState(null,"","/?t="+T);box.focus();poll();
+</script></body></html>
+"""
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
