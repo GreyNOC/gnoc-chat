@@ -1752,3 +1752,31 @@ class TheAnswerSaysItsWindow20261125(ApiCase):
         _st, rows = self.chat(options={"num_ctx": 4096})      # a smaller ask is served by the loaded window
         self.assertEqual(rows[-1]["context_length"], 8192)
         self.assertEqual(len({tuple(s["argv"]) for s in self.sent()}), 1)
+
+
+class NoTerminalWindowsOnWindows20261201(unittest.TestCase):
+    """Brandon 2026-12-01: "something keeps popping up the terminal". The engine was started under pythonw (no
+    console), so each nvidia-smi / llama-server it ran flashed a terminal window of its own."""
+
+    def test_the_server_runs_under_python_not_pythonw(self):
+        with tempfile.TemporaryDirectory() as d:
+            pyw, py = os.path.join(d, "pythonw.exe"), os.path.join(d, "python.exe")
+            for f in (pyw, py):
+                open(f, "w").close()
+            with mock.patch.object(E.os, "name", "nt"), mock.patch.object(E.sys, "executable", pyw):
+                self.assertEqual(E._console_python(), py)
+            os.remove(py)
+            with mock.patch.object(E.os, "name", "nt"), mock.patch.object(E.sys, "executable", pyw):
+                self.assertEqual(E._console_python(), pyw)   # nothing better there: still starts
+        with mock.patch.object(E.os, "name", "posix"):
+            self.assertEqual(E._console_python(), sys.executable)
+
+    def test_started_with_a_hidden_console_not_detached(self):
+        with mock.patch.object(E, "who", return_value=""), mock.patch.object(E, "server_path", return_value="x"), \
+                mock.patch.object(E.os, "name", "nt"), mock.patch.object(E.subprocess, "Popen") as popen, \
+                tempfile.TemporaryDirectory() as d, mock.patch.object(E, "HOME", d), \
+                mock.patch.object(E, "LOG", os.path.join(d, "log")):
+            E.start(wait=0)
+        flags = popen.call_args.kwargs["creationflags"]
+        self.assertTrue(flags & 0x08000000)          # CREATE_NO_WINDOW: a console its children share, hidden
+        self.assertFalse(flags & 0x00000008)         # never DETACHED_PROCESS: its children would each get a window

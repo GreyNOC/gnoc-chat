@@ -43,8 +43,8 @@ jobs:
     # Advisory on macOS until the suite is ported: the first full run there (2026-11-29, #8) failed ~30
     # Linux-assumption tests in its first 15% and then hung until the job timeout. Linux is the gate; the
     # macOS row still runs and reports, it just cannot block a merge or a release.
-    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 30 || 75 }}
-    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
+    timeout-minutes: ${{ (startsWith(matrix.os, 'macos') || startsWith(matrix.os, 'windows')) && 30 || 75 }}
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') || startsWith(matrix.os, 'windows') }}
     strategy:
       fail-fast: false
       matrix:
@@ -53,6 +53,8 @@ jobs:
         python: ["3.10", "3.12", "3.13"]
         include:
           - os: macos-latest   # the label GitHub keeps current; a pinned macos-NN is retired and cancels at once
+            python: "3.12"
+          - os: windows-latest   # native Windows, advisory like macOS until the suite's Linux assumptions are ported
             python: "3.12"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,15 +67,123 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends jq sqlite3 wamerican
       - name: Install the pinned runtime and test runner
+        shell: bash
         run: |
           python -m pip install --require-hashes -r requirements.txt
           python -m pip install "$(grep '^pytest==' ci/requirements-dev.txt)"
       - name: Test suite
         working-directory: scripts
+        shell: bash
         # A fresh HOME, so no test can read or write a real ~/.config/gnoc, and no machine state leaks in.
         run: |
           export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
-          python -m pytest -q -p no:cacheprovider
+          # Windows (advisory): a test module that assumes Linux at import must not stop the rest from running
+          python -m pytest -q -p no:cacheprovider ${{ startsWith(matrix.os, 'windows') && '--continue-on-collection-errors' || '' }}
+
+  windows:
+    name: Native Windows (install, CLI, window)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    # Blocking: the native Windows package must install with no WSL and its CLI and window must start.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the pinned runtime and test runner
+        run: |
+          python -m pip install --require-hashes -r requirements.txt
+          python -m pip install "$((Select-String -Path ci/requirements-dev.txt -Pattern '^pytest==').Line)"
+      - name: Windows compat layer and the desktop window's server
+        working-directory: scripts
+        run: python -m pytest -q -p no:cacheprovider test_gnoc_compat_windows.py test_gnoc_gui.py
+      - name: Build the release (installer, portable .exe, zip; unsigned on CI)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tools/build_windows_release.ps1 -Out dist
+      - name: The installer installs silently, per user, and its gnoc.exe runs
+        env:
+          GNOC_NO_UPDATE_CHECK: "1"
+        run: |
+          $setup = Get-ChildItem dist/*-setup.exe | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TASKS=addtopath' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "setup.exe failed ($($p.ExitCode))" }
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\gnoc chat'
+          $helpOut = & (Join-Path $app 'gnoc.exe') help; $helpOut | Select-Object -First 3
+          if ($LASTEXITCODE -ne 0) { throw "installed gnoc.exe failed ($LASTEXITCODE)" }
+          $menu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\gnoc chat'
+          foreach ($n in 'gnoc chat.lnk', 'gnoc code.lnk', 'gnoc chat (terminal).lnk') {
+            if (-not (Test-Path (Join-Path $menu $n))) { throw "missing Start menu entry: $n" }
+          }
+          if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains $app) { throw "gnoc is not on PATH" }
+          $un = Get-ChildItem $app -Filter 'unins*.exe' | Select-Object -First 1
+          $p = Start-Process $un.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstall failed ($($p.ExitCode))" }
+          Start-Sleep 3
+          if (Test-Path (Join-Path $app 'gnoc.exe')) { throw "uninstall left gnoc.exe behind" }
+          if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $app) { throw "uninstall left gnoc on PATH" }
+      - name: The portable .exe unpacks and runs
+        env:
+          GNOC_NO_UPDATE_CHECK: "1"
+        run: |
+          $exe = Get-ChildItem dist/*-portable.exe | Select-Object -First 1
+          $p = Start-Process $exe.FullName -ArgumentList 'help' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "portable exe failed ($($p.ExitCode))" }
+          $v = (Get-Content VERSION).Trim()
+          $dir = Join-Path $env:LOCALAPPDATA "gnoc-chat\portable\$v"
+          if (-not (Test-Path (Join-Path $dir '.complete'))) { throw "the portable build did not unpack into $dir" }
+          if (-not (Test-Path (Join-Path $dir 'python\python.exe'))) { throw "no bundled Python in $dir" }
+      - name: Install it from the zip, as a user would (no WSL, no admin)
+        run: |
+          $zip = Get-ChildItem dist/*-windows.zip | Select-Object -First 1
+          Expand-Archive $zip.FullName -DestinationPath "$env:RUNNER_TEMP/pkg"
+          $dir = Get-ChildItem "$env:RUNNER_TEMP/pkg" -Directory | Select-Object -First 1
+          powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir.FullName 'install-windows.ps1') -Quiet
+          if ($LASTEXITCODE -ne 0) { throw "installer failed ($LASTEXITCODE)" }
+      - name: The gnoc command and the Start menu entries work
+        env:
+          GNOC_NO_UPDATE_CHECK: "1"
+        run: |
+          $gnoc = Join-Path $env:LOCALAPPDATA 'gnoc-chat\bin\gnoc.cmd'
+          $helpOut = & $gnoc help; $helpOut | Select-Object -First 5
+          if ($LASTEXITCODE -ne 0) { throw "gnoc help failed ($LASTEXITCODE)" }
+          $menu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\gnoc chat'
+          foreach ($n in 'gnoc chat (window).lnk', 'gnoc chat (terminal).lnk', 'gnoc code.lnk') {
+            if (-not (Test-Path (Join-Path $menu $n))) { throw "missing Start menu entry: $n" }
+          }
+          if (-not (Test-Path (Join-Path $env:USERPROFILE '.gnoc\scripts\gnoc'))) { throw "workspace junction missing" }
+      - name: The window's server starts and answers
+        env:
+          GNOC_NO_UPDATE_CHECK: "1"
+        run: |
+          $py = Join-Path $env:LOCALAPPDATA 'gnoc-chat\venv\Scripts\python.exe'
+          $app = (Get-ChildItem (Join-Path $env:LOCALAPPDATA 'gnoc-chat\app') -Directory | Select-Object -First 1).FullName
+          $out = Join-Path $env:RUNNER_TEMP 'gui.out'
+          $p = Start-Process -FilePath $py -ArgumentList "`"$app\scripts\gnoc_gui.py`"",'--no-window','--port','8799' -RedirectStandardOutput $out -PassThru -NoNewWindow
+          Start-Sleep 8
+          $url = (Select-String -Path $out -Pattern 'http://\S+').Matches[0].Value
+          $page = Invoke-WebRequest -UseBasicParsing $url
+          if ($page.StatusCode -ne 200 -or $page.Content -notmatch 'gnoc chat') { throw "the window's page did not load" }
+          $token = ($url -split 't=')[1]
+          $r = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8799/api/send' -Headers @{ 'X-Gnoc-Token' = $token } -ContentType 'application/json' -Body '{"text":"/help"}'
+          if ($r.result -ne 'ok') { throw "send failed: $($r | ConvertTo-Json)" }
+          $deadline = (Get-Date).AddSeconds(90); $answered = $false; $after = 0
+          while ((Get-Date) -lt $deadline -and -not $answered) {
+            $ev = Invoke-RestMethod -Uri "http://127.0.0.1:8799/api/events?after=$after" -Headers @{ 'X-Gnoc-Token' = $token }
+            $after = $ev.last
+            foreach ($e in $ev.events) { if ($e.kind -eq 'answer') { $answered = $true; Write-Output $e.text.Substring(0, [Math]::Min(400, $e.text.Length)) } elseif ($e.kind -eq 'error') { throw "the agent failed: $($e.text) $($e.log)" } }
+          }
+          Stop-Process -Id $p.Id -Force
+          if (-not $answered) { throw "no answer from the agent within 90 s" }
+      - name: Keep the package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gnoc-chat-windows
+          path: |
+            dist/*.exe
+            dist/*-windows.zip
+            dist/SHA256SUMS.txt
+          retention-days: 14
 
   secrets:
     name: Secret scan
