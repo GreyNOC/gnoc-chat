@@ -230,5 +230,38 @@ class TheProjectsPythonOnWindows(unittest.TestCase):
                 self.assertEqual(T.project_python(bare), sys.executable)
 
 
+
+class LauncherJunction(unittest.TestCase):
+    """gnoc-launcher.py makes the workspace junctions without handing the paths to cmd (GUI security pass)."""
+
+    def load(self):
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "gnoc-launcher.py")
+        spec = importlib.util.spec_from_file_location("gnoc_launcher_under_test", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_winapi_makes_the_junction_and_no_shell_runs(self):
+        from unittest import mock
+        L = self.load()
+        fake = mock.Mock()
+        with mock.patch.dict(sys.modules, {"_winapi": fake}), mock.patch.object(L.subprocess, "run") as run:
+            L._make_junction(r"C:\app\scripts", r"C:\Users\a&b\.gnoc\scripts")
+        fake.CreateJunction.assert_called_once_with(r"C:\app\scripts", r"C:\Users\a&b\.gnoc\scripts")
+        run.assert_not_called()
+
+    def test_the_cmd_fallback_refuses_what_cmd_would_run(self):
+        from unittest import mock
+        L = self.load()
+        with mock.patch.dict(sys.modules, {"_winapi": None}), mock.patch.object(L.subprocess, "run") as run:
+            for bad in (r"C:\Users\a&calc\.gnoc\scripts", r"C:\Users\a|b\x", r"C:\Users\%TEMP%\x",
+                        r"C:\Users\a^b\x", 'C:\\Users\\a"b\\x'):
+                L._make_junction(r"C:\app\scripts", bad)
+            run.assert_not_called()
+            L._make_junction(r"C:\app\scripts", r"C:\Users\Tom Jones\.gnoc\scripts")
+            run.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

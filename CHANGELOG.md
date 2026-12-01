@@ -40,6 +40,23 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   end, and keeps the zip as a build artifact; the full suite runs on Windows as advisory, like macOS.
   `scripts/tools/build_windows_zip.py` builds the package.
 
+### Security (desktop window, 2026-12-01)
+
+- An approval in the window shows exactly what will run. A carriage return, escape code, bidi override or
+  zero-width character in a command used to be applied (`Remove-Item -Recurse $HOME<CR>Get-ChildItem` showed as
+  `Get-ChildItem`); it is now shown as a visible `<CR>` / `<U+202E>` marker under a warning. A long command reached
+  the window cut to 1500 characters with no marker; the window now gets up to 20,000 characters and the whole edit
+  diff, and any cut question (window or messenger) says it was cut.
+- The page runs only its own script (CSP nonce instead of `'unsafe-inline'`, `default-src 'none'`), and every
+  response carries nosniff, no-referrer and same-origin resource/opener policies.
+- The local server refuses another site's request even before the token (Origin and Sec-Fetch-Site), a negative
+  or oversized Content-Length, a JSON body that is not an object, and a non-ASCII token without an exception.
+- OpenCode / terminal buttons: the folder must be an existing directory (made absolute, so never an option);
+  `;` is escaped for Windows Terminal and `"` / `\` for AppleScript on macOS.
+- Portable .exe: `cmd.exe` is run from System32 by full path (one next to the .exe in Downloads ran instead), and
+  DLLs load from System32 only. The launcher makes workspace junctions with `_winapi.CreateJunction`, not
+  `cmd /c mklink`. See `docs/plans/gui-security.md`.
+
 ## 2026.11.28.1 (v0.0.4)
 
 Production hardening (2026-11-29). No feature was added or removed; one safety check became stricter (below).

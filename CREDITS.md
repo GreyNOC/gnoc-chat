@@ -27,6 +27,9 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
 - Production hardening (`claude/project-thread-lo3o99`, 2026-11-29): CI, patched dependencies, private key-file
   writes, a fail-closed defender helper, config validation in `gnoc doctor`, tests that pass on any machine,
   and SECURITY/CONTRIBUTING/CHANGELOG. See `docs/plans/production-hardening.md`.
+- Desktop window security pass (`claude/project-thread-27pcqi`, 2026-12-01): approval cards that show exactly what
+  runs, a nonce CSP, stricter local-server checks, and safer console/launcher process starts. See
+  `docs/plans/gui-security.md`.
 
 Design ideas for the Hermes-parity work were taken from the documentation and source of Nous Research's Hermes
 Agent (MIT). No Hermes code was copied.
