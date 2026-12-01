@@ -21,6 +21,25 @@ WIN = os.name == "nt"
 
 @unittest.skipUnless(WIN, "native Windows only")
 class OnWindows(unittest.TestCase):
+    def test_a_windowless_process_starts_console_programs_hidden(self):
+        # pythonw (the gnoc window, the engine) has no console: without CREATE_NO_WINDOW every git, nvidia-smi or
+        # llama-server it starts flashes a terminal window of its own (Brandon, 2026-12-01)
+        pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        if not os.path.isfile(pyw):
+            self.skipTest("no pythonw.exe")
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "out.txt")
+            code = ("import sys, subprocess; sys.path.insert(0, sys.argv[1]); import gnoc_compat; gnoc_compat.install(); "
+                    "p = subprocess.Popen(['cmd', '/c', 'exit 0']); p.wait(); "
+                    "open(sys.argv[2], 'w').write('%s %s' % (getattr(subprocess.Popen, '_gnoc_hidden', False), p.returncode))")
+            subprocess.run([pyw, "-c", code, HERE, out], timeout=60)
+            with open(out) as f:
+                self.assertEqual(f.read(), "True 0")
+
+    def test_a_terminal_leaves_its_children_alone(self):
+        self.assertFalse(getattr(subprocess.Popen, "_gnoc_hidden", False) and
+                         __import__("ctypes").windll.kernel32.GetConsoleWindow())
+
     def test_fcntl_is_there_and_locks(self):
         import fcntl
         fd, path = tempfile.mkstemp()

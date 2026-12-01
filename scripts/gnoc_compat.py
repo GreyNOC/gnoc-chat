@@ -454,6 +454,33 @@ def _readline_module():
     return m
 
 
+_NO_WINDOW, _OWN_WINDOW = 0x08000000, 0x00000008 | 0x00000010   # CREATE_NO_WINDOW; DETACHED_PROCESS|NEW_CONSOLE
+
+
+def hide_child_consoles():
+    """In a process with no console (pythonw: the gnoc window, a logon task), start console programs with a hidden
+    console. Otherwise Windows gives every one of them (git, bash, nvidia-smi, llama-server...) a new visible
+    terminal window that flashes up and closes. A caller asking for a console of its own still gets one."""
+    if not IS_WINDOWS or getattr(subprocess.Popen, "_gnoc_hidden", False):
+        return
+    try:
+        import ctypes
+        if ctypes.windll.kernel32.GetConsoleWindow():
+            return   # a terminal: children share it, as they should
+    except (AttributeError, OSError):
+        return
+    orig = subprocess.Popen.__init__
+
+    def __init__(self, *args, **kw):
+        flags = kw.get("creationflags", 0) or 0
+        if len(args) <= 12 and not flags & (_NO_WINDOW | _OWN_WINDOW):
+            kw["creationflags"] = flags | _NO_WINDOW
+        orig(self, *args, **kw)
+
+    subprocess.Popen.__init__ = __init__
+    subprocess.Popen._gnoc_hidden = True
+
+
 def install():
     """Make the Windows process look enough like POSIX for gnoc. A no-op anywhere else, and idempotent."""
     if not IS_WINDOWS or _INSTALLED[0]:
@@ -488,3 +515,4 @@ def install():
         except (AttributeError, ValueError):
             pass
     _console_vt()
+    hide_child_consoles()
