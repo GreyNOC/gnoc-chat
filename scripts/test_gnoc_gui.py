@@ -49,7 +49,7 @@ def wait_for(hub, kind, start=0, timeout=10):
             if e["kind"] == kind:
                 return e
         time.sleep(0.02)
-    raise AssertionError(f"no {kind} event: {[e['kind'] for e in hub.events]}")
+    raise AssertionError(f"no {kind} event: {[(e['kind'], e.get('text', '')) for e in hub.events]}")
 
 
 class TheHub(unittest.TestCase):
@@ -126,6 +126,19 @@ class CodeModeWithTheRealAgent(unittest.TestCase):
             time.sleep(0.05)
         hub.submit("/repo off")
         self.assertFalse(wait_for(hub, "repo", start=n, timeout=60)["code"])
+
+
+class Onboarding(unittest.TestCase):
+    def test_cloud_setup_refuses_before_saving_anything_wrong(self):
+        G = types.SimpleNamespace(set_role=lambda role, spec: None)
+        self.assertEqual(gnoc_gui._cloud_setup(G, "nosuch", "k")[0], False)
+        self.assertIn("paste the API key", gnoc_gui._cloud_setup(G, "anthropic", "  ")[1])
+
+    def test_setup_slash_opens_the_panel(self):
+        hub = fake_hub()
+        hub.submit("/setup")
+        wait_for(hub, "onboard")
+        self.assertIn("panel", wait_for(hub, "answer")["text"])
 
 
 class TheServer(unittest.TestCase):

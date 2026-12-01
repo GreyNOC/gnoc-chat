@@ -146,6 +146,21 @@ def _fcntl_module():
     return m
 
 
+def _ttyname(fd):
+    """POSIX's os.ttyname for a Windows console: a name per console WINDOW, OSError for anything else (a pipe,
+    a file), exactly where os.ttyname raises on Linux."""
+    if not os.isatty(fd):
+        raise OSError(25, "Inappropriate ioctl for device")
+    try:
+        import ctypes
+        hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+    except Exception:  # noqa: BLE001
+        hwnd = 0
+    if not hwnd:
+        raise OSError(25, "Inappropriate ioctl for device")
+    return f"con{int(hwnd)}"
+
+
 def _console_vt():
     """ANSI escape handling for the classic console (Windows Terminal has it already)."""
     try:
@@ -461,6 +476,10 @@ def install():
         os.getpgid = lambda pid: pid   # noqa: E731
     if not hasattr(os, "getuid"):
         os.getuid = lambda: 1000   # noqa: E731 - "not root": nothing on Windows runs as uid 0
+    if not hasattr(os, "geteuid"):
+        os.geteuid = os.getuid
+    if not hasattr(os, "ttyname"):
+        os.ttyname = _ttyname   # one console window = one "terminal": per-window chat settings work as on POSIX
     os.environ.setdefault("PYTHONUTF8", "1")      # children (hooks, tests) print UTF-8 too
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     for stream in (sys.stdout, sys.stderr):

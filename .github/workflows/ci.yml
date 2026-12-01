@@ -77,7 +77,8 @@ jobs:
         # A fresh HOME, so no test can read or write a real ~/.config/gnoc, and no machine state leaks in.
         run: |
           export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
-          python -m pytest -q -p no:cacheprovider
+          # Windows (advisory): a test module that assumes Linux at import must not stop the rest from running
+          python -m pytest -q -p no:cacheprovider ${{ startsWith(matrix.os, 'windows') && '--continue-on-collection-errors' || '' }}
 
   windows:
     name: Native Windows (install, CLI, window)

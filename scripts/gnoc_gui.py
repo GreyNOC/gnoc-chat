@@ -101,6 +101,7 @@ class Hub:
         self.pending = {}            # approval id -> [threading.Event, answer]
         self.last_poll = time.monotonic()
         self._last_progress = 0.0
+        self._load_lock = threading.RLock()
 
     # ------------------------------------------------------------------ events
     def emit(self, kind, **data):
@@ -137,6 +138,10 @@ class Hub:
 
     # ------------------------------------------------------------------ the agent
     def _load(self):
+        with self._load_lock:
+            return self._load_locked()
+
+    def _load_locked(self):
         if self.G is None:
             self.emit("status", busy=True, note="starting gnoc (first time takes a few seconds)")
             import gnoc_agent as G
@@ -218,6 +223,68 @@ class Hub:
             self.emit("answer", text=answer, log="" if slash else said[-6000:], mono=slash)
         self.emit("status", busy=False)
 
+    # ------------------------------------------------------------------ first-run setup (onboarding)
+    def setup_status(self):
+        """{'ready', 'how', 'providers', 'local'}: whether a model answers now, and the two ways to get one."""
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self._load()
+            import gnoc_cloud
+            import gnoc_setup
+            G = self.G
+            ok, how = gnoc_setup.usable(G.role_spec("lead"), G.role_spec("worker"))
+            provs = [{"name": n, "model": row[2]} for n, row in gnoc_cloud.providers().items()]
+            try:
+                model, size, why = gnoc_setup.recommend(gnoc_setup.machine())
+            except Exception:  # noqa: BLE001 - the card still offers the local path, unsized
+                model, size, why = "qwen3:8b", "5.2 GB", "most computers"
+        return {"ready": bool(ok), "how": how, "providers": provs,
+                "local": {"model": model, "size": size, "why": why}}
+
+    def setup(self, kind, provider="", key=""):
+        """Run one setup path as a job (one at a time, like a turn), its progress streamed like a turn's."""
+        if self.busy:
+            return "busy"
+        self.busy = True
+        self.emit("status", busy=True, note="setting up your model…")
+        self.worker = threading.Thread(target=self._setup_run, args=(kind, provider, key), daemon=True,
+                                       name="gnoc-gui-setup")
+        self.worker.start()
+        return "ok"
+
+    def _setup_run(self, kind, provider, key):
+        out = _Stream(self.progress)
+        ok, msg = False, ""
+        stdin = sys.stdin
+        try:
+            sys.stdin = io.StringIO("")
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                self._load()
+                import gnoc_setup
+                G = self.G
+                if kind == "local":
+                    sio = gnoc_setup.Io(ask=_no_input, secret=_no_input)
+                    ok = bool(gnoc_setup.auto(sio, G.set_role, assume_yes=True))
+                elif kind == "cloud":
+                    ok, msg = _cloud_setup(G, provider, key)
+                if ok:
+                    ok, msg = gnoc_setup.usable(G.role_spec("lead"), G.role_spec("worker"))
+                    if ok:
+                        gnoc_setup._remember(done=time.time(), skipped=0)
+        except KeyboardInterrupt:
+            msg = "setup stopped"
+        except Exception as e:  # noqa: BLE001 - the window survives; the error is the message
+            msg = f"{type(e).__name__}: {e}"
+        finally:
+            sys.stdin = stdin
+            self.busy = False
+        said = _clean(out.text).strip()
+        if ok:
+            self.emit("setup", ok=True, text=f"Ready: {msg}. Type what you want done.", log=said[-6000:])
+        else:
+            self.emit("setup", ok=False, text=msg or (said.splitlines()[-1] if said else "setup did not finish"),
+                      log=said[-6000:])
+        self.emit("status", busy=False)
+
     def _slash(self, a, line, out):
         cmd = line[1:].split(maxsplit=1)[0].lower() if len(line) > 1 else ""
         if cmd in ("exit", "quit", "q"):
@@ -227,6 +294,9 @@ class Hub:
             self._load()
             self._emit_repo()
             return "Started a new conversation."
+        if cmd == "setup":   # the window's own setup panel instead of the terminal walk-through
+            self.emit("onboard")
+            return "Pick a model in the panel above."
         if cmd in ("repo", "code"):
             # Code mode: the same agent, pointed at a project folder (its GNOC.md / CLAUDE.md / AGENTS.md, edits,
             # tests, /changes, /review, /undo), every edit and command still asking first
@@ -261,6 +331,36 @@ class Hub:
             self.G.INTERRUPT.set()
         ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(th.ident), ctypes.py_object(KeyboardInterrupt))
         return True
+
+
+def _no_input(*_a, **_k):
+    raise EOFError("the window answers setup questions with its own buttons")
+
+
+def _cloud_setup(G, provider, key):
+    """The cloud path of gnoc_setup, without a terminal: save the key, prove it with one tiny call, point both roles
+    at the provider's default model. -> (ok, message)."""
+    import gnoc_cloud
+    provider = str(provider or "").strip().lower()
+    provs = gnoc_cloud.providers()
+    if provider not in provs:
+        return False, f"unknown provider {provider!r}"
+    key = str(key or "").strip()
+    if not key:
+        return False, "paste the API key first"
+    ok, msg = gnoc_cloud.save_key(provider, key)
+    if not ok:
+        return False, msg
+    print("checking the key with one tiny request…", flush=True)
+    ok, msg = gnoc_cloud.check(provider)
+    if not ok:
+        return False, f"the key did not work: {msg}"
+    model = provs[provider][2]
+    for role in ("lead", "worker"):
+        err = G.set_role(role, f"{model}@{provider}")
+        if err:
+            return False, f"could not set {role}: {err}"
+    return True, f"{model} on {provider}"
 
 
 # ---------------------------------------------------------------------- side windows: gnoc code, terminal chat
@@ -398,6 +498,12 @@ def make_handler(hub, token, host_ok):
                 return
             if not secrets.compare_digest(self.headers.get("X-Gnoc-Token", ""), token):
                 return self._json(403, {"error": "token"})
+            if u.path == "/api/setup":
+                try:
+                    return self._json(200, hub.setup_status())
+                except Exception as e:  # noqa: BLE001 - the page then offers setup anyway
+                    return self._json(200, {"ready": False, "how": f"{type(e).__name__}: {e}", "providers": [],
+                                            "local": {}})
             if u.path == "/api/events":
                 try:
                     after = int(q.get("after", ["0"])[0])
@@ -422,6 +528,9 @@ def make_handler(hub, token, host_ok):
                 return self._json(200, {"result": hub.answer(str(data.get("id", "")), data.get("yes") is True)})
             if path == "/api/stop":
                 return self._json(200, {"result": hub.stop()})
+            if path == "/api/setup":
+                return self._json(200, {"result": hub.setup(str(data.get("kind", "")), str(data.get("provider", "")),
+                                                            str(data.get("key", ""))[:4000])})
             if path == "/api/pickfolder":
                 return self._json(200, {"path": pick_folder(str(data.get("start") or ""))})
             if path == "/api/open":
@@ -522,6 +631,14 @@ border-left:3px solid var(--accent);padding:6px 10px;background:var(--panel);bor
 .appr{border:1px solid var(--warn);border-radius:10px;padding:10px 14px;background:var(--panel)}
 .appr pre{white-space:pre-wrap;font:12px/1.4 Consolas,monospace;background:var(--code);padding:8px;
 border-radius:6px;max-height:260px;overflow:auto}.appr .row{display:flex;gap:8px;margin-top:8px}
+.onboard h2{margin:0 0 4px;font-size:20px}.onboard h3{margin:0 0 6px;font-size:15px}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}
+@media (max-width:700px){.cards{grid-template-columns:1fr}}
+.card{border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.card p{margin:0}.muted{color:var(--muted);font-size:13px}
+.card select,.card input{font:inherit;font-size:14px;color:var(--text);background:var(--bg);border:1px solid var(--line);
+border-radius:6px;padding:7px 8px}.card button{align-self:flex-start}
+button.link{border:0;color:var(--muted);text-decoration:underline;padding:0}
 nav.tabs{display:flex;gap:2px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:2px}
 .tab{border:0;border-radius:6px;padding:4px 14px}.tab.on{background:var(--accent);color:#fff}
 #codebar{border-bottom:1px solid var(--line);background:var(--panel);padding:8px 16px}
@@ -554,6 +671,23 @@ textarea:focus{outline:none;border-color:var(--accent)}
   <button id="closef" title="Leave this folder (back to Chat)">Close folder</button></div>
 </div></div>
 <main id="main"><div class="wrap" id="log">
+<div id="onboard" class="msg onboard" hidden>
+ <h2>Welcome to gnoc</h2>
+ <p>gnoc needs an AI model to talk to. Pick one; this takes a minute or a few, once.</p>
+ <div class="cards">
+  <div class="card"><h3>Free and private</h3>
+   <p>A model that runs on this PC. Nothing you type leaves it.</p>
+   <p class="muted" id="localinfo">Checking this PC…</p>
+   <button id="goLocal" class="primary">Set up the free model</button></div>
+  <div class="card"><h3>Cloud model</h3>
+   <p>Fast on any PC. Needs an API key; your conversation goes to that company.</p>
+   <select id="prov"></select>
+   <input id="apikey" type="password" placeholder="Paste your API key" autocomplete="off">
+   <button id="goCloud" class="primary">Connect</button></div>
+ </div>
+ <p id="obmsg" class="muted"></p>
+ <button id="skip" class="link">Skip for now</button>
+</div>
 <div class="msg">Hi. This is gnoc in a window: the same agent as <code>gnoc chat</code> in a terminal.
 <b>Chat</b> to talk and research; <b>Code</b> to open a project folder and have gnoc read, edit and test it.
 Anything it wants to run or change asks you first, right here. Type <code>/help</code> for commands.</div>
@@ -589,7 +723,13 @@ function handle(e){
   document.title="gnoc chat"}
  else if(e.kind==="status"){setBusy(e.busy,e.note)}
  else if(e.kind==="note"){add("msg",esc(e.text))}
- else if(e.kind==="repo"){onRepo(e)}}
+ else if(e.kind==="repo"){onRepo(e)}
+ else if(e.kind==="onboard"){checkSetup(true);main.scrollTop=0}
+ else if(e.kind==="setup"){if(live){live.remove();live=null}
+  if(e.ok){$("onboard").hidden=true;add("msg","\u2705 "+esc(e.text));box.focus()}
+  else{$("obmsg").textContent="That did not work: "+e.text;$("onboard").hidden=false;
+   if(e.log){const x=document.createElement("details");x.innerHTML="<summary>Details</summary><pre>"+esc(e.log)+"</pre>";
+   $("obmsg").appendChild(x)}}}}
 async function poll(){for(;;){try{const r=await api("/api/events?after="+last);r.events.forEach(handle);last=r.last}
  catch(err){$("state").textContent="gnoc stopped (close this window)";await new Promise(r=>setTimeout(r,3000))}}}
 async function send(){const t=box.value.trim();if(!t||busy)return;box.value="";grow();const r=await api("/api/send",{text:t});
@@ -621,6 +761,16 @@ $("oc").onclick=async()=>{const r=await api("/api/open",{what:"code",folder:repo
 document.querySelectorAll("#inrepo [data-cmd]").forEach(b=>b.onclick=()=>{if(!busy)api("/api/send",{text:b.dataset.cmd})});
 onRepo=e=>{repo=e.code?e.path:"";$("repo").textContent=repo?"\u{1F4C2} "+repo:"";if(repo){remember(repo);setMode("code")}
  else if(mode==="code")setMode("code")};
+async function checkSetup(force){try{const r=await api("/api/setup");if(r.ready&&!force)return;
+ const sel=$("prov");sel.innerHTML="";(r.providers||[]).forEach(p=>{const o=document.createElement("option");o.value=p.name;
+ o.textContent=p.name.charAt(0).toUpperCase()+p.name.slice(1)+"  ("+p.model+")";sel.appendChild(o)});
+ if(r.local&&r.local.model)$("localinfo").textContent="Downloads "+r.local.model+" ("+r.local.size+"), suited to "+r.local.why+".";
+ $("onboard").hidden=false}catch(e){}}
+$("goLocal").onclick=()=>{$("obmsg").textContent="";$("onboard").hidden=true;api("/api/setup",{kind:"local"})};
+$("goCloud").onclick=()=>{const k=$("apikey").value.trim();if(!k){$("apikey").focus();return}
+ $("obmsg").textContent="";$("onboard").hidden=true;api("/api/setup",{kind:"cloud",provider:$("prov").value,key:k});$("apikey").value=""};
+$("skip").onclick=()=>{$("onboard").hidden=true;add("msg","No model yet. Type <code>/setup</code> or reopen the window when you are ready.")};
+checkSetup();
 {const q=new URLSearchParams(location.search);if(q.get("mode")==="code"){setMode("code");
  if(q.get("folder")){$("folder").value=q.get("folder");openFolder(q.get("folder"))}}}
 history.replaceState(null,"","/?t="+T);box.focus();poll();
