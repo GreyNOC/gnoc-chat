@@ -141,6 +141,46 @@ _REFERENCE_ARGS = {"path", "paths", "url", "read_url", "write_url", "file", "dir
 _PRECHECK = {}   # tool name -> precheck(args): the missing-argument refusal, asked before any approval prompt
 
 
+# Tool name -> f(args) -> refusal or None: an argument check a TOOL registers itself (precheck_hook below), run
+# beside the missing-argument refusal, so a call that cannot work is never put to the user for approval first.
+# The four that need it are the tools whose no-argument form does real work: site_redteam() with no checks runs
+# the WHOLE drill against the live site (real requests in its feed), sast() and code_review() run for minutes.
+_EXTRA_PRECHECK = {}
+
+
+def precheck_hook(name, fn):
+    """Register a tool's own pre-approval argument check: fn(args) -> the refusal text, or None to go on."""
+    _EXTRA_PRECHECK[name] = fn
+
+
+# A NUL byte is not a value for anything that reaches the OS or a regex: os.lstat/open raise
+# "embedded null character in path" and subprocess/re raise "embedded null byte", so read_file,
+# edit_file, list_dir, grep, find_file, bash, run_tests, lint, sast, typecheck, code_review,
+# malware, burp_check and hunt_search each died with a raw ValueError line instead of the fix.
+# Writing one into a file is legal, so content/body and the other free-text arguments are exempt.
+_NUL_OK = frozenset({"content", "body", "data", "text", "new", "old", "patch", "js", "revert_body",
+                     "rules_string", "payload", "brief", "note", "notes", "prompt", "description",
+                     "message", "summary", "subject"})
+
+
+def _nul_arg(args):
+    """The first argument whose value carries a NUL byte, else None (see _NUL_OK)."""
+    for k, v in (args or {}).items():
+        if k in _NUL_OK:
+            continue
+        vals = v if isinstance(v, (list, tuple)) else [v]
+        if any(isinstance(x, str) and "\x00" in x for x in vals):
+            return k
+    return None
+
+
+def _nul_refusal(name, key):
+    """The fix, not a traceback line: the tool itself raised ValueError on this value."""
+    return (f"bad arguments: {name} {key} contains a NUL byte (\\x00). A path, a pattern, a query or a command "
+            f"cannot carry one: send the value without it. To write a file whose content holds a NUL, use "
+            f"write_file content=.")
+
+
 _SHELLISH = re.compile(r"^\s*(?:(?:bash|sh|zsh)\s+-c\b|(?:python3?|pytest|npm|node|go|cargo)\s+\S|"
                        r"cd\s+\S+\s*&&|\./\S+\.(?:sh|py)\b)")
 
@@ -311,6 +351,14 @@ def _harden(name, impl, schema):
         astray = misrouted_file_read(name, a, accepted) or misrouted_lesson_read(name, a)
         if astray:
             return astray
+        nul = _nul_arg(a)
+        if nul:
+            return _nul_refusal(name, nul)
+        extra = _EXTRA_PRECHECK.get(name)
+        if extra:
+            why = extra(a)
+            if why:
+                return why
         missing = missing_of(a)
         return refusal(a, missing) if missing else None
 
@@ -323,6 +371,9 @@ def _harden(name, impl, schema):
         astray = misrouted_file_read(name, args, accepted) or misrouted_lesson_read(name, args)
         if astray:
             return astray
+        nul = _nul_arg(args)
+        if nul:
+            return _nul_refusal(name, nul)
         dropped = {k: args.pop(k) for k in unknown}
         if unknown:
             notes.append(f"(ignored unknown argument(s) {', '.join(unknown)}: {name} takes {usage()})")

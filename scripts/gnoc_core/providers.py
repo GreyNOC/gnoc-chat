@@ -150,6 +150,8 @@ def _mime(b64):
 
 def _images(m):
     """(mime, base64) for each image of a user turn; a data: URL prefix is stripped, garbage is skipped."""
+    if not isinstance(m, dict):
+        return []      # "garbage is skipped": a None/list entry in a history must not kill the request
     out = []
     for im in m.get("images") or []:
         s = str(im or "")

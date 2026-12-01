@@ -1,4 +1,5 @@
 """Reflection, learning, ship gates, background jobs, fan-out, team and economy tools."""
+import gnoc_compat  # noqa: E402 - BASH/SH: Git for Windows bash on native Windows
 import os
 from gnoc_core.runtime import bind
 
@@ -254,7 +255,7 @@ def ship_chain(ctx, draft_dir):
     env = gnoc_secrets.child_env({"HUNT_TARGET": program}, allow=_claude_auth_allow())   # T1.7
     log = os.path.join(JOBS_DIR, f"{stamp}-ship-gates.out")
     with open(log, "w") as fh:
-        p = subprocess.Popen(["bash", "-c", "\n".join(script)], cwd=WS, stdin=subprocess.DEVNULL, stdout=fh,
+        p = subprocess.Popen([gnoc_compat.BASH, "-c", "\n".join(script)], cwd=WS, stdin=subprocess.DEVNULL, stdout=fh,
                              stderr=subprocess.STDOUT, env=env, start_new_session=True)
     lane = _bind_lane(p.pid, "ship-gates")   # T1.0: the gate job dies with this chat
     with open(log + ".meta", "w") as fh:
@@ -528,7 +529,7 @@ def t_claude_worker(ctx, agent, brief, program=None, model="sonnet"):
     # attempt, retries ONCE with the authorized-research framing. No second retry, no new approval.
     script = _worker_script(cmd(prompt), cmd(WORKER_RETRY_FRAMING + prompt), outf)
     with open(outf, "w") as fh:
-        p = subprocess.Popen(["bash", "-c", script], cwd=WS, stdin=subprocess.DEVNULL, stdout=fh,
+        p = subprocess.Popen([gnoc_compat.BASH, "-c", script], cwd=WS, stdin=subprocess.DEVNULL, stdout=fh,
                              stderr=subprocess.STDOUT, env=env, start_new_session=True)
     lane = _bind_lane(p.pid, f"claude:{agent}")   # T1.0: the worker dies with this chat
     gnoc_subagents.register_claude_worker(p.pid)   # phase 4: ...and with a Ctrl-C (its own session: pgid == pid)
