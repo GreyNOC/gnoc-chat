@@ -62,6 +62,9 @@ function Remove-OldWslShortcut {
 
 if ($Uninstall) {
     Step "Removing gnoc chat"
+    # first: stop the engine and whatever starts it at logon (left running, it kept flashing terminal windows)
+    $cleanup = Join-Path $Here 'windows\cleanup.ps1'
+    if (Test-Path $cleanup) { $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $cleanup); if ($Quiet) { $a += '-Quiet' }; & powershell.exe @a }
     if (Test-Path $StartDir) { Remove-Item $StartDir -Recurse -Force }
     Remove-OldWslShortcut
     Remove-FromUserPath $BinDir

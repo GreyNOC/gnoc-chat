@@ -82,7 +82,10 @@ Filename: "{app}\gnoc.exe"; Parameters: "__prepare"; StatusMsg: "Preparing gnoc 
 Filename: "{app}\gnoc-chat.exe"; Description: "Open gnoc chat now"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
-; gnoc's own Python processes only (an open window, a terminal chat): files in use cannot be removed
+; stop everything gnoc runs in the background (the engine, an open window, a terminal chat) and remove what starts it
+; at logon (the gnoc-engine scheduled task, Startup entries): files in use cannot be removed, and an engine left
+; running kept flashing terminal windows after an uninstall (2026-12-01)
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\app\windows\cleanup.ps1"" -Quiet"; Flags: runhidden waituntilterminated; RunOnceId: "Cleanup"
 Filename: "powershell.exe"; Parameters: "-NoProfile -Command ""Get-Process python,pythonw -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{app}\*' } | Stop-Process -Force"""; Flags: runhidden; RunOnceId: "StopGnoc"
 
 [Code]

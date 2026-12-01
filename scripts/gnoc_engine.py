@@ -2874,6 +2874,26 @@ def running():
     return d if who(str(d.get("addr") or ""), 1) == "gnoc" else None
 
 
+def _console_python():
+    """python.exe, not pythonw.exe, for the server on Windows: pythonw has no console even a hidden one, so each console
+    program it starts (nvidia-smi every few seconds, llama-server) would flash a terminal window of its own. Started
+    with CREATE_NO_WINDOW, python.exe gets a hidden console that all of them share."""
+    exe = sys.executable
+    if os.name == "nt" and os.path.basename(exe).lower() == "pythonw.exe":
+        alt = os.path.join(os.path.dirname(exe), "python.exe")
+        if os.path.isfile(alt):
+            return alt
+    return exe
+
+
+def _hide_child_consoles():
+    """The same, for a server already started without a console (an older start, or pythonw by hand)."""
+    if os.name == "nt":
+        with contextlib.suppress(Exception):
+            import gnoc_compat
+            gnoc_compat.hide_child_consoles()
+
+
 def start(wait=15):
     """Start the engine in the background unless something already answers on its address. Returns
     ('started'|'running'|'ollama'|'no-llama'|'failed', detail)."""
@@ -2887,9 +2907,12 @@ def start(wait=15):
     if not server_path():
         return "no-llama", at
     os.makedirs(HOME, exist_ok=True)
-    kw = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
+    # Windows: CREATE_NO_WINDOW, never DETACHED_PROCESS. A detached server has no console at all, so every console
+    # program it starts (llama-server, nvidia-smi, the --help probes) got a NEW visible terminal window of its own:
+    # the "terminal keeps popping up" that Brandon saw 2026-12-01. A hidden console is inherited by all of them.
+    kw = {"creationflags": 0x08000000 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
     with open(LOG, "ab") as lf:
-        subprocess.Popen([sys.executable, os.path.abspath(__file__), "serve"], stdout=lf, stderr=subprocess.STDOUT,
+        subprocess.Popen([_console_python(), os.path.abspath(__file__), "serve"], stdout=lf, stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, **kw)
     end = time.time() + wait
     while time.time() < end:
@@ -3055,6 +3078,7 @@ def _cmd_run(rest, opt):
 
 
 def _cmd_serve(rest, opt):
+    _hide_child_consoles()
     serve()
 
 
@@ -3330,8 +3354,11 @@ def boot_autostart(on=True):
     me = os.path.abspath(__file__)
     if os.name == "nt":
         if on:
+            # pythonw: python.exe at logon opens a terminal window on the desktop
+            exe = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+            exe = exe if os.path.isfile(exe) else sys.executable
             r = subprocess.run(["schtasks", "/create", "/f", "/sc", "onlogon", "/tn", "gnoc-engine", "/tr",
-                                f'"{sys.executable}" "{me}" start'], capture_output=True, text=True)
+                                f'"{exe}" "{me}" start'], capture_output=True, text=True)
         else:
             r = subprocess.run(["schtasks", "/delete", "/f", "/tn", "gnoc-engine"], capture_output=True, text=True)
         return r.returncode == 0, "a Windows scheduled task at logon (gnoc-engine)"
