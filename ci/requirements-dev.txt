@@ -2,7 +2,7 @@
 # linter cannot turn a green branch red overnight; Dependabot proposes the bumps (.github/dependabot.yml).
 # Not hash-pinned like ../requirements.txt: these never ship to users, and hashing would mean pinning every one
 # of their own dependencies too. Install into a throwaway venv:  python3 -m pip install -r ci/requirements-dev.txt
-pytest==9.1.1
+pytest==9.2.0
 ruff==0.17.6
 mypy==2.4.1
 shellcheck-py==0.11.0.1
