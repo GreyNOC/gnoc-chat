@@ -5,7 +5,27 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
-Nothing yet.
+### CPU mode
+
+- gnoc chat now notices by itself when the model answers from the CPU (no usable graphics card, or the card is
+  full) and stops treating a slow prompt read as a stall. It knows on the first turn of a chat, not only after
+  the model has loaded. On the CPU the wait limit grows to fit the prompt and the computer's measured speed, the
+  reasoning pass is off, the tool list is shorter and stays the same for the whole chat so later messages reuse
+  what was already read, the model stays loaded for 30 minutes, and the status line says "reading the prompt"
+  instead of "stalled". One line at the start of the chat says CPU mode is on. `GNOC_CPU_MODE=off` turns it off,
+  `GNOC_CPU_MODE=on` forces it, `GNOC_THINK_ON_CPU=1` keeps reasoning.
+
+### Fixed
+
+- `/hf clone`, `/hf search` and `/hf files` were refused with "offline mode" on any computer without the `claude`
+  command installed, and `/offline off` could not clear it. They now check only the real network switch, and the
+  refusal names the one that is on (`/offline`, `GNOC_OFFLINE` or `/privacy local-only`).
+- `/hf clone` now shows what it is doing the whole way: looking the model up, the download with percent, size,
+  speed and time left, and loading it for its first answer. The download used to draw its progress where the
+  chat's input bar hid it, so a clone looked like nothing was happening. On a computer with no graphics card the
+  clone no longer says the model "fits GPU"; it says it will run on the CPU.
+- The start-up line no longer says "offline" when the chat is online and only the cloud worker is missing; it says
+  so in plain words. `/offline off` now tells you when a standing local-only setting still applies.
 
 ## 2026.12.01.1 (2026-12-01)
 

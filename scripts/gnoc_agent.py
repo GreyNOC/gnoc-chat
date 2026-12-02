@@ -192,6 +192,7 @@ _BROKEN_AT = STATE.broken_at
 _HOST_DOWN = STATE.host_down
 _LEARN_NOTES = STATE.learn_notes
 _last_http = STATE.last_http
+_BURST_HOLD = STATE.burst_hold
 _TITLE = STATE.title
 MODEL_ROWS_MISSING = STATE.model_rows_missing
 _SUDO_OK = STATE.sudo_ok
@@ -1209,7 +1210,9 @@ from gnoc_tools.net import (  # noqa: E402,F401
     _deadline, _net_fail, _race_ok, race_verdict, t_race, _race_n_cap, _matrix_budget_left,
     _matrix_wall, t_probe_matrix, t_sweep, t_host_sweep, t_escalate, _first_touch, t_oast,
     _in_active_scope, _repo_path, t_web_fetch, t_web_search, t_burp_check, t_repro_check,
-    t_browser, desktop_grants, grant_desktop, revoke_desktop, t_desktop, t_burp_panels, _resolves_internal, _host_header_refusal
+    t_browser, desktop_grants, grant_desktop, revoke_desktop, t_desktop, t_burp_panels, _resolves_internal, _host_header_refusal,
+    # burst pacing (2026-12-02): a burst waits out and pays for the program's rate allowance
+    _retry_after_s, _burst_owed, _burst_hold_set, _throttle_hit, _burst_allowance,
 )
 from gnoc_tools.plan import (  # noqa: E402,F401
     _plan_request, _work_receipt, _work_complete, _work_resolved, _work_loop, t_plan

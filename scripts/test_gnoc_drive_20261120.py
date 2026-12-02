@@ -3425,17 +3425,304 @@ class OneComputer20261122(unittest.TestCase):
 class CpuOnlyThinking20261122(unittest.TestCase):
     def test_a_model_with_nothing_in_gpu_memory_answers_without_reasoning(self):
         import io
-        from gnoc_core import llm
+        from gnoc_core import cpumode, llm
         def ps(vram):
             body = json.dumps({"models": [{"name": "qwen3:14b", "size": 9_000_000_000, "size_vram": vram}]}).encode()
             return unittest.mock.MagicMock(__enter__=lambda s: io.BytesIO(body), __exit__=lambda *a: False)
         for vram, want in ((0, False), (9_000_000_000, True)):
-            llm._CPU_ONLY.clear()
+            cpumode.forget()
             with unittest.mock.patch("urllib.request.urlopen", return_value=ps(vram)), \
                     unittest.mock.patch.object(G, "role_spec", return_value="qwen3:14b"), \
                     unittest.mock.patch.dict(os.environ, {"GNOC_THINK_ON_CPU": ""}):
                 self.assertEqual(bool(llm._lead_think("qwen3:14b")), want, vram)
-        llm._CPU_ONLY.clear()
+        cpumode.forget()
+
+
+class CpuMode20261202(unittest.TestCase):
+    """the user 2026-12-02: "it keeps stalling on cpu laptops. the harness should auto check if its being offloaded
+    to cpu and act accordingly". The check now covers the first turn, and the harness acts on it."""
+
+    def setUp(self):
+        from gnoc_core import cpumode
+        self.C = cpumode
+        cpumode.forget()
+        self.addCleanup(cpumode.forget)
+        p = unittest.mock.patch.dict(os.environ, {"GNOC_CPU_MODE": "", "GNOC_THINK_ON_CPU": "", "GNOC_LLM_TIMEOUT": "",
+                                                  "GNOC_KEEP_ALIVE": ""})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _ps(self, rows):
+        import io
+        body = json.dumps({"models": rows}).encode()
+        return unittest.mock.patch("urllib.request.urlopen", return_value=unittest.mock.MagicMock(
+            __enter__=lambda s: io.BytesIO(body), __exit__=lambda *a: False))
+
+    def test_the_server_report_decides_cpu_partial_or_gpu(self):
+        G_ = 1_000_000_000
+        for vram, want in ((0, "cpu"), (2 * G_, "cpu"), (6 * G_, "partial"), (9 * G_, "gpu")):
+            self.C.forget()
+            with self._ps([{"name": "m:9b", "size": 9 * G_, "size_vram": vram}]):
+                self.assertEqual(self.C.offload("local", "m:9b"), want, vram)
+
+    def test_before_the_model_is_loaded_a_computer_with_no_card_is_already_cpu(self):
+        with self._ps([]), unittest.mock.patch.object(self.C, "gpu_here", return_value=False):
+            self.assertEqual(self.C.offload("local", "m:9b"), "cpu")
+        self.C.forget()
+        with self._ps([]), unittest.mock.patch.object(self.C, "gpu_here", return_value=True):
+            self.assertIsNone(self.C.offload("local", "m:9b"))   # a card exists: unknown is not the CPU
+
+    def test_the_switch_forces_it_on_and_off(self):
+        with self._ps([]), unittest.mock.patch.object(self.C, "gpu_here", return_value=False):
+            with unittest.mock.patch.dict(os.environ, {"GNOC_CPU_MODE": "off"}):
+                self.assertEqual(self.C.offload("local", "m:9b"), "gpu")
+        with self._ps([]), unittest.mock.patch.dict(os.environ, {"GNOC_CPU_MODE": "on"}):
+            self.assertEqual(self.C.offload("local", "m:9b"), "cpu")
+
+    def test_the_silence_wall_covers_reading_the_prompt_on_the_cpu_only(self):
+        body = {"messages": [{"role": "user", "content": "x" * 32000}], "tools": []}   # ~10k tokens
+        with unittest.mock.patch.object(self.C, "offload", return_value="gpu"):
+            self.assertEqual(self.C.read_timeout("local", "m", None, 360, body), 360)
+        with unittest.mock.patch.object(self.C, "offload", return_value="cpu"):
+            wall = self.C.read_timeout("local", "m", None, 360, body)
+            self.assertGreater(wall, 1000)            # 10k tokens at 12 tok/s is ~14 minutes, not 6
+            self.assertLessEqual(wall, self.C.WALL_MAX)
+            self.assertGreater(self.C.read_timeout("local", "m", 40, 360, body), 1000)   # a worker's deadline too
+            with unittest.mock.patch.dict(os.environ, {"GNOC_LLM_TIMEOUT": "500"}):
+                self.assertEqual(self.C.read_timeout("local", "m", None, 500, body), 500)   # his own wall stands
+            # once this computer's speed is measured, the wall follows it
+            self.C.note_rates("local", "m", {"prompt_eval_count": 4000, "prompt_eval_duration": int(40e9),
+                                             "eval_count": 100, "eval_duration": int(20e9)})
+            self.assertEqual(round(self.C.rates("local", "m")["prompt"]), 100)
+            self.assertEqual(self.C.read_timeout("local", "m", None, 360, body), 360)
+
+    def test_no_reasoning_pass_and_a_longer_keep_alive_on_the_cpu(self):
+        with unittest.mock.patch.object(self.C, "offload", return_value="cpu"):
+            self.assertIs(self.C.cap_think("local", "qwen3:8b", True), False)
+            self.assertEqual(self.C.cap_think("local", "gpt-oss:20b", "high"), "low")
+            self.assertIs(self.C.cap_think("local", "llama3", True), True)
+            self.assertEqual(self.C.keep_alive("local", "m", "10m"), "30m")
+            with unittest.mock.patch.dict(os.environ, {"GNOC_THINK_ON_CPU": "1"}):
+                self.assertIs(self.C.cap_think("local", "qwen3:8b", True), True)
+        with unittest.mock.patch.object(self.C, "offload", return_value="gpu"):
+            self.assertIs(self.C.cap_think("local", "qwen3:8b", True), True)
+            self.assertEqual(self.C.keep_alive("local", "m", "10m"), "10m")
+
+    def test_the_tool_list_keeps_its_bytes_across_turns_on_the_cpu(self):
+        def tool(n):
+            return {"type": "function", "function": {"name": n, "description": n}}
+        reg = [tool(n) for n in ("a", "b", "c", "d", "e")]
+        store = {}
+        count = len
+        with unittest.mock.patch.object(self.C, "offload", return_value="cpu"):
+            one = self.C.stable_tools(store, "local", "m", reg, [reg[2], reg[0]], 10, count)
+            self.assertEqual([t["function"]["name"] for t in one], ["a", "c"])          # registry order
+            two = self.C.stable_tools(store, "local", "m", reg, [reg[0], reg[2]], 10, count)
+            self.assertEqual(json.dumps(one), json.dumps(two))                            # same bytes: cache holds
+            three = self.C.stable_tools(store, "local", "m", reg, [reg[4], reg[0]], 10, count)
+            self.assertEqual([t["function"]["name"] for t in three], ["a", "c", "e"])    # added at the END
+            talk = self.C.stable_tools(store, "local", "m", reg[:1], reg[:1], 10, count)
+            self.assertEqual([t["function"]["name"] for t in talk], ["a"])               # a withheld tool stays out
+        with unittest.mock.patch.object(self.C, "offload", return_value="gpu"):
+            fitted = [reg[2], reg[0]]
+            self.assertIs(self.C.stable_tools({}, "local", "m", reg, fitted, 10, count), fitted)
+
+    def test_the_spinner_does_not_call_a_prompt_read_a_stall(self):
+        body = {"messages": [{"role": "user", "content": "x" * 32000}]}
+        self.assertEqual(self.C.stall_after(25), 25)
+        with unittest.mock.patch.object(self.C, "offload", return_value="cpu"):
+            self.C.call_started("local", "m", body)
+        self.assertGreater(self.C.stall_after(25), 600)
+        self.assertIn("reading the prompt", self.C.quiet_hint(60))
+        self.assertEqual(self.C.quiet_hint(5), "")
+        self.C.first_byte()
+        self.assertEqual(self.C.stall_after(25), self.C.STALL_AFTER_FIRST_TOKEN)
+        self.C.call_ended()
+        self.assertEqual(self.C.stall_after(25), 25)
+        self.assertEqual(self.C.quiet_hint(60), "")
+
+    def test_it_is_wired_into_the_call_the_fit_the_spinner_and_the_turn(self):
+        from gnoc_core import fit, llm, ui
+        src = inspect.getsource(llm._ollama_chat)
+        for name in ("cap_think", "keep_alive", "read_timeout", "call_started", "first_byte", "note_rates",
+                     "call_ended"):
+            self.assertIn("cpumode." + name, src)
+        self.assertIn("timeout=wall", src)
+        self.assertIn("cpumode.tool_budget", inspect.getsource(fit.tool_budget))
+        self.assertIn("_cpumode.stall_after", inspect.getsource(ui.Spinner._compose))
+        turn = inspect.getsource(sys.modules["gnoc_core.agent"].Agent._turn)
+        self.assertIn("_cpu.stable_tools(", turn)
+        self.assertIn("_cpu.note(host, model)", turn)
+        with unittest.mock.patch.object(self.C, "offload", return_value="cpu"):
+            self.assertLessEqual(fit.tool_budget("local", "m"), 3300)
+            self.assertIn("CPU mode", self.C.note("local", "qwen3:8b"))
+        with unittest.mock.patch.object(self.C, "offload", return_value="gpu"):
+            self.assertGreater(fit.tool_budget("local", "m"), 5000)
+            self.assertEqual(self.C.note("local", "qwen3:8b"), "")
+
+
+class HfCloneOfflineGate20261202(unittest.TestCase):
+    """the user 2026-12-02: "we turn offline off and try to clone a model and its saying offline mode is still on".
+    The gate asked offline(), which is also true on any computer without the claude CLI."""
+
+    def _run(self, line, offline_switch, local_only):
+        import gnoc_hf
+        import gnoc_privacy
+        agent = G.Agent(interactive=False)
+        said = []
+        saved = G.OFFLINE[0]
+        G.OFFLINE[0] = offline_switch
+        try:
+            with unittest.mock.patch.object(G, "say", side_effect=lambda *a, **k: said.append(" ".join(map(str, a)))), \
+                    unittest.mock.patch.object(gnoc_hf, "cmd") as hf, \
+                    unittest.mock.patch.object(gnoc_privacy, "local_only", return_value=local_only), \
+                    unittest.mock.patch.object(agent, "save"), \
+                    unittest.mock.patch("shutil.which", return_value=None):   # no claude CLI: a public install
+                G.handle_slash(agent, line, False)
+        finally:
+            G.OFFLINE[0] = saved
+        return hf.called, "\n".join(said)
+
+    def test_a_computer_without_the_claude_cli_can_clone_once_offline_is_off(self):
+        called, said = self._run("/hf clone owner/repo", False, False)
+        self.assertTrue(called, said)
+        self.assertNotIn("offline mode", said)
+
+    def test_the_refusal_names_the_switch_that_is_really_on(self):
+        called, said = self._run("/hf clone owner/repo", True, True)
+        self.assertFalse(called)
+        self.assertIn("/offline off to go online", said)
+        called, said = self._run("/hf clone owner/repo", False, True)
+        self.assertFalse(called)
+        self.assertIn("/privacy local-only off to go online", said)
+
+    def test_offline_off_says_when_a_standing_switch_still_keeps_it_local(self):
+        _, said = self._run("/offline off", True, True)
+        self.assertIn("still local-only", said)
+        _, said = self._run("/offline off", True, False)
+        self.assertNotIn("still local-only", said)
+
+
+class HfCloneProgress20261202(unittest.TestCase):
+    """the user 2026-12-02: "after /hf clone <repo> theres no indication of the cloning process". The download ran
+    in a child process whose carriage-return bar landed under the chat's input bar. It now runs in this process
+    and every phase reports to the caller's display."""
+
+    class Ui:
+        def __init__(self):
+            self.ev = []
+
+        def start(self, label):
+            self.ev.append(("start", label))
+
+        def update(self, text):
+            self.ev.append(("update", text))
+
+        def line(self, text):
+            self.ev.append(("line", text))
+
+        def stop(self):
+            self.ev.append(("stop", ""))
+
+    def test_a_row_becomes_percent_size_speed_and_time_left(self):
+        import gnoc_hf
+        p = gnoc_hf.Progress(self.Ui(), tty=True)
+        p.start("Downloading m (4.0 GB)")
+        with unittest.mock.patch("time.time", return_value=100.0):
+            p.text({"status": "pulling a", "total": 4_000_000_000, "completed": 0})
+        with unittest.mock.patch("time.time", return_value=110.0):
+            text = p.text({"status": "pulling a", "total": 4_000_000_000, "completed": 1_000_000_000})
+        self.assertIn("25.0%", text)
+        self.assertIn("1.00/4.00 GB", text)
+        self.assertIn("100 MB/s", text)
+        self.assertIn("about 30 s left", text)
+        self.assertEqual(p.text({"status": "writing manifest"}), "Downloading m (4.0 GB): writing manifest")
+
+    def test_the_chat_display_gets_every_phase_and_a_line_that_stays(self):
+        import gnoc_hf
+        ui = self.Ui()
+        p = gnoc_hf.Progress(ui, tty=True)
+        p.start("Downloading m")
+        p.row({"status": "pulling a", "total": 100, "completed": 50})
+        p.stop("  done")
+        p.stop("  done")   # a second stop says nothing twice
+        self.assertEqual([k for k, _ in ui.ev], ["start", "update", "stop", "line"])
+        self.assertIn("50.0%", ui.ev[1][1])
+
+    def test_without_a_terminal_it_prints_a_line_every_ten_percent(self):
+        import io
+        import gnoc_hf
+        out = io.StringIO()
+        p = gnoc_hf.Progress(None, tty=False, out=out)
+        p.start("Downloading m")
+        for done in range(0, 101, 5):
+            p.row({"status": "pulling a", "total": 100, "completed": done})
+        lines = [ln for ln in out.getvalue().splitlines() if "%" in ln]
+        self.assertEqual(len(lines), 11)
+        ui = self.Ui()   # the desktop window: no terminal, but a display
+        p = gnoc_hf.Progress(ui, tty=False)
+        p.start("Downloading m")
+        for done in range(0, 101, 5):
+            p.row({"status": "pulling a", "total": 100, "completed": done})
+        self.assertEqual(sum(1 for k, _ in ui.ev if k == "line"), 11)
+
+    def test_a_broken_display_never_fails_the_download(self):
+        import gnoc_hf
+
+        class Bad:
+            def __getattr__(self, name):
+                raise RuntimeError("display gone")
+        p = gnoc_hf.Progress(Bad(), tty=True)
+        p.start("x")
+        p.row({"status": "a", "total": 10, "completed": 5})
+        p.stop("done")
+
+    def test_the_download_runs_in_process_with_the_callers_display(self):
+        import gnoc_hf
+        ui = self.Ui()
+        rows = [{"status": "pulling manifest"}, {"status": "pulling a", "total": 10, "completed": 5},
+                {"status": "pulling a", "total": 10, "completed": 10}, {"status": "success"}]
+
+        def pull(host, src, show=True, on_row=None):
+            for r in rows:
+                on_row(r)
+        with unittest.mock.patch.object(gnoc_hf.gnoc_engine, "remote_pull", side_effect=pull) as rp, \
+                unittest.mock.patch.object(gnoc_hf.gnoc_engine, "remote_create") as rc:
+            gnoc_hf._pull("local", "hf.co/o/r:Q4_K_M", "r-oc", "Downloading r-oc", ui)
+        self.assertEqual(rp.call_args[0][1], "hf.co/o/r:Q4_K_M")
+        self.assertEqual(rc.call_args[0][1:3], ("r-oc", "hf.co/o/r:Q4_K_M"))
+        kinds = [k for k, _ in ui.ev]
+        self.assertEqual(kinds[0], "start")
+        self.assertEqual(kinds[-2:], ["stop", "line"])
+        self.assertIn("downloaded r-oc", ui.ev[-1][1])
+        self.assertTrue(any("50.0%" in t for k, t in ui.ev if k == "update"))
+        src = inspect.getsource(gnoc_hf.clone)
+        self.assertNotIn("subprocess.call", src)
+        for label in ("Looking up", "Downloading", "Loading"):
+            self.assertIn(label, src)
+        self.assertIn("ui=_HfUi", inspect.getsource(sys.modules["gnoc_core.commands"].handle_slash))
+
+    def test_a_failed_download_stops_the_display_and_says_why(self):
+        import gnoc_hf
+        ui = self.Ui()
+        with unittest.mock.patch.object(gnoc_hf.gnoc_engine, "remote_pull",
+                                        side_effect=gnoc_hf.gnoc_engine.EngineError("no space left")):
+            with self.assertRaises(RuntimeError) as cm:
+                gnoc_hf._pull("local", "hf.co/o/r:Q4_K_M", "r-oc", "Downloading r-oc", ui)
+        self.assertIn("no space left", str(cm.exception))
+        self.assertEqual(ui.ev[-1][0], "stop")
+
+    def test_a_computer_with_no_card_is_not_told_fits_gpu(self):
+        import gnoc_hf
+        from gnoc_core import cpumode
+        gm = unittest.mock.MagicMock(fit=lambda s: "fits GPU")
+        with unittest.mock.patch.object(cpumode, "gpu_here", return_value=False):
+            self.assertIn("runs on the CPU", gnoc_hf._fit_note(gm, 5e9, "local"))
+            self.assertIn("under 3 GB", gnoc_hf._fit_note(gm, 5e9, "local"))
+            self.assertNotIn("under 3 GB", gnoc_hf._fit_note(gm, 1e9, "local"))
+            self.assertEqual(gnoc_hf._fit_note(gm, 5e9, "desktop"), "fits GPU")
+        with unittest.mock.patch.object(cpumode, "gpu_here", return_value=True):
+            self.assertEqual(gnoc_hf._fit_note(gm, 5e9, "local"), "fits GPU")
 
 
 class Drive500BugBountyFixes(unittest.TestCase):

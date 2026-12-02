@@ -1436,8 +1436,21 @@ class Agent:
         # Fit them to THIS host's context. The fallback model has 16k total and the full registry is 18k
         # of schema on its own, so without this the request overflows before any history is added.
         budget = tool_budget(host, model)
+        _candidates = tools
         tools, dropped = fit_tools(tools, budget, user_text, self.ctx.s.get("_tool_sticky") or [],
                                    core=turn_core)
+        with contextlib.suppress(Exception):
+            # ON THE CPU: the same tool list in the same order every turn, so the server's prompt cache holds, and
+            # one line saying so BEFORE the slow first answer, not after it (gnoc_core.cpumode)
+            from . import cpumode as _cpu
+            tools = _cpu.stable_tools(self.ctx.s, host, model, _candidates, tools, budget, _tool_tokens)
+            _kept = {(t.get("function") or {}).get("name") for t in tools}
+            dropped = [n for n in dropped if n not in _kept]
+            if not self.s.get("_cpu_note_said"):
+                _cn = _cpu.note(host, model)
+                if _cn:
+                    self.s["_cpu_note_said"] = True
+                    say(yellow("  (gnoc: " + _cn + ")"))
         self._covert = bool(gnoc_modes.covert_surveillance(own_text)) and not is_directive
         if self._covert:
             # no tool, and the answer below is gnoc's own: see gnoc_modes.covert_surveillance

@@ -47,7 +47,8 @@ def tool_budget(host, model=None):
     )
     ctx = ctx_for(host, model)
     reserve = max(9000, int(ctx * 0.45))
-    return max(2500, ctx - reserve)
+    from . import cpumode
+    return cpumode.tool_budget(host, model, max(2500, ctx - reserve), ctx)
 
 
 _TOOL_WORD = re.compile(r"[a-z_]{3,}")

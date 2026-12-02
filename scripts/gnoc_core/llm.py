@@ -765,33 +765,15 @@ def _think_opt(model):
     return None
 
 
-_CPU_ONLY = {}   # model -> (checked_at, True/False/None)
-
-
 def runs_on_cpu(model):
-    """True when the lead's Ollama reports this model loaded with nothing in GPU memory (size_vram 0): every
-    token, reasoning included, is CPU time there. None when it cannot tell (not loaded yet, no size_vram field)."""
-    import json
-    import time
-    import urllib.request
-    hit = _CPU_ONLY.get(model)
-    if hit and time.time() - hit[0] < 120:
-        return hit[1]
+    """True when the lead's model answers from the CPU, False when it is on the GPU, None when it cannot tell.
+    The verdict is gnoc_core.cpumode's: the server's own report once the model is loaded, and before that what
+    the last chat saw or whether this computer has a card at all, so the FIRST turn is covered too."""
+    from . import cpumode
     ep = __import__("llm_endpoints")
     host = ep.split(__import__("gnoc_agent").role_spec("lead"))[1]
-    addr = ep.HOSTS.get(host) if host in ("local", "desktop") else None
-    verdict = None
-    if addr:
-        try:
-            with urllib.request.urlopen(f"http://{addr}/api/ps", timeout=2) as r:
-                for row in json.loads(r.read().decode()).get("models") or []:
-                    if row.get("name") == model or row.get("model") == model:
-                        if "size_vram" in row and int(row.get("size") or 0) > 0:
-                            verdict = int(row.get("size_vram") or 0) == 0
-        except Exception:  # noqa: BLE001 - unknown is not CPU
-            verdict = None
-    _CPU_ONLY[model] = (time.time(), verdict)
-    return verdict
+    state = cpumode.offload(host, model)
+    return None if state is None else state == "cpu"
 
 
 def lead_gpu_note(model):
@@ -816,6 +798,9 @@ def lead_gpu_note(model):
                 return f"{model.split('/')[-1]} is {row['gpu_note']}"
             size, vram = int(row.get("size") or 0), int(row.get("size_vram") or 0)
             if size and "size_vram" in row and vram < size * 0.9:
+                from . import cpumode
+                if not vram and cpumode.gpu_here() is False:
+                    return ""   # no card at all: cpumode.note said so at the start of the turn
                 return (f"{model.split('/')[-1]} is {'wholly' if not vram else 'partly'} on the CPU (slow): another "
                         "program may be holding the GPU's memory")
     return ""
@@ -831,12 +816,13 @@ def _lead_think(model):
     if not THINK_UI[0]:
         return False
     m = model.lower()
-    if "qwen3" in m and os.environ.get("GNOC_THINK_ON_CPU") != "1" and runs_on_cpu(model) is True:
+    on_cpu = os.environ.get("GNOC_THINK_ON_CPU") != "1" and runs_on_cpu(model) is True
+    if "qwen3" in m and on_cpu:
         # a computer with no GPU for the model: qwen3's reasoning pass made "hello" wait past 30 s (GreyNOC
         # 2026-11-22, a public install under WSL). It answers directly; GNOC_THINK_ON_CPU=1 keeps reasoning on.
         return False
     if "gpt-oss" in m:
-        return effort()["think"]      # a depth word, exactly as before
+        return "low" if on_cpu else effort()["think"]      # a depth word; it cannot be turned off
     if "qwen3" in m:
         return True                   # the stream itself, whatever the dial says
     return _think_opt(model)          # any other family: unchanged
@@ -1397,14 +1383,21 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
     # An explicit True/False from the caller is honoured for every family. Without this, _lead_think()
     # could not turn a Qwen's reasoning stream ON, so the ticker and the thinking block had nothing to
     # show at any effort below high and the UX read as a silent bot (GreyNOC 2026-10-31).
+    from . import cpumode
+    # ON THE CPU: no reasoning pass from any caller (workers and tools included), the model kept loaded longer, and
+    # a silence wall sized to reading THIS prompt at this computer's speed (see gnoc_core.cpumode)
+    think = cpumode.cap_think(host, model, think)
     if think is not None:
         body["think"] = think
+    body["keep_alive"] = cpumode.keep_alive(host, model, KEEP_ALIVE)
+    wall = cpumode.read_timeout(host, model, timeout, LLM_READ_TIMEOUT, body)
+    cpumode.call_started(host, model, body)
     url = f"http://{llm_endpoints.HOSTS[host]}/api/chat"
     fixes = set()  # each server-side complaint is repaired once, then the call is retried once
     while True:
         req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
         try:
-            resp = urllib.request.urlopen(req, timeout=float(timeout or LLM_READ_TIMEOUT))
+            resp = urllib.request.urlopen(req, timeout=wall)
             break
         except urllib.error.HTTPError as e:
             with e:  # the error response is a live socket: close it, or every failed call leaks one
@@ -1462,8 +1455,10 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
                 raise RuntimeError(f"{model}@{host}: malformed stream chunk from Ollama: {line[:80]!r}")
             if chunk.get("error"):
                 raise RuntimeError(f"{model}@{host}: {chunk['error']}")
+            cpumode.first_byte()
             if chunk.get("done"):
                 tin, tout = chunk.get("prompt_eval_count") or 0, chunk.get("eval_count") or 0
+                cpumode.note_rates(host, model, chunk)
                 try:
                     if int(chunk.get("context_length") or 0) >= 2048:   # gnoc's engine: the window it loaded with
                         _ctx_live["engine:%s|%s" % (host, model)] = int(chunk["context_length"])   # per model
@@ -1501,6 +1496,7 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
                     degenerate = True
                     break
             calls += [c for c in msg.get("tool_calls") or [] if isinstance(c, dict)]  # junk entries crash .get later
+    cpumode.call_ended()
     MON.record(model, host, tin, tout, time.time() - t0)
     _econ_llm(model, (tin + tout) or _approx_tokens(messages, "".join(content)))  # ECON: usage, else len/4
     text = re.sub(r"<think>.*?</think>", "", "".join(content), flags=re.S)

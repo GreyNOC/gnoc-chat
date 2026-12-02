@@ -35,6 +35,10 @@ class RuntimeState:
         self.broken_at = {}
         self.host_down = {}
         self.last_http = {}
+        # program -> (epoch the hold expires, why). A burst is the loudest thing the harness does, so it is
+        # PAID FOR: n simultaneous requests owe the program n/rps of quiet before another burst may fire, and a
+        # 429/503 owes whatever Retry-After asked for. Mutated in place so every alias sees the same dict.
+        self.burst_hold = {}
         self.model_rows_missing = []
         self.sudo_ok = []
         self.ctx_pct = [0, 0.0, None]

@@ -2078,16 +2078,23 @@ def log_probe(program, hyp_id, artifact):
 
 
 @_serialized
-def mark_burst(program, hyp_id, n):
-    """race calls this: a hypothesis that got a concurrent burst (with its serial control) is floor-eligible."""
+def mark_burst(program, hyp_id, n, counted=True):
+    """race calls this: a hypothesis that got a concurrent burst (with its serial control) is floor-eligible.
+
+    `counted=False` debits the probes a burst SPENT without claiming the burst. A target that answered 429/503 to
+    the concurrent arm, or cut the control arm short, spent real requests (so the budget must see them) but told us
+    nothing about atomicity - and t_record_outcome refuses a DEAD verdict only when no burst was recorded, so
+    flagging one here would let a rate-limited burst license the very verdict it could not support.
+    """
     if not program or not hyp_id:
         return
     d = load(program)
     h = _find_hyp(d["hypotheses"], hyp_id)
     if not h:
         return
-    h["bursts"] = h.get("bursts", 0) + 1
-    h["burst"] = True
+    if counted:
+        h["bursts"] = h.get("bursts", 0) + 1
+        h["burst"] = True
     h["probes"] += max(0, int(n) - 1)  # log_probe already counted one
     save(program, d)
     _econ("burst", program=program, hyp_id=hyp_id, n=int(n), probes=h["probes"])  # ECON: debit burst, refund bond at floor
