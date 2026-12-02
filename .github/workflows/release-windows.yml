@@ -54,7 +54,8 @@ jobs:
           powershell @a
           if ($LASTEXITCODE -ne 0) { throw "the release build failed" }
       - name: Show the signatures
-        run: Get-ChildItem dist/*.exe | ForEach-Object { $s = Get-AuthenticodeSignature $_.FullName; "{0}: {1} {2}" -f $_.Name, $s.Status, $s.SignerCertificate.Subject }
+        run: |
+          Get-ChildItem dist/*.exe | ForEach-Object { $s = Get-AuthenticodeSignature $_.FullName; "{0}: {1} {2}" -f $_.Name, $s.Status, $s.SignerCertificate.Subject }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: gnoc-chat-windows-release
