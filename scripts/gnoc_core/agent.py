@@ -1511,9 +1511,20 @@ class Agent:
             state["think_sent"], state["gate_thought"] = think, False
             return think
 
+        def _to_window(text):
+            """The desktop window (gnoc gui) sets ctx.stream_sink to draw the answer as it is written: it gets the
+            same words this terminal prints, as they arrive, and None when a new model call starts (what came
+            before was the lead-in of a tool step). Only a display: the answer itself is still what turn()
+            returns, and a broken window must never be what fails a turn."""
+            fn = getattr(self.ctx, "stream_sink", None)
+            if fn is not None:
+                with contextlib.suppress(Exception):
+                    fn(text)
+
         def emit(text):
             if not text or (not state["streaming"] and not text.strip()):
                 return
+            _to_window(text)
             if not state["streaming"]:
                 state["streaming"] = True
                 SPIN.stop()
@@ -1552,6 +1563,7 @@ class Agent:
                 turn_start += _compact(msgs, ctx_for(host, model), keep_from=turn_start,   # never folds THIS turn
                                        overhead=_tool_tokens(tools), **compact_fast)
                 state["streaming"], state["md"], state["carry"], state["in_think"] = False, None, "", False
+                _to_window(None)
                 SPIN.reset_thoughts()   # each step prints its own persistent reasoning block
                 SPIN.start("Thinking" if step == 0 else "Working", who=f"{_short_model(model)}@{host}",
                            step=f"{step + 1}/{steps_label()}")
@@ -1578,6 +1590,7 @@ class Agent:
                             # a raw tab from the numbered listing into edit_file old, SWE drive 2026-11-21).
                             out("\n")
                             state["streaming"], state["md"], state["carry"] = False, None, ""
+                            _to_window(None)
                             say(dim("  ⎿  ") + orange("✻ ") + dim("the model server could not parse its tool call; "
                                                                   "asking for it again"))
                         # the desktop answers /api/version but its runner can still crash (CUDA init failure,
@@ -3110,6 +3123,7 @@ class Agent:
                     msgs.append({"role": "user", "content": "STEP LIMIT reached: do not call any more tools. "
                                  "Answer my request now from what your tools already showed, in a few lines, "
                                  "and name what is still unchecked."})
+                    _to_window(None)
                     SPIN.start("Answering", who=f"{_short_model(model)}@{host}")
                     try:
                         m = llm_chat(model, host, msgs, tools=None, on_text=on_text,

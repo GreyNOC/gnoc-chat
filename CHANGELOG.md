@@ -7,6 +7,43 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 Nothing yet.
 
+## 2026.12.01.1 (2026-12-01)
+
+### Desktop window (`gnoc gui`)
+
+- Answers stream into the window as the model writes them. The words go into a draft bubble that the turn's real
+  answer replaces when the turn ends, so what stays on screen is exactly what the window showed before; a tool
+  step's lead-in is dropped when the next model call starts. Approvals still interrupt mid-answer, and Stop keeps
+  the partial text, marked as stopped. The agent gains one display hook for this (`ctx.stream_sink`); a fault in
+  it can never fail a turn.
+- Saved conversations: search across their names and what was said (tool output and gnoc's own nudges are not
+  searched), rename, pin to the top, and delete. Names and pins live beside the sessions folder, so the saved
+  conversation files are not changed. Delete asks in the page first, removes only that conversation's own files
+  inside the sessions folder (its id is checked, links are refused), refuses a conversation another gnoc chat has
+  open, and starts a new chat first when it is the open one.
+- Status bar meter: tokens in and out, live while a turn runs, and how full the model's context is, from the same
+  numbers `/usage` and the line under each terminal answer use. Click it for the per-model table. It shows no
+  cost: gnoc keeps no price list.
+- Model picker in Settings: the models installed on this computer with their size and GPU fit (`gnoc models`),
+  the cloud providers with whether a key is set (the key itself is never sent to the page), and one-click "Use as
+  lead" / "Use as helper", which run `/model` and `/worker`.
+- Notifications when gnoc needs your OK or finishes a long answer while the window is in the background. Off
+  until you tick the setting (the permission is asked from that click, never on load); a notification names at
+  most the tool an approval is for, never the command, file or answer.
+
+### Fixed
+
+- Stop: the window showed the previous turn's answer as the answer of a stopped turn (the agent returns nothing
+  after an interrupt and the window picked the last answer in the history). It now says "Stopped.", and an empty
+  turn never repeats an earlier answer.
+- A window in the background kept its plain title after an answer: "Answer ready" was written and then wiped by
+  the next status update. It now stays until the window is looked at again.
+- The window's tests no longer leave the agent pointed at the window's real conversations folder: later test files
+  in the same run saved their conversations there, and they appeared in the sidebar.
+
+New endpoints, all behind the same token, Host and Origin checks: `GET /api/sessions?q=`, `POST /api/conversation`,
+`GET /api/usage`, `GET /api/models`. Tests: `scripts/test_gnoc_gui.py` (96, from 53).
+
 ## 2026.12.01 (2026-12-01)
 
 ### Fixed (2026-12-01 local-model drive)

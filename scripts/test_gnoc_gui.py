@@ -37,6 +37,32 @@ class FakeAgent:
             for _ in range(200):
                 time.sleep(0.05)
             return "finished"
+        if text.startswith("stream:"):   # the answer streamed in pieces, the way the real agent's emit() feeds it
+            sink = getattr(self.ctx, "stream_sink", None)
+            body = text[7:]
+            for i in range(0, len(body), 3):
+                if sink:
+                    sink(body[i:i + 3])
+                if "slowly" in body:
+                    time.sleep(0.05)
+            return body
+        if text == "caught stop":   # the real agent catches the interrupt inside turn() and returns ""
+            self.ctx.stream_sink and self.ctx.stream_sink("Half an ans")
+            try:
+                for _ in range(200):
+                    time.sleep(0.05)
+            except KeyboardInterrupt:
+                return ""
+            return "finished"
+        if text == "empty but said":   # turn() returned "" though this turn wrote its answer into the history
+            self.s["history"].append({"role": "assistant", "content": "written this turn"})
+            return ""
+        if text == "lead-in then ask":   # a tool step's lead-in, an approval mid-turn, then the final answer
+            self.ctx.stream_sink("Let me check first.")
+            ok = self.ctx.remote_approver("bash", "ls")
+            self.ctx.stream_sink(None)
+            self.ctx.stream_sink("Final: " + ("ran" if ok else "not run"))
+            return "Final: " + ("ran" if ok else "not run")
         return "echo: " + text
 
 
@@ -114,6 +140,21 @@ class TheHub(unittest.TestCase):
 
 class CodeModeWithTheRealAgent(unittest.TestCase):
     """Code mode is /repo underneath: the real agent opens a folder, and the page is told it is in Code mode."""
+
+    def setUp(self):
+        # A real Hub runs gnoc_gateway.runner.configure, which points the process-wide facade at the window's REAL
+        # state folder (.claude/state/gui). Left that way, every later test file in the same pytest run saved its
+        # conversations there, and they showed up in the window's sidebar (51 per run, 2026-12-01). Configure into
+        # a temporary folder instead, and put every path back afterwards.
+        import tempfile
+        import gnoc_agent as G
+        import gnoc_trajectories as TR
+        from gnoc_gateway import runner
+        self.addCleanup(TR._isolate(G))
+        tmp = tempfile.mkdtemp(prefix="gnoc-gui-state-")
+        real = runner.configure
+        runner.configure = lambda G, _d: real(G, tmp)
+        self.addCleanup(setattr, runner, "configure", real)
 
     def test_open_and_close_a_folder(self):
         import tempfile
@@ -615,6 +656,655 @@ class QaRegressions(unittest.TestCase):
             self.assertEqual(gnoc_gui.main(["--no-window", "--port", "http"]), 2)
             self.assertEqual(gnoc_gui.main(["--no-window", "--port", "70000"]), 2)
         self.assertIn("--port needs a number", err.getvalue())
+
+
+def stream_text(events, step=None):
+    return "".join(e["text"] for e in events if e["kind"] == "stream" and (step is None or e["step"] == step))
+
+
+class Streaming(unittest.TestCase):
+    """The answer is drawn as it is written; the final answer is still exactly what the turn returned."""
+
+    def test_the_streamed_text_and_the_final_answer_agree(self):
+        hub = fake_hub()
+        body = "Here is **bold** text,\nand a `code` span with <b>markup</b>."
+        hub.submit("stream:" + body)
+        ans = wait_for(hub, "answer")
+        self.assertEqual(ans["text"], gnoc_gui._clean(body).strip())   # the non-streaming path's answer, unchanged
+        self.assertEqual(stream_text(hub.events), body)
+        kinds = [e["kind"] for e in hub.events]
+        self.assertLess(kinds.index("stream"), kinds.index("answer"))
+
+    def test_unread_pieces_join_into_one_event(self):
+        hub = fake_hub()
+        hub.submit("stream:" + "abcdef" * 20)
+        wait_for(hub, "answer")
+        self.assertEqual(sum(e["kind"] == "stream" for e in hub.events), 1)   # nobody polled: one event, not 40
+
+    def test_a_piece_already_read_is_never_changed(self):
+        hub = gnoc_gui.Hub()
+        hub.stream(None)
+        hub.stream("one ")
+        got, last = hub.since(0, 0)
+        self.assertEqual(stream_text(got), "one ")
+        hub.stream("two")
+        self.assertEqual(hub.events[0]["text"], "one ")   # what the page already has stays as it was
+        more, _ = hub.since(last, 0)
+        self.assertEqual(stream_text(more), "two")
+
+    def test_a_poll_joins_pieces_of_one_call_but_not_of_two(self):
+        hub = gnoc_gui.Hub()
+        hub.stream(None)
+        hub.stream("a")
+        hub.since(0, 0)
+        hub.stream("b")
+        hub.since(0, 0)
+        hub.stream("c")
+        hub.stream(None)
+        hub.stream("d")
+        got, _ = hub.since(0, 0)
+        st = [e for e in got if e["kind"] == "stream"]
+        self.assertEqual([e["text"] for e in st], ["abc", "d"])
+        self.assertNotEqual(st[0]["step"], st[1]["step"])
+        self.assertEqual([e["text"] for e in hub.events], ["a", "b", "c", "d"])   # the stored events are untouched
+
+    def test_terminal_codes_in_a_piece_are_dropped_and_a_split_crlf_keeps_its_line(self):
+        hub = gnoc_gui.Hub()
+        hub.stream(None)
+        hub.stream("\x1b[1mline one\r")
+        hub.stream("\nline two")
+        self.assertEqual(stream_text(hub.events), "line one\nline two")
+
+    def test_each_turn_streams_under_its_own_number(self):
+        hub = fake_hub()
+        hub.submit("stream:first")
+        wait_for(hub, "answer")
+        hub.worker.join(5)
+        n = len(hub.events)
+        hub.submit("stream:second")
+        wait_for(hub, "answer", start=n)
+        steps = [e["step"] for e in hub.events if e["kind"] == "stream"]
+        self.assertEqual(len(set(steps)), 2)
+
+    def test_an_approval_mid_stream_still_waits_and_answers(self):
+        for yes in (True, False):
+            hub = fake_hub()
+            hub.submit("lead-in then ask")
+            ask = wait_for(hub, "approval")
+            self.assertEqual(stream_text(hub.events), "Let me check first.")
+            self.assertTrue(hub.answer(ask["id"], yes))
+            ans = wait_for(hub, "answer")
+            self.assertEqual(ans["text"], "Final: " + ("ran" if yes else "not run"))
+            steps = sorted({e["step"] for e in hub.events if e["kind"] == "stream"})
+            self.assertEqual(stream_text(hub.events, steps[-1]), ans["text"])   # the last call is the answer
+
+    def test_stop_mid_stream_stops(self):
+        hub = fake_hub()
+        hub.submit("stream:" + "slowly " * 60)
+        wait_for(hub, "stream")
+        self.assertTrue(hub.stop())
+        self.assertEqual(wait_for(hub, "error")["text"], "stopped")
+        hub.worker.join(5)
+        self.assertFalse(hub.busy)
+        self.assertFalse(any(e["kind"] == "answer" for e in hub.events))
+
+    def test_a_stop_the_agent_catches_is_still_a_stop_and_never_the_last_answer(self):
+        # found driving the live window: the real agent catches the interrupt and returns "", and the window then
+        # showed the PREVIOUS turn's answer as this turn's
+        hub = fake_hub()
+        hub.agent.s["history"] = [{"role": "user", "content": "before"},
+                                  {"role": "assistant", "content": "the previous answer"}]
+        n = len(hub.events)
+        hub.submit("caught stop")
+        wait_for(hub, "stream", start=n)
+        time.sleep(0.1)
+        self.assertTrue(hub.stop())
+        self.assertEqual(wait_for(hub, "error", start=n)["text"], "stopped")
+        hub.worker.join(5)
+        self.assertFalse([e for e in hub.events[n:] if e["kind"] == "answer"])
+        self.assertFalse(hub.busy)
+        m = len(hub.events)   # and the next turn is a normal one again
+        hub.submit("hi")
+        self.assertEqual(wait_for(hub, "answer", start=m)["text"], "echo: hi")
+
+    def test_an_empty_return_still_shows_what_this_turn_wrote(self):
+        hub = fake_hub()
+        hub.agent.s["history"] = [{"role": "assistant", "content": "the previous answer"}]
+        hub.submit("empty but said")
+        self.assertEqual(wait_for(hub, "answer")["text"], "written this turn")
+
+    def test_an_empty_turn_never_repeats_the_previous_answer(self):
+        hub = fake_hub()
+        hub.agent.s["history"] = [{"role": "assistant", "content": "the previous answer"}]
+        hub.agent.turn = lambda text: ""
+        hub.submit("nothing")
+        self.assertNotEqual(wait_for(hub, "answer")["text"], "the previous answer")
+
+    def test_a_broken_sink_never_fails_the_turn(self):
+        hub = fake_hub()
+        hub.stream = lambda text: 1 / 0
+        hub.submit("hi")
+        self.assertEqual(wait_for(hub, "answer")["text"], "echo: hi")
+
+    def test_the_real_agent_feeds_the_sink_and_returns_the_same_answer(self):
+        import contextlib
+        import io
+        import tempfile
+        import gnoc_agent as G
+        import gnoc_trajectories as TR
+        restore = TR._isolate(G)
+        saved = (G.resolve, G.llm_chat, G._ACTIVE_ROOT[0], G._approve, os.environ.get("GNOC_NO_LEARN"))
+        os.environ["GNOC_NO_LEARN"] = "1"
+        root = tempfile.mkdtemp()
+        with open(os.path.join(root, "notes.txt"), "w") as f:
+            f.write("hello\n")
+        steps = [{"role": "assistant", "content": "Let me look.",
+                  "tool_calls": [{"function": {"name": "read_file", "arguments": {"path": "notes.txt"}}}]},
+                 {"role": "assistant", "content": "The file says **hello**.\n\nDone."}]
+
+        def llm(model, host, msgs, *a, on_text=None, **k):
+            m = dict(steps.pop(0) if steps else {"role": "assistant", "content": "x"})
+            c = m.get("content") or ""
+            for i in range(0, len(c), 4):
+                if on_text:
+                    on_text(c[i:i + 4])
+            return m
+        try:
+            G.resolve = lambda role, quiet=False: ("smoke-model", "local")
+            G.llm_chat, G._ACTIVE_ROOT[0], G._approve = llm, root, lambda *a, **k: False
+            got = []
+            a = G.Agent(interactive=False)
+            a.s["learn"] = False
+            a.ctx.stream_sink = got.append
+            with contextlib.redirect_stdout(io.StringIO()):
+                answer = a.turn("what does notes.txt say")
+        finally:
+            G.resolve, G.llm_chat, G._ACTIVE_ROOT[0], G._approve = saved[:4]
+            if saved[4] is None:
+                os.environ.pop("GNOC_NO_LEARN", None)
+            else:
+                os.environ["GNOC_NO_LEARN"] = saved[4]
+            restore()
+        self.assertEqual(answer, "The file says **hello**.\n\nDone.")
+        resets = [i for i, x in enumerate(got) if x is None]
+        self.assertEqual(len(resets), 2)                                  # one per model call
+        self.assertEqual("".join(got[resets[0] + 1:resets[1]]), "Let me look.")
+        self.assertEqual("".join(got[resets[1] + 1:]), answer)
+
+    def test_the_page_draws_the_draft_through_md_and_replaces_it(self):
+        page = gnoc_gui.PAGE
+        self.assertIn('e.kind==="stream"', page)
+        self.assertIn("innerHTML=md(draftText)", page)        # escaped by md(), like every answer
+        self.assertIn("endDraft(err)", page)                   # the real answer (or the stop) ends the draft
+        self.assertIn("function clearLog(){endDraft(false)", page)
+
+
+def sessions_fixture(test):
+    """A temporary agent folder with three saved conversations, and a list_sessions that reads it."""
+    import shutil
+    import tempfile
+    root = tempfile.mkdtemp(prefix="gnoc-gui-sess-")
+    test.addCleanup(shutil.rmtree, root, True)
+    sdir = os.path.join(root, "agent", "sessions")
+    os.makedirs(sdir)
+
+    def save(sid, history, updated):
+        with open(os.path.join(sdir, sid + ".json"), "w", encoding="utf-8") as fh:
+            json.dump({"history": history, "title": next((m["content"] for m in history if m["role"] == "user"
+                                                          and not m["content"].startswith("[harness]")), ""),
+                       "updated": updated}, fh)
+    save("s1", [{"role": "user", "content": "plan the garden beds"},
+                {"role": "assistant", "content": "Put the tomatoes where the sun is longest."}], "2026-12-01T09:00")
+    save("s2", [{"role": "user", "content": "fix the parser"},
+                {"role": "tool", "content": "secret tool output zebra"},
+                {"role": "assistant", "content": "The parser now handles a trailing comma."}], "2026-12-01T10:00")
+    save("s3", [{"role": "user", "content": "[harness] zebra nudge"},
+                {"role": "user", "content": "unrelated"}], "2026-12-01T08:00")
+
+    def list_sessions(limit=15):
+        rows = []
+        for fn in os.listdir(sdir):
+            if fn.endswith(".json"):
+                with open(os.path.join(sdir, fn), encoding="utf-8") as fh:
+                    d = json.load(fh)
+                rows.append({"sid": fn[:-5], "title": d.get("title", ""), "n": len(d.get("history") or []),
+                             "updated": d.get("updated", "")})
+        return sorted(rows, key=lambda r: r["updated"], reverse=True)[:limit]
+    return root, sdir, list_sessions
+
+
+def conv_hub(test):
+    root, sdir, ls = sessions_fixture(test)
+    hub = fake_hub()
+    hub.G.SESSIONS_DIR, hub.G.list_sessions = sdir, ls
+    hub.G._own_text = lambda c: "" if c.startswith("[harness]") else c
+    hub.G.WS, hub.G._ACTIVE_ROOT = HERE, [None]
+    hub._load = lambda: hub.agent
+    return hub, root, sdir
+
+
+class Conversations(unittest.TestCase):
+    """Search, rename, pin and delete in the sidebar. Delete only ever removes a session file in the sessions folder."""
+
+    def test_an_id_is_letters_digits_dash_underscore(self):
+        for good in ("s1", "20261201-101500-4242-1", "20261201-101500-legacy", "a_b"):
+            self.assertTrue(gnoc_gui.valid_sid(good), good)
+        for bad in ("", "../s1", "..", "a/b", "a\\b", "C:x", ".s1", "s1.json", "s1\x00", "-rf", "s 1", "x" * 129,
+                    None, 1, ["s1"], "s1\n"):
+            self.assertFalse(gnoc_gui.valid_sid(bad), repr(bad))
+
+    def test_delete_removes_the_conversation_and_nothing_else(self):
+        _, sdir, _ = sessions_fixture(self)
+        seg = os.path.join(sdir, "segments", "s1")
+        os.makedirs(seg)
+        for fn in ("s0001.json", "s0002.json", "notes.txt"):
+            with open(os.path.join(seg, fn), "w") as fh:
+                fh.write("{}")
+        with open(os.path.join(sdir, "s1.json.lock"), "w") as fh:
+            fh.write("123\n")
+        self.assertEqual(gnoc_gui.delete_session(sdir, "s1"), "ok")
+        self.assertFalse(os.path.exists(os.path.join(sdir, "s1.json")))
+        self.assertFalse(os.path.exists(os.path.join(sdir, "s1.json.lock")))
+        self.assertEqual(os.listdir(seg), ["notes.txt"])   # only the segment files are ours to remove
+        self.assertTrue(os.path.exists(os.path.join(sdir, "s2.json")))
+        self.assertEqual(gnoc_gui.delete_session(sdir, "s1"), "that is not a saved conversation")
+
+    def test_delete_cannot_leave_the_sessions_folder(self):
+        root, sdir, _ = sessions_fixture(self)
+        outside = os.path.join(root, "agent", "keep.json")
+        with open(outside, "w") as fh:
+            fh.write("{}")
+        for sid in ("../keep", "..\\keep", "../agent/keep", os.path.abspath(outside)[:-5], "keep"):
+            self.assertNotEqual(gnoc_gui.delete_session(sdir, sid), "ok", sid)
+        self.assertTrue(os.path.exists(outside))
+
+    @unittest.skipIf(os.name == "nt", "symlinks need a privilege on Windows")
+    def test_delete_refuses_a_link_to_a_file_elsewhere(self):
+        root, sdir, _ = sessions_fixture(self)
+        target = os.path.join(root, "precious.json")
+        with open(target, "w") as fh:
+            fh.write("{}")
+        os.symlink(target, os.path.join(sdir, "s9.json"))
+        self.assertEqual(gnoc_gui.delete_session(sdir, "s9"), "that is not a saved conversation")
+        self.assertTrue(os.path.exists(target))
+        self.assertTrue(os.path.islink(os.path.join(sdir, "s9.json")))
+
+    def test_delete_refuses_a_conversation_another_chat_holds(self):
+        import fcntl
+        _, sdir, _ = sessions_fixture(self)
+        fd = os.open(os.path.join(sdir, "s2.json.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # what claim_sid does in the chat that has it open
+            self.assertIn("open in another gnoc chat", gnoc_gui.delete_session(sdir, "s2"))
+            self.assertTrue(os.path.exists(os.path.join(sdir, "s2.json")))
+        finally:
+            os.close(fd)
+        self.assertEqual(gnoc_gui.delete_session(sdir, "s2"), "ok")
+
+    def test_search_finds_names_and_words_but_not_tool_output_or_harness_text(self):
+        hub, _, _ = conv_hub(self)
+        self.assertEqual([r["sid"] for r in hub.sessions("GARDEN")], ["s1"])          # a title, any case
+        got = hub.sessions("trailing comma")
+        self.assertEqual([r["sid"] for r in got], ["s2"])                             # an answer
+        self.assertIn("trailing comma", got[0]["snippet"])
+        self.assertEqual(hub.sessions("zebra"), [])   # tool output and the harness's own messages are not his words
+        self.assertEqual(hub.sessions("nothing like this"), [])
+        self.assertEqual([r["sid"] for r in hub.sessions("")], ["s2", "s1", "s3"])   # empty: the plain list
+
+    def test_rename_and_pin_survive_and_never_touch_the_conversation_file(self):
+        hub, root, sdir = conv_hub(self)
+        with open(os.path.join(sdir, "s1.json"), "rb") as fh:
+            before = fh.read()
+        self.assertEqual(hub.conversation("rename", "s1", "Garden ‮plan\n2027"), "ok")
+        self.assertEqual(hub.conversation("pin", "s1", pinned=True), "ok")
+        rows = hub.info()["sessions"]
+        self.assertEqual(rows[0]["sid"], "s1")                     # pinned first, though it is not the newest
+        self.assertEqual((rows[0]["title"], rows[0]["pinned"], rows[0]["named"]), ("Garden plan 2027", True, True))
+        with open(os.path.join(sdir, "s1.json"), "rb") as fh:
+            self.assertEqual(fh.read(), before)                    # Agent.save rewrites titles; the name lives beside it
+        self.assertFalse(os.path.exists(os.path.join(sdir, "gui-conversations.json")))   # never in the sessions folder
+        self.assertEqual([r["sid"] for r in hub.sessions("garden plan 2027")], ["s1"])   # search sees the name
+        hub.conversation("rename", "s1", "   ")
+        hub.conversation("pin", "s1", pinned=False)
+        self.assertEqual(gnoc_gui.read_meta(sdir), {})             # an empty name gives the title back
+        self.assertTrue(any(e["kind"] == "sessions" for e in hub.events))
+
+    def test_actions_refuse_a_bad_or_missing_id(self):
+        hub, _, sdir = conv_hub(self)
+        for sid in ("../s1", "nope", None, 7):
+            for action in ("rename", "pin", "delete"):
+                self.assertNotEqual(hub.conversation(action, sid, "x", True), "ok", (action, sid))
+        self.assertEqual(hub.conversation("chmod", "s1"), "unknown action")
+        self.assertEqual(gnoc_gui.read_meta(sdir), {})
+
+    def test_deleting_the_open_conversation_starts_a_new_one_first(self):
+        hub, _, sdir = conv_hub(self)
+        hub.agent.s["sid"] = "s2"
+        hub.G.Agent = lambda interactive=False: FakeAgent()
+        hub._load = gnoc_gui.Hub._load.__get__(hub)   # the real reload, so /new really makes a new agent
+        self.assertEqual(hub.conversation("delete", "s2"), "ok")
+        note = wait_for(hub, "note")
+        self.assertEqual(note["text"], "Deleted the conversation.")
+        self.assertNotEqual(hub._sid(), "s2")
+        self.assertFalse(os.path.exists(os.path.join(sdir, "s2.json")))
+        self.assertEqual(wait_for(hub, "transcript")["messages"], [])
+        hub.worker.join(5)
+        self.assertFalse(hub.busy)
+
+    def test_delete_waits_for_a_running_turn(self):
+        hub, _, sdir = conv_hub(self)
+        hub.submit("slow")
+        self.assertEqual(hub.conversation("delete", "s1"), "busy")
+        hub.stop()
+        self.assertTrue(os.path.exists(os.path.join(sdir, "s1.json")))
+
+    def test_the_page_confirms_in_the_page_and_writes_names_as_text(self):
+        page = gnoc_gui.PAGE
+        self.assertIn('<dialog id="dlgDel"', page)
+        self.assertIn('mk("trash","Delete",()=>askDelete(s))', page)   # the bin opens the question, never deletes
+        self.assertIn('convAct({action:"delete",sid})', page.split('$("delYes").onclick=')[1].split("\n")[0])
+        self.assertNotIn("confirm(", page)
+        self.assertIn('$("delNo").focus()', page)                       # Cancel has the focus, not Delete
+        self.assertIn('b.querySelector(".t").textContent=', page)
+        self.assertIn('b.querySelector(".m").textContent=s.snippet', page)
+
+
+class ConversationEndpoints(unittest.TestCase):
+    """The new endpoints, over HTTP, behind the same token and origin checks as the rest."""
+
+    def setUp(self):
+        import http.server
+        self.hub, self.root, self.sdir = conv_hub(self)
+        self.token = "t0ken"
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), None)
+        self.port = self.srv.server_address[1]
+        self.host = f"127.0.0.1:{self.port}"
+        self.srv.RequestHandlerClass = gnoc_gui.make_handler(self.hub, self.token, {self.host})
+        self.srv.daemon_threads = True
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.addCleanup(self.srv.shutdown)
+
+    def call(self, path, body=None, headers=None):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        data = json.dumps(body).encode() if body is not None else b""
+        h = {"Host": self.host, "X-Gnoc-Token": self.token, "Content-Length": str(len(data))}
+        h.update(headers or {})
+        c.request("POST" if body is not None else "GET", path, body=data or None, headers=h)
+        r = c.getresponse()
+        out = r.status, r.read()
+        c.close()
+        return out[0], (json.loads(out[1]) if out[1] else None)
+
+    def test_search_rename_pin_delete_end_to_end(self):
+        code, d = self.call("/api/sessions?q=parser")
+        self.assertEqual((code, [r["sid"] for r in d["sessions"]]), (200, ["s2"]))
+        self.assertEqual(self.call("/api/conversation", {"action": "rename", "sid": "s2", "title": "Parser"})[1],
+                         {"result": "ok"})
+        self.assertEqual(self.call("/api/conversation", {"action": "pin", "sid": "s2", "pinned": True})[1],
+                         {"result": "ok"})
+        self.assertEqual(self.call("/api/conversation", {"action": "delete", "sid": "s1"})[1], {"result": "ok"})
+        self.assertFalse(os.path.exists(os.path.join(self.sdir, "s1.json")))
+        rows = self.call("/api/info")[1]["sessions"]
+        self.assertEqual([(r["sid"], r["title"], r["pinned"]) for r in rows], [("s2", "Parser", True), ("s3", "unrelated", False)])
+
+    def test_traversal_through_the_endpoint_removes_nothing(self):
+        victim = os.path.join(self.root, "victim.json")
+        with open(victim, "w") as fh:
+            fh.write("{}")
+        for sid in ("../../victim", "..%2F..%2Fvictim", "/etc/hosts", "s1/../../../victim", ["s1"], {"a": 1}):
+            code, d = self.call("/api/conversation", {"action": "delete", "sid": sid})
+            self.assertEqual((code, d["result"]), (200, "that is not a saved conversation"), sid)
+        self.assertTrue(os.path.exists(victim))
+        self.assertTrue(os.path.exists(os.path.join(self.sdir, "s1.json")))
+
+    def test_the_new_endpoints_need_the_token_and_this_page(self):
+        for path, body in (("/api/sessions?q=x", None), ("/api/conversation", {"action": "delete", "sid": "s1"})):
+            self.assertEqual(self.call(path, body, {"X-Gnoc-Token": "wrong"})[0], 403)
+            self.assertEqual(self.call(path, body, {"Origin": "https://evil.example"})[0], 403)
+            self.assertEqual(self.call(path, body, {"Sec-Fetch-Site": "cross-site"})[0], 403)
+            self.assertEqual(self.call(path, body, {"Host": "evil.example"})[0], 403)
+        self.assertTrue(os.path.exists(os.path.join(self.sdir, "s1.json")))
+
+
+class UsageMeter(unittest.TestCase):
+    """The status bar's tokens and context fill are /usage's and the turn summary's own numbers, never a price."""
+
+    def real_hub(self):
+        import contextlib
+        import copy
+        import io
+        import gnoc_agent as G
+        import gnoc_trajectories as TR
+        restore = TR._isolate(G)
+        self.addCleanup(restore)
+        saved = copy.deepcopy(G.MON._session)
+        self.addCleanup(lambda: (G.MON._session.clear(), G.MON._session.update(saved)))
+        hub = gnoc_gui.Hub()
+        hub.G = G
+        with contextlib.redirect_stdout(io.StringIO()):
+            hub.agent = G.Agent(interactive=False)
+        return hub, G
+
+    def test_the_meter_is_the_monitors_own_numbers(self):
+        hub, G = self.real_hub()
+        G.MON.record("example-model", "local", 1500, 250, 3.0, cached=500)
+        got = hub.usage()
+        u = G.MON.session_usage()
+        self.assertEqual((got["calls"], got["in"], got["out"], got["cached"]), (u["calls"], u["in"], u["out"], u["cached"]))
+        row = next(m for m in got["models"] if m["model"] == "example-model@local")
+        self.assertEqual((row["in"], row["out"], row["cached"]), (1500, 250, 500))
+        self.assertEqual(got["ctx_pct"], G.prompt_ctx_pct(hub.agent))
+        self.assertEqual(got["ctx_window"], G.ctx_for(got["host"]))
+        self.assertEqual(got["turn"], gnoc_gui._clean(G.MON.turn_summary(ctx_pct=got["ctx_pct"])))
+
+    def test_the_meter_carries_no_price(self):
+        hub, G = self.real_hub()
+        G.MON.record("example-model", "local", 10, 10, 0.1)
+        blob = json.dumps(hub.usage()).lower()
+        for word in ("cost", "price", "usd", "$", "dollar"):
+            self.assertNotIn(word, blob)
+
+    def test_before_the_agent_loads_the_meter_is_empty_not_an_error(self):
+        got = gnoc_gui.Hub().usage()
+        self.assertEqual((got["calls"], got["ctx_pct"], got["models"]), (0, None, []))
+        hub = fake_hub()   # a G without the monitor: still an answer
+        self.assertEqual(hub.usage()["calls"], 0)
+
+    def test_the_endpoint_needs_the_token(self):
+        import http.client
+        import http.server
+        hub = fake_hub()
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), None)
+        port = srv.server_address[1]
+        srv.RequestHandlerClass = gnoc_gui.make_handler(hub, "t0ken", {f"127.0.0.1:{port}"})
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        for tok, want in (("wrong", 403), ("t0ken", 200)):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("GET", "/api/usage", headers={"X-Gnoc-Token": tok})
+            r = c.getresponse()
+            self.assertEqual(r.status, want)
+            body = json.loads(r.read())
+            c.close()
+        self.assertIn("ctx_pct", body)
+
+    def test_the_page_writes_the_numbers_as_text(self):
+        page = gnoc_gui.PAGE
+        self.assertIn('$("mtok").textContent=', page)
+        self.assertIn("td.textContent=String(v)", page)
+        self.assertIn("if(busy&&Date.now()-usageAt>3000)loadUsage()", page)   # live while a turn runs
+
+
+class ModelPicker(unittest.TestCase):
+    """Installed models with their size, cloud providers with key status (never the key), one-click /model and /worker."""
+
+    def fake_run(self, stdout="", exc=None):
+        import subprocess
+        calls = []
+
+        def run(argv, **kw):
+            calls.append((argv, kw))
+            if exc:
+                raise exc
+            return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr="")
+        old = gnoc_gui.subprocess.run
+        gnoc_gui.subprocess.run = run
+        self.addCleanup(setattr, gnoc_gui.subprocess, "run", old)
+        return calls
+
+    def test_local_models_come_from_gnoc_models_json(self):
+        out = json.dumps({"host": "local", "models": [
+            {"name": "small-model:8b", "size_gb": 4.9, "fit": "fits GPU", "roles": []},
+            {"name": "odd name\n/file x", "size_gb": 1.0, "fit": "fits GPU", "roles": []}]})
+        calls = self.fake_run("some warning first\n" + out + "\n")
+        got = gnoc_gui.local_models()
+        argv, kw = calls[0]
+        self.assertEqual(os.path.basename(argv[1]), "gnoc-models.py")
+        self.assertEqual(argv[2:], ["json"])
+        self.assertIn("timeout", kw)
+        self.assertTrue(got["ok"])
+        self.assertEqual([(m["name"], m["size_gb"], m["switch"]) for m in got["models"]],
+                         [("small-model:8b", 4.9, True), ("odd name\n/file x", 1.0, False)])   # listed, not offered
+
+    def test_a_silent_or_failing_model_server_is_a_message(self):
+        import subprocess
+        for stdout, exc in (("", None), ("not json", None), (json.dumps({"error": "refused"}), None),
+                            ("", subprocess.TimeoutExpired("x", 15)), ("", OSError("no python"))):
+            self.fake_run(stdout, exc)
+            got = gnoc_gui.local_models()
+            self.assertFalse(got["ok"], (stdout, exc))
+            self.assertTrue(got["error"])
+            self.assertEqual(got["models"], [])
+
+    def test_which_installed_model_a_role_names(self):
+        self.assertTrue(gnoc_gui._is_local("qwen3:8b", "qwen3:8b"))
+        self.assertTrue(gnoc_gui._is_local("small", "small:latest"))
+        self.assertTrue(gnoc_gui._is_local("qwen3:8b@local", "qwen3:8b"))
+        self.assertFalse(gnoc_gui._is_local("qwen3:8b@desktop", "qwen3:8b"))
+        self.assertFalse(gnoc_gui._is_local("", "qwen3:8b"))
+        self.assertEqual(gnoc_gui._cloud_of("some-model@program-0"), "anthropic")
+        self.assertEqual(gnoc_gui._cloud_of("qwen3:8b"), "")
+        self.assertEqual(gnoc_gui._cloud_of("qwen3:8b@desktop"), "")
+
+    def test_the_picker_says_whether_a_key_is_set_and_never_shows_it(self):
+        import tempfile
+        import gnoc_cloud
+        d = tempfile.mkdtemp()
+        saved = (gnoc_cloud.SECRETS, os.environ.get("ANTHROPIC_API_KEY"), os.environ.get("OPENAI_API_KEY"))
+
+        def restore():
+            gnoc_cloud.SECRETS = saved[0]
+            for k, v in (("ANTHROPIC_API_KEY", saved[1]), ("OPENAI_API_KEY", saved[2])):
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        self.addCleanup(restore)
+        gnoc_cloud.SECRETS = os.path.join(d, "secrets.env")
+        os.environ.pop("OPENAI_API_KEY", None)
+        key = "sk-ant-picker-0123456789abcdefWXYZ"
+        os.environ["ANTHROPIC_API_KEY"] = key
+        self.fake_run(json.dumps({"models": [{"name": "small-model:8b", "size_gb": 4.9, "fit": "fits GPU"}]}))
+        hub = fake_hub()
+        hub.G.role_spec = lambda r: "claude-example@program-0" if r == "lead" else "small-model:8b"
+        got = hub.models()
+        blob = json.dumps(got)
+        for part in (key, key[-4:], key[:12]):
+            self.assertNotIn(part, blob)
+        rows = {c["name"]: c for c in got["cloud"]}
+        self.assertEqual((rows["anthropic"]["key"], rows["anthropic"]["lead"]), ("set", True))
+        self.assertEqual(rows["openai"]["key"], "not set")
+        self.assertEqual([(m["name"], m["lead"], m["worker"]) for m in got["local"]["models"]],
+                         [("small-model:8b", False, True)])
+        self.assertEqual((got["lead"], got["worker"]), ("claude-example@program-0", "small-model:8b"))
+
+    def test_the_endpoint_needs_the_token(self):
+        import http.client
+        import http.server
+        self.fake_run(json.dumps({"models": []}))
+        hub = fake_hub()
+        hub.G.role_spec = lambda r: ""
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), None)
+        port = srv.server_address[1]
+        srv.RequestHandlerClass = gnoc_gui.make_handler(hub, "t0ken", {f"127.0.0.1:{port}"})
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        for tok, origin, want in (("wrong", None, 403), ("t0ken", "https://evil.example", 403), ("t0ken", None, 200)):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            h = {"X-Gnoc-Token": tok}
+            if origin:
+                h["Origin"] = origin
+            c.request("GET", "/api/models", headers=h)
+            r = c.getresponse()
+            self.assertEqual(r.status, want)
+            body = json.loads(r.read())
+            c.close()
+        self.assertEqual(set(body), {"lead", "worker", "local", "cloud"})
+
+    def test_a_click_sends_the_real_commands_and_names_go_in_as_text(self):
+        page = gnoc_gui.PAGE
+        self.assertIn('[["Lead","/model ",lead],["Helper","/worker ",worker]]', page)
+        self.assertIn("x.onclick=()=>switchModel(cmd+spec)", page)
+        self.assertIn('n.appendChild(el("span","mono")).textContent=name', page)
+        self.assertIn('c.ok&&c.key!=="not set"', page)   # no key: the buttons are off, with the reason
+
+
+class Notifications(unittest.TestCase):
+    """Native notifications: asked for on a click, never on load; they name a tool at most, never what it runs."""
+
+    def test_permission_is_asked_only_from_the_settings_click(self):
+        import re
+        page = gnoc_gui.PAGE
+        self.assertEqual(page.count("requestPermission"), 1)
+        handler = page.split('$("notifyOn").onchange=', 1)[1].split("\n/*", 1)[0]
+        self.assertIn("Notification.requestPermission()", handler)
+        start = page.split("/* ---------------------------------------------------------------- start", 1)[1]
+        self.assertNotIn("Notification", start)
+        self.assertTrue(re.search(r"notify:false", page))   # off until the user turns it on
+
+    def test_what_a_notification_may_say(self):
+        page = gnoc_gui.PAGE
+        import re
+        calls = [c.split(";", 1)[0] for c in re.split(r"(?<![\w.])notify\(", page)[1:] if c.startswith('"')]
+        self.assertEqual(len(calls), 2, calls)
+        appr = next(c for c in calls if "needs your OK" in c)
+        answer = next(c for c in calls if "answer is ready" in c)
+        self.assertIn("String(e.tool).slice(0,60)", appr)
+        for c in (appr, answer):
+            for banned in ("e.detail", "e.text", "e.log", "curTitle", "lastUser", "e.warn"):
+                self.assertNotIn(banned, c)
+
+    def test_answer_ready_stays_in_the_title_until_the_window_is_looked_at(self):
+        # the status event right after an answer redrew the title and wiped "Answer ready" (seen driving the page)
+        page = gnoc_gui.PAGE
+        self.assertIn('readyMark?"\\u2713 Answer ready \\u00B7 ":""', page)
+        self.assertIn("if(away()){readyMark=true;setTitle(curTitle)}", page)
+        self.assertIn('addEventListener("focus",()=>{readyMark=false;', page)
+
+    def test_the_gate_in_node(self):
+        import re
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        page = gnoc_gui.PAGE
+        snippet = re.search(r"(const canNotify=.*?)\n\$\(\"notifyOn\"\)\.onchange", page, re.S).group(1)
+        js = """
+        const made=[];let hidden=false,focus=true;
+        globalThis.window=globalThis;globalThis.document={get hidden(){return hidden},hasFocus:()=>focus};
+        class Notification{constructor(t,o){this.t=t;this.o=o;made.push(this)}close(){this.closed=true}}
+        Notification.permission="granted";globalThis.Notification=Notification;
+        const S={notify:false};const $=()=>({});
+        """ + snippet + """
+        const out=[];
+        notify("a","b","t1");out.push(made.length);              // setting off: nothing
+        S.notify=true;notify("a","b","t2");out.push(made.length); // window in front: nothing
+        hidden=true;notify("a","b","t3");out.push(made.length);   // in the background: shown
+        unnotify("t3");out.push(!!made[0].closed);                // the approval was answered: taken back
+        Notification.permission="denied";notify("a","b","t4");out.push(made.length);
+        console.log(JSON.stringify(out));
+        """
+        r = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(r.stdout), [0, 0, 1, True, 1], r.stderr)
 
 
 class CloudKeyIsNotLost(unittest.TestCase):

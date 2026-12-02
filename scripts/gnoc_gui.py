@@ -163,6 +163,13 @@ class Hub:
         # A job holds this for its whole redirect; the check redirects only when it can take it at once.
         self._io_lock = threading.Lock()
         self._trimmed = 0
+        # Streaming: every model call gets its own number (never reused, so two turns' text cannot join), and
+        # _read_upto is how far any poll has read. A delta may be appended to the last event only while no poll
+        # has seen it: one event per token would bury a long answer in thousands of tiny events.
+        self._step = 0
+        self._read_upto = 0
+        self._meta_lock = threading.Lock()
+        self._stopped = False   # Stop was pressed during the job that is running
 
         def ask(tool, detail):
             return self.approver(tool, detail)
@@ -181,7 +188,7 @@ class Hub:
             # walking the whole list on every emit made a long session slower with every line of progress.
             while len(self.events) - self._trimmed > 4000:
                 e = self.events[self._trimmed]
-                if e.get("kind") == "progress":
+                if e.get("kind") in ("progress", "stream"):
                     e["text"] = ""
                 self._trimmed += 1
             self.cond.notify_all()
@@ -191,15 +198,48 @@ class Hub:
         with self.cond:
             if len(self.events) <= n:
                 self.cond.wait(wait)
+            only_text = self.events[n:] and all(e["kind"] == "stream" for e in self.events[n:])
+        if only_text:
+            # a piece of the answer just arrived: give the next ones a moment to join it, so a streaming answer
+            # costs the page about 20 polls a second instead of one per token (measured: 66 polls for 89 tokens)
+            time.sleep(0.05)
+        with self.cond:
             out = self.events[n:]
-        # successive progress events replace each other on the page: send only the newest of a run
+            last = len(self.events)
+            self._read_upto = max(self._read_upto, last)   # from here on these events are never changed
+        # successive progress events replace each other on the page: send only the newest of a run; successive
+        # pieces of one model call's answer join into one (new dicts: the stored events stay as they were)
         slim = []
         for e in out:
             if slim and e["kind"] == "progress" and slim[-1]["kind"] == "progress":
                 slim[-1] = e
+            elif slim and e["kind"] == "stream" and slim[-1]["kind"] == "stream" and slim[-1]["step"] == e["step"]:
+                slim[-1] = dict(e, text=slim[-1]["text"] + e["text"])
             else:
                 slim.append(e)
-        return slim, len(self.events)
+        return slim, last
+
+    def stream(self, text):
+        """The agent's stream sink (ctx.stream_sink): a piece of the answer as the model writes it, or None when a
+        new model call starts. The page draws it in a draft bubble that the turn's real answer replaces at the end,
+        so what stays on screen is exactly what the non-streaming path showed."""
+        if text is None:
+            with self.cond:
+                self._step += 1
+            return
+        # not _clean(): a piece can end between "\r" and "\n", and collapsing a redraw there would drop the line
+        text = ANSI.sub("", str(text))
+        if not text:
+            return
+        with self.cond:
+            last = self.events[-1] if self.events else None
+            if (last is not None and last["kind"] == "stream" and last["step"] == self._step
+                    and len(self.events) > self._read_upto):
+                last["text"] += text   # nobody has read it yet: one event per poll, not one per token
+                self.cond.notify_all()
+                return
+            step = self._step
+        self.emit("stream", text=text, step=step)
 
     def progress(self, text):
         now = time.monotonic()
@@ -229,6 +269,7 @@ class Hub:
             self.agent = self.G.Agent(interactive=False)
             self.agent.ctx.remote_denied = frozenset()
         self.agent.ctx.remote_approver = self.ask
+        self.agent.ctx.stream_sink = self.stream
         return self.agent
 
     def approver(self, tool, detail):
@@ -260,6 +301,7 @@ class Hub:
         if self.busy:
             return "busy"
         self.busy = True
+        self._stopped = False
         self.emit("user", text=text)
         self.emit("status", busy=True)
         self.worker = threading.Thread(target=self._run, args=(text,), daemon=True, name="gnoc-gui-turn")
@@ -305,13 +347,17 @@ class Hub:
                 rows.append({"role": role, "text": _clean(c).strip()[:20000]})
         return rows[-200:]
 
-    def _run(self, text):
+    def _run(self, text, then=None):
+        """One job: a turn or a slash command. `then` runs after it succeeded and before the page is told the job
+        is over (deleting the open conversation: /new first, then the file); its result is a note for the page."""
         out = _Stream(self.progress)
         answer, err = "", None
         stdin = sys.stdin
         before = self.agent
         sid = self._sid()
         slash = text.startswith("/")
+        with contextlib.suppress(Exception):   # outside the try below: a fault here must not kill the job thread
+            self.stream(None)   # this turn's draft never continues the last one's
         try:
             self._arm()
             with self._io_lock:
@@ -325,11 +371,14 @@ class Hub:
                             answer = self._slash(a, text, out)
                         else:
                             a.s["_typed"] = text
+                            prev = _last_said(a)
                             answer = a.turn(text) or ""
                             if not answer.strip():
-                                answer = next((m.get("content") or "" for m in reversed(a.s.get("history") or [])
-                                               if m.get("role") == "assistant" and (m.get("content") or "").strip()),
-                                              "")
+                                # the words this turn wrote, if any. The answer of the turn BEFORE is not one: after
+                                # a Stop the agent returns "" and the window showed the previous answer again as if
+                                # it were this one (2026-12-01)
+                                said = _last_said(a)
+                                answer = (said.get("content") or "") if said is not None and said is not prev else ""
                 finally:
                     sys.stdin = stdin
         except KeyboardInterrupt:
@@ -344,6 +393,10 @@ class Hub:
             for aid in list(self.pending):   # nobody can answer an approval of a turn that ended
                 self.answer(aid, False)
             self.busy = False
+        if err is None and self._stopped:
+            # the agent catches the interrupt inside turn() (and stops its own workers there), so the job ends
+            # normally: it was still a Stop, and the page shows it as one
+            err = "stopped"
         if err:
             self.emit("error", text=err, log=_clean(out.text)[-3000:])
         else:
@@ -353,6 +406,12 @@ class Hub:
                 # /new, /resume, /fork: the page shows the conversation it switched to, not the one it left
                 self.emit("transcript", messages=self._transcript())
             self.emit("answer", text=answer, log="" if slash else said[-6000:], mono=slash)
+            if then is not None:
+                try:
+                    res = then()
+                except Exception as e:  # noqa: BLE001 - the window survives; the error is the note
+                    res = f"{type(e).__name__}: {e}"
+                self.emit("note", text="Deleted the conversation." if res == "ok" else f"Not deleted: {res}")
         self.emit("status", busy=False)
 
     def _after_interrupt(self):
@@ -382,10 +441,162 @@ class Hub:
             with contextlib.suppress(Exception):
                 out["sid"] = str((self.agent.s or {}).get("sid") or "")
             with contextlib.suppress(Exception):
-                out["sessions"] = [{"sid": r["sid"], "title": _clean(r.get("title") or "")[:120], "n": int(r.get("n") or 0),
-                                    "updated": str(r.get("updated") or "")}
-                                   for r in G.list_sessions(40) if r.get("n")]
+                out["sessions"] = self._session_rows()
         return out
+
+    # ------------------------------------------------------------------ the status bar's meter
+    def usage(self):
+        """What /usage and the line under each terminal answer say, as numbers for the status bar: this window's
+        model calls and tokens (gnoc_monitor's session tally, cached input included), the current turn's summary
+        line, and how full the lead model's context window is. No money: gnoc keeps no price list, and a guessed
+        price on screen would be worse than none."""
+        out = {"calls": 0, "in": 0, "out": 0, "cached": 0, "elapsed": 0.0, "models": [], "turn": "",
+               "live": 0, "ctx_pct": None, "ctx_window": 0, "host": ""}
+        G = self.G
+        if G is None:
+            return out
+        MON = getattr(G, "MON", None)
+        with contextlib.suppress(Exception):
+            u = MON.session_usage()
+            out.update(calls=int(u["calls"]), elapsed=round(float(u["elapsed"]), 1),
+                       cached=int(u.get("cached") or 0), **{"in": int(u["in"]), "out": int(u["out"])})
+            out["models"] = [{"model": MON.short_model(k), "calls": int(v["calls"]), "in": int(v["in"]),
+                              "out": int(v["out"]), "cached": int(v.get("cached") or 0),
+                              "secs": round(float(v.get("secs") or 0), 1)} for k, v in u["models"]]
+        with contextlib.suppress(Exception):
+            out["live"] = int(MON.live_tokens()) if self.busy else 0
+        with contextlib.suppress(Exception):
+            if self.agent is not None:
+                host = G._lead_host()
+                out["host"], out["ctx_window"] = str(host), int(G.ctx_for(host))
+                out["ctx_pct"] = int(G.prompt_ctx_pct(self.agent))
+                out["turn"] = _clean(MON.turn_summary(ctx_pct=out["ctx_pct"]))[:300]
+        return out
+
+    # ------------------------------------------------------------------ the model picker
+    def models(self):
+        """GET /api/models: the models installed on this computer (from `gnoc models json`, the same report the
+        control panel reads), the cloud providers with whether a key is set (never the key, nor any part of it),
+        and which model the lead and the worker use now. Switching is /model and /worker, sent like a typed line,
+        so the picker cannot drift from what the terminal does."""
+        out = {"lead": "", "worker": "", "local": {"ok": False, "error": "", "models": []}, "cloud": []}
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with contextlib.suppress(Exception):
+                self._load()
+            G = self.G
+            if G is None:
+                out["local"]["error"] = "gnoc is still starting"
+                return out
+            with contextlib.suppress(Exception):
+                out["lead"], out["worker"] = str(G.role_spec("lead") or ""), str(G.role_spec("worker") or "")
+            loc = local_models()
+            for m in loc["models"]:
+                m["lead"], m["worker"] = _is_local(out["lead"], m["name"]), _is_local(out["worker"], m["name"])
+            out["local"] = loc
+            with contextlib.suppress(Exception):
+                import gnoc_cloud
+                for name, row in gnoc_cloud.providers().items():
+                    default, models = str(row[2]), [str(x) for x in (row[3] or [])][:12]
+                    key = ("keyless" if gnoc_cloud.keyless(name) else "set" if gnoc_cloud.key_for(name)
+                           else "not set")
+                    out["cloud"].append({"name": str(name), "default": default,
+                                         "models": [x for x in dict.fromkeys([default] + models) if _SPEC_OK.fullmatch(x)],
+                                         "key": key, "lead": _cloud_of(out["lead"]) == name,
+                                         "worker": _cloud_of(out["worker"]) == name,
+                                         "ok": bool(_SPEC_OK.fullmatch(f"{default}@{name}"))})
+        return out
+
+    # ------------------------------------------------------------------ saved conversations
+    def _session_rows(self, query=""):
+        """The sidebar's list: pinned conversations first (however old), then the 40 newest; or, with a query,
+        every saved conversation that matches it. Names the user gave win over the automatic titles."""
+        G = self.G
+        sdir = getattr(G, "SESSIONS_DIR", None)
+        meta = read_meta(sdir) if sdir else {}
+        rows = [r for r in G.list_sessions(400) if r.get("n") and valid_sid(r.get("sid"))]
+        if query and sdir:
+            rows = search_sessions(sdir, rows, meta, query, own=getattr(G, "_own_text", None))
+        out = []
+        for r in rows:
+            m = meta.get(r["sid"]) or {}
+            out.append({"sid": r["sid"], "title": _clean(m.get("title") or r.get("title") or "")[:120],
+                        "n": int(r.get("n") or 0), "updated": str(r.get("updated") or ""),
+                        "pinned": m.get("pinned") is True, "named": bool(m.get("title")),
+                        **({"snippet": _clean(r.get("snippet") or "")[:300]} if query else {})})
+        if not query:
+            pinned = [r for r in out if r["pinned"]]
+            out = pinned + [r for r in out if not r["pinned"]][:40]
+        return out
+
+    def sessions(self, query):
+        """GET /api/sessions?q=: search the saved conversations (an empty query is the sidebar's own list)."""
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with contextlib.suppress(Exception):
+                self._load()
+            if self.G is None:
+                return []
+            return self._session_rows(str(query or "")[:200])
+
+    def conversation(self, action, sid, title="", pinned=False):
+        """Rename, pin/unpin or delete one saved conversation. -> "ok" or a line saying why not."""
+        if not valid_sid(sid):
+            return "that is not a saved conversation"
+        if self.G is None:
+            return "gnoc is still starting"
+        sdir = self.G.SESSIONS_DIR
+        if _session_files(sdir, sid) is None:
+            return "that is not a saved conversation"
+        if action in ("rename", "pin"):
+            with self._meta_lock:
+                meta = read_meta(sdir)
+                m = dict(meta.get(sid) or {})
+                if action == "rename":
+                    name = clean_title(title)
+                    if name:
+                        m["title"] = name
+                    else:
+                        m.pop("title", None)   # an empty name gives the conversation its own title back
+                else:
+                    if pinned is True:
+                        m["pinned"] = True
+                    else:
+                        m.pop("pinned", None)
+                if m:
+                    meta[sid] = m
+                else:
+                    meta.pop(sid, None)
+                write_meta(sdir, meta)
+            self.emit("sessions")
+            return "ok"
+        if action != "delete":
+            return "unknown action"
+        if self.busy:
+            return "busy"
+        if sid == self._sid():
+            # the open conversation: the window moves to a new one first, exactly as /new does, as a job (one at a
+            # time, like a turn); the file goes once nothing writes it any more
+            self.busy = True
+            self._stopped = False
+            self.emit("status", busy=True)
+            self.worker = threading.Thread(target=self._run, args=("/new",),
+                                           kwargs={"then": lambda: self._forget(sid)}, daemon=True,
+                                           name="gnoc-gui-delete")
+            self.worker.start()
+            return "ok"
+        return self._forget(sid)
+
+    def _forget(self, sid):
+        sdir = self.G.SESSIONS_DIR
+        if sid == self._sid():   # /new did not take: never delete the file the agent is writing
+            return "that conversation is still open"
+        res = delete_session(sdir, sid)
+        if res == "ok":
+            with self._meta_lock:
+                meta = read_meta(sdir)
+                if meta.pop(sid, None) is not None:
+                    write_meta(sdir, meta)
+            self.emit("sessions")
+        return res
 
     def _emit_transcript(self):
         """The conversation the agent now holds, for the page to draw again."""
@@ -511,6 +722,7 @@ class Hub:
         th = self.worker
         if not (self.busy and th and th.is_alive()):
             return False
+        self._stopped = True
         with contextlib.suppress(Exception):
             self.G.INTERRUPT.set()
         with self._stop_lock:
@@ -522,8 +734,226 @@ class Hub:
         return True
 
 
+def _last_said(agent):
+    """The newest assistant message with words in it, as an object (compared by identity, not by text), or None."""
+    with contextlib.suppress(Exception):
+        for m in reversed(agent.s.get("history") or []):
+            if m.get("role") == "assistant" and (m.get("content") or "").strip():
+                return m
+    return None
+
+
 def _no_input(*_a, **_k):
     raise EOFError("the window answers setup questions with its own buttons")
+
+
+# ---------------------------------------------------------------------- the model picker
+# A model name the picker offers as a one-click switch. The click sends "/model <name>" as a line: a name from the
+# model server with a space, a newline or a quote in it would change what that line says, so it is listed but not
+# offered.
+_SPEC_OK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,199}")
+
+
+def local_models(timeout=15):
+    """The models installed on this computer, from `gnoc models json` (scripts/gnoc-models.py, the report the
+    control panel reads): {ok, error, models: [{name, size_gb, fit, switch}]}."""
+    exe = sys.executable.replace("pythonw.exe", "python.exe")
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if WIN else {}
+    try:
+        r = subprocess.run([exe, os.path.join(HERE, "gnoc-models.py"), "json"], capture_output=True, text=True,
+                           timeout=timeout, stdin=subprocess.DEVNULL, **kw)
+        lines = [ln for ln in (r.stdout or "").splitlines() if ln.strip().startswith("{")]
+        d = json.loads(lines[-1]) if lines else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return {"ok": False, "error": f"could not ask the model server ({type(e).__name__})", "models": []}
+    rows = []
+    for m in d.get("models") or []:
+        name = str(m.get("name") or "")
+        if not name:
+            continue
+        rows.append({"name": name[:200], "size_gb": float(m.get("size_gb") or 0), "fit": str(m.get("fit") or "")[:60],
+                     "switch": bool(_SPEC_OK.fullmatch(name))})
+    err = "" if rows or not d.get("error") else "the model server on this computer is not answering"
+    if not d:
+        err = "gnoc models said nothing"
+    return {"ok": not err, "error": err, "models": rows}
+
+
+def _is_local(spec, name):
+    """Whether role spec `spec` names installed model `name` on this computer (as `gnoc models` marks it)."""
+    s = str(spec or "")
+    if "@" in s:
+        s, host = s.rsplit("@", 1)
+        if host != "local":
+            return False
+    return bool(s) and s in (name, name.removesuffix(":latest"), name + ":latest")
+
+
+def _cloud_of(spec):
+    """The cloud provider a role spec runs on ("" for a model on a computer)."""
+    if "@" not in str(spec or ""):
+        return ""
+    host = str(spec).rsplit("@", 1)[1]
+    with contextlib.suppress(Exception):
+        import gnoc_cloud
+        host = gnoc_cloud.canonical(host)
+        return host if host in gnoc_cloud.providers() else ""
+    return ""
+
+
+# ---------------------------------------------------------------------- saved conversations: search, rename, pin, delete
+# A conversation id as gnoc_core.session._new_sid makes it ("20261201-101500-4242-1", or "...-legacy"): letters,
+# digits, "-" and "_" only. No dot, no slash, no backslash, no drive colon, so an id can never name a path outside
+# the sessions folder; the folder check in _session_files is a second lock on the same door.
+_SID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+_SEG_RE = re.compile(r"s\d{4,}\.json")
+SEARCH_MAX_FILE = 16 << 20   # a saved conversation bigger than this is searched by its title only
+
+
+def valid_sid(sid):
+    # fullmatch, not match with "$": "$" also matches before a trailing newline
+    return isinstance(sid, str) and bool(_SID_RE.fullmatch(sid))
+
+
+def _meta_path(sessions_dir):
+    """The window's own names and pins for saved conversations. Beside the sessions folder, never in it:
+    list_sessions reads every .json in there as a conversation, and Agent.save rewrites a conversation's title
+    from its history on every save, so a rename kept in the conversation file would not survive the next turn."""
+    return os.path.join(os.path.dirname(os.path.normpath(sessions_dir)), "gui-conversations.json")
+
+
+def read_meta(sessions_dir):
+    try:
+        with open(_meta_path(sessions_dir), encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(d, dict):
+        return {}
+    return {k: v for k, v in d.items() if valid_sid(k) and isinstance(v, dict)}
+
+
+def write_meta(sessions_dir, meta):
+    path = _meta_path(sessions_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(meta, fh)
+    os.replace(tmp, path)
+
+
+def clean_title(title):
+    """A name typed for a conversation: one line, no hidden or control characters, at most 120 characters."""
+    return " ".join(_HIDDEN.sub(" ", str(title or "")).split())[:120]
+
+
+def _session_files(sessions_dir, sid):
+    """The files that ARE conversation `sid`, each proven to sit in the sessions folder (or its segments/<sid>
+    folder) and not to be a link: [main json, lock, segment files...], or None when the id or a path is wrong."""
+    if not valid_sid(sid):
+        return None
+    base = os.path.realpath(sessions_dir)
+    main = os.path.join(base, sid + ".json")
+    if os.path.dirname(os.path.realpath(main)) != base or os.path.islink(main) or not os.path.isfile(main):
+        return None
+    files = [main, main + ".lock"]
+    seg_dir = os.path.join(base, "segments", sid)
+    if os.path.isdir(seg_dir) and not os.path.islink(seg_dir) and \
+            os.path.dirname(os.path.realpath(seg_dir)) == os.path.join(base, "segments"):
+        for fn in sorted(os.listdir(seg_dir)):
+            p = os.path.join(seg_dir, fn)
+            if _SEG_RE.fullmatch(fn) and os.path.isfile(p) and not os.path.islink(p):
+                files.append(p)
+    return files
+
+
+def delete_session(sessions_dir, sid):
+    """Remove conversation `sid` from the sessions folder: its file, its lock and its compaction segments, and
+    nothing else. -> "ok" or why not. Refused while another gnoc chat holds it open (its writer lock), because
+    that chat would write it straight back."""
+    import fcntl   # gnoc_compat stands in for it on Windows
+    files = _session_files(sessions_dir, sid)
+    if not files:
+        return "that is not a saved conversation"
+    main, lock = files[0], files[1]
+    fd = None
+    if os.path.exists(lock) and not os.path.islink(lock):
+        try:
+            fd = os.open(lock, os.O_RDWR)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            if fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+            return "that conversation is open in another gnoc chat; close it there first"
+    try:
+        os.remove(main)
+        for p in files[2:]:
+            with contextlib.suppress(OSError):
+                os.remove(p)
+        if len(files) > 2:
+            with contextlib.suppress(OSError):   # only when empty: anything else in there is not ours to remove
+                os.rmdir(os.path.dirname(files[2]))
+    except OSError as e:
+        return f"could not delete it ({e.strerror or e})"
+    finally:
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            with contextlib.suppress(OSError):
+                os.close(fd)
+    with contextlib.suppress(OSError):   # closed first: Windows cannot remove a file that is still open
+        if not os.path.islink(lock):
+            os.remove(lock)
+    return "ok"
+
+
+def _snippet(text, at, n):
+    a, b = max(0, at - 60), min(len(text), at + n + 90)
+    return ("…" if a else "") + text[a:b] + ("…" if b < len(text) else "")
+
+
+def search_sessions(sessions_dir, rows, meta, query, own=None, limit=60):
+    """Saved conversations whose name or words contain `query` (case-insensitive), newest first, each with a
+    short snippet of where it matched. Only what was said is searched: tool output and the harness's own
+    messages are skipped, as in the window's transcript."""
+    q = " ".join(str(query or "").split()).lower()[:200]
+    if not q:
+        return []
+    found = []
+    for r in rows:
+        sid = r.get("sid", "")
+        if not valid_sid(sid):
+            continue
+        title = (meta.get(sid) or {}).get("title") or r.get("title") or ""
+        snippet = ""
+        if q not in title.lower():
+            path = os.path.join(sessions_dir, sid + ".json")
+            try:
+                if os.path.getsize(path) > SEARCH_MAX_FILE:
+                    continue
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    hist = (json.load(fh) or {}).get("history") or []
+            except (OSError, ValueError, AttributeError):
+                continue
+            for m in hist:
+                role, c = m.get("role"), m.get("content")
+                if role not in ("user", "assistant") or not isinstance(c, str):
+                    continue
+                if role == "user" and own is not None:
+                    c = own(c)
+                c = " ".join(_clean(c).split())
+                at = c.lower().find(q)
+                if at >= 0:
+                    snippet = _snippet(c, at, len(q))
+                    break
+            if not snippet:
+                continue
+        found.append(dict(r, title=title, snippet=snippet))
+        if len(found) >= limit:
+            break
+    return found
 
 
 def _cloud_setup(G, provider, key):
@@ -791,6 +1221,12 @@ def make_handler(hub, token, host_ok):
                                             "local": {}})
             if u.path == "/api/info":
                 return self._json(200, hub.info())
+            if u.path == "/api/models":
+                return self._json(200, hub.models())
+            if u.path == "/api/usage":
+                return self._json(200, hub.usage())
+            if u.path == "/api/sessions":
+                return self._json(200, {"sessions": hub.sessions(q.get("q", [""])[0])})
             if u.path == "/api/events":
                 try:
                     after = int(q.get("after", ["0"])[0])
@@ -828,6 +1264,10 @@ def make_handler(hub, token, host_ok):
             if path == "/api/setup":
                 return self._json(200, {"result": hub.setup(str(data.get("kind", "")), str(data.get("provider", "")),
                                                             str(data.get("key", ""))[:4000])})
+            if path == "/api/conversation":
+                return self._json(200, {"result": hub.conversation(str(data.get("action", "")), data.get("sid"),
+                                                                   str(data.get("title", ""))[:1000],
+                                                                   data.get("pinned") is True)})
             if path == "/api/pickfolder":
                 return self._json(200, {"path": pick_folder(str(data.get("start") or ""))})
             if path == "/api/open":
