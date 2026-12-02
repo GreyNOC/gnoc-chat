@@ -135,14 +135,102 @@ def claim_mismatches(entries, answer):
     return out
 
 
+# a route the answer names: `/items/customers`, | /v1/console | ... - two characters at least after the slash
+_ROUTEREF = re.compile(r"(?<![\w.:/<-])(/[A-Za-z0-9_][A-Za-z0-9_.~%-]*(?:/[A-Za-z0-9_.~%{}:-]+)*)")
+UNBACKED_MIN = 3
+
+
+def unbacked_routes(entries, answer, root=""):
+    """Routes the answer names that are in NO request sent this turn and in NO byte captured this turn.
+
+    Why (program-50, 2026-12-01): the lead got a 53-byte 401 from /server/specs/oas and reported "the OAS spec
+    lists these paths" with a nine-row table (/items/customers, /items/orders, ...) that it had invented a turn
+    earlier, citing the capture by name. The count was right and the status was right, so nothing objected.
+    Only a turn that captured something is judged, and only from UNBACKED_MIN routes up: one route named as the
+    next probe is a plan, a table of them next to a capture is a claim about that capture."""
+    if not entries:
+        return []
+    named = list(dict.fromkeys(m.rstrip(".,;:)") for m in _ROUTEREF.findall(str(answer or ""))))
+    named = [r for r in named if len(r) > 3 and not re.fullmatch(r"/\d+(/\d+)*", r)]
+    if len(named) < UNBACKED_MIN:
+        return []
+    hay = []
+    for e in entries:
+        hay.append(str(e.get("url") or ""))
+        raw = str(e.get("raw") or "")
+        if raw:
+            for cand in (raw, os.path.join(root or "", raw)):
+                try:
+                    with open(cand, encoding="utf-8", errors="replace") as fh:
+                        hay.append(fh.read(4_000_000))
+                    break
+                except OSError:
+                    continue
+    blob = "\n".join(hay).lower().replace("\\/", "/")
+    missing = [r for r in named if r.lower() not in blob]
+    return missing if len(missing) >= UNBACKED_MIN else []
+
+
+_HTTP_CODES = frozenset("200 201 202 204 206 301 302 303 304 307 308 400 401 403 404 405 406 409 410 415 422 "
+                        "429 500 501 502 503 504".split())
+
+
+def path_status_mismatches(entries, answer):
+    """Answer lines that name a path requested this turn next to a status NO capture of that path carries.
+
+    Why (program-50, 2026-12-01): five GETs came back `200 len=149 Authentication required`; the answer's table
+    said `/api/system/users | 401 | 108` for those five and listed nine more rows for requests never sent. The raw
+    files were not cited, so claim_mismatches had nothing to tie. The path is the tie. Returns [(path, said, truth)]."""
+    by = {}
+    for e in entries:
+        pth = (urlsplit(e.get("url") or "").path or "/").rstrip("/") or "/"
+        by.setdefault(pth.lower(), set()).add(str(e.get("status")))
+    out, done = [], set()
+    for line in str(answer or "").splitlines():
+        low = line.lower()
+        for pth in sorted(by, key=len, reverse=True):
+            if len(pth) < 4 or pth in done:
+                continue
+            m = re.search(re.escape(pth) + r"(?![\w/-])", low)
+            if not m:
+                continue
+            said = set(_STATUS.findall(_RAWREF.sub(" ", line[m.end():]))) & _HTTP_CODES   # a length is not a status
+            if said and not (said & by[pth]):
+                out.append((pth, "/".join(sorted(said)), "/".join(sorted(by[pth]))))
+                done.add(pth)
+            break
+    return out
+
+
 def _short(s, n):
     s = str(s or "")
     return s if len(s) <= n else s[:n - 3] + "..."
 
 
-def lines(entries, answer="", probe_tools_ran=False):
+_WIRE_CLAIM = re.compile(r"(?i)\bHTTP[ /]*(?:1\.1|2)?\s*[1-5]\d\d\b|\|\s*\**(?:HTTP\s*)?[1-5]\d\d\**\s*\|"
+                         r"|->\s*[1-5]\d\d\b|\bstatus\W{1,4}[1-5]\d\d\b")
+_WIRE_TARGET = re.compile(r"https?://|(?<![\w.])/[A-Za-z0-9_][\w.-]*/[\w./{}-]+")
+
+
+def asserts_wire_results(answer):
+    """True when the answer reports request results: two or more status statements next to a URL or a route."""
+    t = str(answer or "")
+    return len(_WIRE_CLAIM.findall(t)) >= 2 and bool(_WIRE_TARGET.search(t))
+
+
+UNSENT = ("NOTHING WAS SENT this turn, so every status, length and body in the answer above was written by the "
+          "model, not returned by a request. Treat it as NOT RUN and fire the requests for real")
+
+
+def lines(entries, answer="", probe_tools_ran=False, root=""):
     """The receipt block as plain lines (no colour), or [] when this turn had nothing to show."""
     if not entries and not probe_tools_ran:
+        # No probe tool was even called, and the answer is a table of statuses and bodies. That was the one
+        # case with NO receipt block at all: asked for five GETs, a 9B lead made zero calls and answered with
+        # five rows of invented JSON (user counts, a region list) for a host it never reached, and the
+        # screen showed nothing to contradict it (program-50, 2026-12-01).
+        if asserts_wire_results(answer):
+            return ["receipts (harness): 0 requests this turn and no probe tool was called", "claim check: " + UNSENT]
         return []
     n = len(entries)
     bots = collections.Counter(e["actor"] for e in entries if e.get("actor"))
@@ -152,6 +240,8 @@ def lines(entries, answer="", probe_tools_ran=False):
     if not entries:
         out[0] = ("receipts (harness): 0 captured requests this turn (a browser or js_mine fetch is not a "
                   "captured request)")
+    if not entries and asserts_wire_results(answer):
+        out.append("claim check: " + UNSENT)
     for e in entries[:MAX_LINES]:
         u = urlsplit(e["url"])
         path = (u.path or "/") + (("?" + u.query) if u.query else "")
@@ -172,6 +262,16 @@ def lines(entries, answer="", probe_tools_ran=False):
         out.append(f"the answer says {said}; the harness counted {n}")
     for ref, said_x, truth in claim_mismatches(entries, answer)[:6]:
         out.append(f"claim check: the answer ties raw/{ref} to {said_x}; that capture is {truth}")
+    wrong = path_status_mismatches(entries, answer)
+    if wrong:
+        out.append("claim check: the answer gives a status the capture does not carry for "
+                   + "; ".join(f"{p} (said {s_}, captured {t})" for p, s_, t in wrong[:6])
+                   + (" ..." if len(wrong) > 6 else ""))
+    ghost = unbacked_routes(entries, answer, root)
+    if ghost:
+        out.append(f"claim check: {len(ghost)} route(s) the answer names are in NO request or response captured "
+                   f"this turn: {', '.join(ghost[:8])}{' ...' if len(ghost) > 8 else ''} - not evidence, do not "
+                   "build on them until a capture shows them")
     return out
 
 

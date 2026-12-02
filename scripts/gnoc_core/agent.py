@@ -109,6 +109,19 @@ def _png_size(path):
     return None
 
 
+def _redact_transcript(history):
+    """The conversation as it may be written to disk: every registered secret and private key replaced.
+
+    The live history is left alone - the model keeps seeing exactly what was said - and the boundary
+    between memory and disk is where the redaction happens. A transcript quotes whatever the chat carried
+    (a credential the user pasted, a token a log line printed); the trajectory and the lesson book already
+    redact on write, and this closes the last sink that kept the raw value. `redact_tree` does it in one
+    pass over the secret set, so a several-hundred-message save does not walk the store per message.
+    """
+    import gnoc_secrets
+    return gnoc_secrets.redact_tree(list(history or []))
+
+
 def _turn_picture_sizes(s):
     """The sizes of the pictures saved during this turn: {(w, h)}."""
     import os
@@ -270,6 +283,7 @@ class Agent:
             "SESSIONS_DIR", "_atomic_json", "_now", "_session_path", "_title_of", "datetime",
             "os", "session_file", "timezone",
         )
+        history = _redact_transcript(self.s["history"])
         os.makedirs(SESSIONS_DIR, exist_ok=True)
         sid = self.s.get("sid") or f"{_now():%Y%m%d-%H%M%S}-legacy"
         if not os.path.exists(_session_path(sid)):
@@ -277,7 +291,7 @@ class Agent:
                 when = datetime.fromtimestamp(os.path.getmtime(session_file()), timezone.utc).isoformat()
             except OSError:
                 when = _now().isoformat()
-            _atomic_json(_session_path(sid), {"history": self.s["history"], "title": _title_of(self.s["history"]),
+            _atomic_json(_session_path(sid), {"history": history, "title": _title_of(history),
                                               "program": self.s.get("program"), "updated": when})
 
     def save(self):
@@ -292,8 +306,13 @@ class Agent:
         _atomic_json(session_file(), settings)
         if self.s["history"]:
             os.makedirs(SESSIONS_DIR, exist_ok=True)
+            # A transcript quotes whatever the chat carried, including a credential GreyNOC pasted. Every
+            # tool result is redacted on the way in (dispatch), and the trajectory and lesson book redact on
+            # write; the saved conversation was the one sink that kept the raw value. Redacted here, at the
+            # boundary between memory and disk, so the live history (and the model's own context) is intact.
+            history = _redact_transcript(self.s["history"])
             doc = {
-                "history": self.s["history"], "title": _title_of(self.s["history"]),
+                "history": history, "title": _title_of(history),
                 "program": self.ctx.program, "briefed": self.s.get("briefed", {}),
                 "show_thoughts": self.s.get("show_thoughts", True), "updated": _now().isoformat(),
                 "origin": self.s.get("_origin") or _origin()}
@@ -1821,7 +1840,10 @@ class Agent:
                                      "nothing, and repeating them will not change that. Your tools are off for the "
                                      "rest of this turn. Answer me now from what the calls that DID work showed. Say "
                                      "plainly what you could not check and why; if one command needs my approval, "
-                                     "name it once so I can run it or allow it."})
+                                     "name it once so I can run it or allow it. A refused call returned NOTHING: do "
+                                     "not describe a response, a list of routes or a finding that no call this turn "
+                                     "actually returned. If the request I asked for was never sent, say exactly that, "
+                                     "quote the refusal that stopped it, and name the one call that would unblock it."})
                     # Counted AFTER the calls ran, from what each one returned: an edit that was refused changed
                     # nothing. Counted before, two refused edits (old text not found) set off the verify push, a
                     # review of an empty diff, and "it did change files: /changes shows what" (2026-11-20 SWE drive).
@@ -3199,18 +3221,18 @@ class Agent:
         answer states a different probe count. The same block is saved as a non-model note, so the next turn's
         model reads the true count instead of its own claim."""
         (
-            dim, orange, say,
+            WS, dim, orange, say,
         ) = bind(
-            "dim", "orange", "say",
+            "WS", "dim", "orange", "say",
         )
         ran = any(((c.get("function") if isinstance(c, dict) else None) or {}).get("name") in _receipts.RECEIPT_TOOLS
                   for m in msgs[turn_start:] if m.get("role") == "assistant" for c in (m.get("tool_calls") or []))
         block = _receipts.lines(_receipts.since(start), answer if isinstance(answer, str) else "",
-                                probe_tools_ran=ran)
+                                probe_tools_ran=ran, root=WS)
         if not block:
             return
         for i, ln in enumerate(block):
-            if ln.startswith("the answer says"):
+            if ln.startswith(("the answer says", "claim check:")):
                 say(dim("  ⎿  ") + orange(ln))
             else:
                 say(dim(("  ⎿  " if i == 0 else "     ") + ln))

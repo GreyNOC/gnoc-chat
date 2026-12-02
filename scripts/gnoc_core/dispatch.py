@@ -743,6 +743,19 @@ def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
     # message came from, and only that chat's allowlisted owner can answer it. Defined before the branch because
     # the refusal handling below reads it whether or not this call needed approval.
     _remote = getattr(ctx, "remote_approver", None)
+    # A no is a no for the rest of the turn. Declined once, the same POST came back to the prompt three more
+    # times in one turn (each a 180 s wait), because only the model was told and a 9B lead does not listen
+    # (program-50, 2026-12-01). The key is the action's TARGET, so a new body on the same URL is the same ask.
+    _no_key = None
+    if need and isinstance(s, dict):
+        _a = args if isinstance(args, dict) else {}
+        _no_key = (str(s.get("_turn_user") or ""), name, str(_a.get("method") or "").upper(),
+                   str(_a.get("url") or _a.get("command") or _a.get("path") or sorted(_a.items()))[:400])
+        if _no_key in (s.get("_declined_turn") or ()):
+            return (name, args,
+                    "not run and not asked again: the user already declined this same action earlier in this turn. "
+                    "Their no stands until the user says otherwise. Stop calling it; finish your answer with what you "
+                    "have and tell them plainly it was not run.")
     if need:
         ans = _approve(name, args, interactive, approver=_remote) if _remote is not None else \
             _approve(name, args, interactive)
@@ -779,6 +792,8 @@ def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
             # _approve returns False with no prompt when nothing can answer one (a one-shot `gnoc chat "..."`,
             # a pipe, a worker). Saying "GreyNOC declined" there is a lie the model then repeats to him.
             if interactive or _remote is not None:   # a gateway no is the user's no too, not "nobody could ask"
+                if isinstance(s, dict) and _no_key:   # remembered for this turn: the same ask is not put twice
+                    s["_declined_turn"] = [k for k in (s.get("_declined_turn") or []) if k[0] == _no_key[0]] + [_no_key]
                 if isinstance(s, dict):   # a no counts like a wall: no "carry out the plan" push after it
                     s["_walls"] = s.get("_walls", 0) + 1
                 return (name, args,

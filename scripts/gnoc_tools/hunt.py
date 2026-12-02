@@ -437,18 +437,31 @@ def _index_routes(program, limit=400):
                     if "." in tok and " " not in tok:
                         apexes.add(tok)
             if apexes:
+                # ONE streamed pass, the host suffix-matched here: a `url LIKE '%apex%'` term per scope
+                # apex made the scan cost rows x apexes (22 s on program-50's 237 apexes, 2026-12-01).
+                import gnoc_hunt
                 con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-                where = " OR ".join("url LIKE ?" for _ in apexes)
-                rows = con.execute("SELECT DISTINCT url FROM urls WHERE url LIKE 'http%' AND (" + where
-                                   + ") LIMIT 4000",
-                                   tuple("%" + a + "%" for a in sorted(apexes))).fetchall()
-                con.close()
-                for (u,) in rows:
-                    try:
-                        ok, _ = lib_scope.program_allows(u, program, WS)
-                    except Exception:  # noqa: BLE001
+                rows, seen_u = [], set()
+                for (u,) in con.execute("SELECT url FROM urls WHERE url LIKE 'http%'"):
+                    parts = u.split("/", 3)
+                    if len(parts) < 3 or u in seen_u:
                         continue
-                    if not ok:
+                    host = parts[2].rsplit("@", 1)[-1].split(":", 1)[0]
+                    if gnoc_hunt.under_apex(host, apexes):
+                        seen_u.add(u)
+                        rows.append((u,))
+                        if len(rows) >= 4000:
+                            break
+                con.close()
+                allowed = {}   # scope verdict per origin: program_allows re-parses SCOPE.txt on every call
+                for (u,) in rows:
+                    origin = "/".join(u.split("/", 3)[:3])
+                    if origin not in allowed:
+                        try:
+                            allowed[origin] = lib_scope.program_allows(origin + "/", program, WS)[0]
+                        except Exception:  # noqa: BLE001
+                            allowed[origin] = False
+                    if not allowed[origin]:
                         continue
                     p = urlsplit(u).path or "/"
                     if p and p != "/" and not any(p.lower().endswith(x) for x in _GHOST_SKIP_EXT):
@@ -794,14 +807,30 @@ def t_gnoc(ctx, args):
         w = [os.path.join(here, x) if (x and not x.startswith("-") and not os.path.isabs(x)
                                        and os.path.isfile(os.path.join(here, x))
                                        and not os.path.exists(os.path.join(WS, x))) else x for x in w]
+    cli = os.path.join(WS, "scripts/gnoc")
+    if not os.path.isfile(cli):
+        # The workspace is not always the install: GNOC_WORKSPACE can point at a bare workspace (state,
+        # targets, reports) with no harness beside it, and a release can sit anywhere. The CLI that must
+        # answer is the one beside THIS module; the old code passed a missing path to Popen, and the
+        # FileNotFoundError escaped the tool to the model as `tool failed` (2026-11-30 production gate).
+        here_cli = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "gnoc")
+        if os.path.isfile(here_cli):
+            cli = here_cli
+        else:
+            return (f"not run: no gnoc CLI found at {os.path.join(WS, 'scripts/gnoc')} or {here_cli}. "
+                    "The harness's own commands need it beside the modules; the tools themselves still work.")
     try:
         # A video render (1080p, voice, two formats) is minutes of work by design, and the 300 s cap killed
         # one mid-encode (2026-10-25); every other gnoc command stays on the short leash.
         limit = VIDEO_RENDER_LIMIT_S if _video_render_words(w) else 300
-        r = _run_group([os.path.join(WS, "scripts/gnoc")] + w, capture_output=True, text=True, timeout=limit,
-                           cwd=WS, env=gnoc_secrets.child_env({"GNOC_PLAIN": "1"}), stdin=subprocess.DEVNULL)  # T1.7
+        r = _run_group([cli] + w, capture_output=True, text=True, timeout=limit,
+                       cwd=WS if os.path.isdir(WS) else os.path.dirname(cli),
+                       env=gnoc_secrets.child_env({"GNOC_PLAIN": "1"}), stdin=subprocess.DEVNULL)  # T1.7
     except subprocess.TimeoutExpired:
         return f"`gnoc {' '.join(w)}` TIMED OUT after {limit}s and was killed; check its state with `gnoc status`"
+    except OSError as e:
+        return (f"not run: the gnoc CLI at {cli} could not start ({type(e).__name__}: {e}). "
+                "Run `gnoc status` yourself in a terminal.")
     out = _ANSI.sub("", (r.stdout or "") + (r.stderr or ""))
     if not r.returncode and w and w[0] in ("stop", "pause"):
         # `gnoc stop` stops the fleet; it must also end this chat's hunt stance, or the next message still runs
@@ -2436,7 +2465,10 @@ def _propose(model, host, msgs, n=1800):
         m2 = llm_chat(model, host, msgs + [{"role": "assistant", "content": (m.get("content") or "")[:2000]},
                                            {"role": "user", "content": "Return ONLY the JSON array of hypothesis "
                                                                        "objects now, no prose, no code fence."}],
-                      num_predict=n, timeout=TOOL_LLM_TIMEOUT)
+                      # think OFF on the retry: a reasoning model can spend the whole budget on its hidden pass
+                      # and hand back EMPTY content (Gemma worker, 164 s, 0 chars, 2026-12-01), and asking the
+                      # same way again buys the same nothing
+                      num_predict=n, timeout=TOOL_LLM_TIMEOUT, think=False)
         got = _parse_list(m2.get("content"))
     return got
 
@@ -2653,6 +2685,11 @@ def t_node(ctx, action="search", kind="", title="", body="", node_id=0, src_id=0
         return "no active program: set_program first"
     if action == "approval_list":
         return t_approvals(ctx, state=state, query=query, limit=limit)
+    if action == "add" and str(kind).strip().lower() == "todo":
+        action = "todo_add"      # a todo is not a node kind; the model meant the todo list (9B lead, 2026-12-01)
+    if action == "todo_add" and not content:
+        # the node fields are right there in the same call: a todo written as title/body is still a todo
+        content = ": ".join(x for x in (str(title or "").strip(), str(body or "").strip()) if x)
     if action.startswith("todo_"):
         return t_todo(ctx, action=action[5:], content=content, todo_id=todo_id, state=state,
                       depends_on=depends_on, worker=worker, lease_secs=lease_secs,

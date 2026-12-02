@@ -246,8 +246,12 @@ def list_sessions(limit=15):
                 d = json.loads(_read(os.path.join(STATE.sessions_dir, fn)) or "{}")
             except ValueError:
                 continue
+            # A session written by an older/broken build can carry a numeric `updated`. The sort compares
+            # these, so one int beside one ISO string raised TypeError and took out /sessions and resume.
+            updated = d.get("updated", "")
             rows.append({"sid": fn[:-5], "title": _stored_title(d),
-                         "n": len(d.get("history") or []), "updated": d.get("updated", ""),
+                         "n": len(d.get("history") or []),
+                         "updated": updated if isinstance(updated, str) else str(updated or ""),
                          "program": d.get("program"), "origin": d.get("origin", "")})
     rows.sort(key=lambda r: r["updated"], reverse=True)
     return rows[:limit]

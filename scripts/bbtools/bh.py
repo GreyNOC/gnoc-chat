@@ -94,6 +94,20 @@ def _probe_port(host: str, port: int, timeout: float = 1.0) -> bool:
         return False
 
 
+def _burp_error_page(body: str) -> str | None:
+    """The message of Burp's own error page, or None when `body` is anything else.
+
+    Matched on the page Burp generates (its product title AND its Error heading), never on a target page
+    that merely mentions Burp."""
+    import html as _html
+    import re as _re
+    head = (body or "")[:6000]
+    if not _re.match(r"\s*<html><head><title>Burp Suite [^<]{0,60}</title>", head) or "<h1>Error</h1>" not in head:
+        return None
+    m = _re.search(r"<h1>Error</h1>\s*<p>(.*?)</p>", head, _re.S)
+    return _html.unescape(_re.sub(r"\s+", " ", m.group(1)).strip())[:200] if m else "error page"
+
+
 def _burp_proxy_url() -> str | None:
     """Proxy URL of the MCP-BOUND Burp, or None if that Burp has no live listener.
 
@@ -193,6 +207,29 @@ def req(
             kw["data"] = body
 
     resp = sess.request(method.upper(), url, **kw)
+
+    # Burp answers for the target when it cannot reach it: its OWN error page, status 200, saying
+    # "Unknown host" / "timed out" / "connection refused". Recorded as-is that is a live 200 from a host that
+    # does not resolve - 7 of 36 hosts in one program-50 sweep read "200, title Burp Suite Community
+    # Edition" and the lead called one of them a clear app candidate (2026-12-01). The proxy's failure is
+    # not the target's response: go direct, and let a real transport error surface as one.
+    if use_burp:
+        try:
+            proxy_said = _burp_error_page(resp.text)
+        except Exception:
+            proxy_said = None
+        if proxy_said:
+            if via == "burp":
+                raise RuntimeError(f"Burp could not reach the target: {proxy_said}")
+            print(f"bh: Burp returned its own error page ({proxy_said}); retrying direct", file=sys.stderr)
+            use_burp = False
+            sess = make_session(None, burp_proxy=False,
+                                egress=egress_for_scope(scope_file) if scope_file else None)
+            if getattr(sess, "egress", None) and not getattr(sess, "scope_proxy", None):
+                inner = getattr(sess, "_s", None)
+                if inner is not None:
+                    inner.proxies = {"http": sess.egress, "https": sess.egress}
+            resp = sess.request(method.upper(), url, **kw)
 
     resp_body = ""
     try:

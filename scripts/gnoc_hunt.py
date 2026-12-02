@@ -47,7 +47,10 @@ CROWNS = {"rce": 10, "ato": 9, "cross-tenant": 9, "money": 9, "mass-pii": 8, "ad
 CROWN_ALIASES = {"account-takeover": "ato", "takeover": "ato", "remote-code-execution": "rce", "code-exec": "rce",
                  "money-movement": "money", "payment": "money", "pii": "mass-pii", "idor-write": "cross-user-write",
                  "idor-read": "cross-user-read", "privesc": "admin", "credential": "secret", "token": "secret",
-                 "anonymous": "unauth", "unauthenticated": "unauth", "attacker-account": "own-account"}
+                 "anonymous": "unauth", "unauthenticated": "unauth", "attacker-account": "own-account",
+                 # what a small lead actually writes for "no login needed" (refused as "not a crown class", 2026-12-01)
+                 "unauth-access": "auth-bypass", "unauthorized-access": "auth-bypass", "authbypass": "auth-bypass",
+                 "authentication-bypass": "auth-bypass", "missing-auth": "auth-bypass"}
 CONF = {"proven": 1.0, "lead": 0.6, "hypothesized": 0.3}
 STATUSES = ("open", "probing", "lead", "candidate", "dead", "unfired")
 FLOOR = 8
@@ -1343,11 +1346,18 @@ def reopen_refusal(program, h, notes):
         walls = {}
     probed = {("/" + route_key(r).split("/", 1)[1]).rstrip("/") for r in (h.get("routes") or {}) if "/" in route_key(r)}
     wall_paths = {("/" + rk.split("/", 1)[1]).rstrip("/") for rk in walls if "/" in rk}
-    for pth in paths:
+    # Judge the NEW routes the notes name, not every path they mention. A note that names the new route AND
+    # recalls the old wall ("/server/specs/oas ...; 9 prior probes on /items/articles") was refused on the
+    # recalled wall, three times in one turn, so the one route worth firing was never reached and the lead
+    # then wrote up a response it never got (2026-12-01). Only a note with NO new route is the same probe again.
+    stale = {w.lower() for w in wall_paths} | {w.lower() for w in probed}
+    fresh = [pth for pth in paths if pth.lower() not in stale]
+    if not fresh:
+        pth = paths[0]
         if pth.lower() in {w.lower() for w in wall_paths}:
             return f"refused: {pth} is a program wall; reopening {h['id']} on it is the same probe again."
-        if pth.lower() in {w.lower() for w in probed}:
-            return f"refused: {pth} was already probed under {h['id']}; a reopen needs a route it has not seen."
+        return f"refused: {pth} was already probed under {h['id']}; a reopen needs a route it has not seen."
+    paths = fresh
     for pth in paths:
         if is_static_asset(pth):
             return (f"refused: {pth} is a STATIC ASSET, so it cannot be the seam a reopen buys a new budget for. "
@@ -1426,8 +1436,14 @@ def closed_hypothesis(program, hyp_id):
         return None
     if not h or h.get("status") not in ("dead", "unfired"):
         return None
-    return (f"refused: {h['id']} is {h['status']} and takes no probe. If you found a REAL new route for its seam, "
-            f"reopen it first: hunt_hypothesis(action=update, id={h['id']}, status=open, notes='<the route and why>'); "
+    # The third way out goes FIRST in the reader's mind: a request about a DIFFERENT host or idea was being
+    # filed under whatever id the model remembered ("H1", "H2"), refused here, and the only exits offered were
+    # reopening that unrelated hypothesis or probing another old one (program-50, 2026-12-01).
+    return (f"refused: {h['id']} is {h['status']} and takes no probe ({h['id']} is: {str(h.get('title') or '')[:90]}). "
+            f"If this request tests a DIFFERENT idea or host than that, do not borrow its id: open a new one with "
+            f"hunt_hypothesis(action=add, ...) and send the request under the id it returns. "
+            f"If you found a REAL new route for {h['id']}'s own seam, reopen it first: "
+            f"hunt_hypothesis(action=update, id={h['id']}, status=open, notes='<the route and why>'); "
             "otherwise probe a live hypothesis (hunt_hypothesis action=list).")
 
 
@@ -2562,6 +2578,19 @@ def import_held(program):
     return n
 
 
+def under_apex(host, apexes):
+    """True when `host` is one of `apexes` or a subdomain of one. Label-exact, so a longer name that merely
+    ends in the same letters as an apex does not match."""
+    h = str(host or "").lower().rstrip(".")
+    while h:
+        if h in apexes:
+            return True
+        if "." not in h:
+            return False
+        h = h.split(".", 1)[1]
+    return False
+
+
 def _seen_hosts(program, limit=12):
     """In-scope hosts the hunt index has ACTUALLY captured, most-captured first.
 
@@ -2597,13 +2626,16 @@ def _seen_hosts(program, limit=12):
         return []
     rows = []
     try:
+        # ONE pass over the covering index, suffix-matched here. The earlier shape was one `host LIKE ?`
+        # term per scope apex: a leading-wildcard LIKE cannot use the index, so the cost was rows x apexes.
+        # On program-50 (237 apexes, 3.2M rows) that was 37 s here plus 22 s in the route twin, silent,
+        # on every /brief and at the start of every hunt (2026-12-01).
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        where = " OR ".join("host LIKE ?" for _ in apexes)
-        cur = con.execute("SELECT host, COUNT(*) n FROM hosts WHERE host IS NOT NULL AND (" + where + ") "
-                          "GROUP BY host ORDER BY n DESC LIMIT 60",
-                          tuple("%" + a for a in sorted(apexes)))
-        cand = cur.fetchall()
+        cur = con.execute("SELECT host, COUNT(*) n FROM hosts WHERE host IS NOT NULL GROUP BY host")
+        cand = [(h, n) for h, n in cur if under_apex(h, apexes)]
         con.close()
+        cand.sort(key=lambda r: -r[1])
+        cand = cand[:60]
     except Exception:  # noqa: BLE001
         return []
     for host, n in cand:

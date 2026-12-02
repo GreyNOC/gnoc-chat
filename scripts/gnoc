@@ -272,7 +272,9 @@ import threading  # noqa: E402
 import time
 from datetime import datetime, timezone
 
-WS = os.environ.get("GNOC_WS", (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+WS = os.environ.get("GNOC_WORKSPACE") or os.environ.get("GNOC_WS") or (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("GNOC_WORKSPACE", WS)   # one spelling for every module the CLI starts
+os.environ.setdefault("GNOC_WS", WS)
 STATE = os.path.join(WS, ".claude/state/hunt-loop")
 OC_STATE = os.path.join(WS, ".claude/state/opencode")
 HANDOFF = os.path.join(WS, "HANDOFF-CURRENT.md")

@@ -32,7 +32,8 @@ from datetime import datetime, timezone
 # shared helpers (consolidated from the per-module copies)
 from gnoc_core.util import _now_iso as _now
 
-WS = (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+WS = (os.environ.get("GNOC_WORKSPACE") or os.environ.get("GNOC_WS")
+      or (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))   # both env spellings: see gnoc_agent.WS
 DIR = os.path.join(WS, ".claude/state/orch/agent")
 LIVE = os.path.join(DIR, "lessons.jsonl")
 RETIRED = os.path.join(DIR, "lessons-retired.jsonl")

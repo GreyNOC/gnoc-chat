@@ -3810,29 +3810,75 @@ class TriangleSession20261123(unittest.TestCase):
 
 
 class IdleMemory20261123(unittest.TestCase):
-    """2026-11-23: "the gnoc engine seems to use up the ram even when the bot isnt running"."""
+    """2026-11-23: "the gnoc engine seems to use up the ram even when the bot isnt running".
 
-    def test_the_last_chat_closing_unloads_its_local_models(self):
-        from gnoc_core import llm
-        sent = []
+    2026-11-30: a finite GNOC_KEEP_ALIVE skipped the unload altogether, and machine.json sets it to
+    30m on every machine — closing the last chat left a 13 GB model (and its llama-server) resident.
+    """
 
-        class Ok:
+    @staticmethod
+    def _fake_urlopen(sent, loaded=("qwen3:8b",)):
+        class Reply:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def read(self):
+                return json.dumps(self.payload).encode()
+
             def __enter__(self):
                 return self
 
             def __exit__(self, *a):
                 return False
-        with unittest.mock.patch.object(llm, "_other_chats_open", return_value=False), \
-                unittest.mock.patch.dict(os.environ, {"GNOC_KEEP_ALIVE": ""}), \
-                unittest.mock.patch.object(G, "role_spec", side_effect=lambda r: {"lead": "qwen3:8b",
-                                                                                 "worker": "big@desktop"}[r]), \
-                unittest.mock.patch("urllib.request.urlopen", side_effect=lambda req, timeout=0: sent.append(
-                    json.loads(req.data)) or Ok()):
-            self.assertEqual(llm.release_local_models(), 1)
-        self.assertEqual(sent, [{"model": "qwen3:8b", "keep_alive": 0}])   # the desktop's model is not touched
-        with unittest.mock.patch.object(llm, "_other_chats_open", return_value=True):
-            self.assertEqual(llm.release_local_models(), 0)
-        from gnoc_core import cli
+
+        def urlopen(req, timeout=0):
+            if req.get_method() == "GET" and req.full_url.endswith("/api/ps"):
+                return Reply({"models": [{"name": name} for name in loaded]})
+            sent.append(json.loads(req.data))
+            return Reply({})
+
+        return urlopen
+
+    def _release(self, env, sent, loaded=("qwen3:8b",), other_chat=False):
+        import llm_endpoints
+        from gnoc_core import llm
+        with unittest.mock.patch.object(llm, "_other_chats_open", return_value=other_chat), \
+                unittest.mock.patch.dict(os.environ, {"GNOC_KEEP_ALIVE": env}), \
+                unittest.mock.patch.dict(llm_endpoints.HOSTS, {"local": "127.0.0.1:11434"}), \
+                unittest.mock.patch("urllib.request.urlopen", side_effect=self._fake_urlopen(sent, loaded)):
+            return llm.release_local_models()
+
+    def test_the_last_chat_closing_unloads_its_local_models(self):
+        sent = []
+        self.assertEqual(self._release("", sent), 1)
+        self.assertEqual(sent, [{"model": "qwen3:8b", "keep_alive": 0}])
+
+    def test_a_finite_keep_alive_does_not_keep_it_loaded_after_close(self):
+        """30m is the window BETWEEN messages, not a pin after the session ends (2026-11-30)."""
+        sent = []
+        self.assertEqual(self._release("30m", sent), 1)
+        self.assertEqual(sent, [{"model": "qwen3:8b", "keep_alive": 0}])
+
+    def test_an_explicit_forever_keep_alive_is_respected(self):
+        for env in ("-1", "-2h", "forever"):
+            sent = []
+            self.assertEqual(self._release(env, sent), 0, env)
+            self.assertEqual(sent, [], env)
+
+    def test_another_open_chat_keeps_the_model(self):
+        sent = []
+        self.assertEqual(self._release("", sent, other_chat=True), 0)
+        self.assertEqual(sent, [])
+
+    def test_every_local_loaded_model_is_freed_not_just_the_named_roles(self):
+        sent = []
+        self.assertEqual(self._release("30m", sent,
+                                       loaded=("qwen3:8b", "hf.co/owner/35b:IQ3_XXS")), 2)
+        self.assertEqual(sent, [{"model": "qwen3:8b", "keep_alive": 0},
+                                {"model": "hf.co/owner/35b:IQ3_XXS", "keep_alive": 0}])
+
+    def test_the_repl_calls_it_on_exit_and_the_default_window_stays_10m(self):
+        from gnoc_core import cli, llm
         self.assertIn("release_local_models()", inspect.getsource(cli.repl))
         self.assertIn('os.environ.get("GNOC_KEEP_ALIVE") or "10m"', inspect.getsource(llm))
 

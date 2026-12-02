@@ -82,25 +82,42 @@ def _ctx_overflow_fix(host, body, n_tokens, cap=None):
 def _to_openai(messages):
     """Ollama-shaped history -> OpenAI chat messages (tool calls need ids and string arguments).
 
-    `role` is read with .get and an unknown role is sent as a plain user turn: this runs for every
-    OpenAI-format provider, and one history entry with no `role` used to raise KeyError here and kill the
-    request before it was ever made (every other consumer of the same history uses .get already)."""
+    Every entry is read defensively: `role` with .get, a non-dict entry skipped, and a call with no
+    function name skipped. This runs for every OpenAI-format provider, and one malformed entry used to
+    raise KeyError/AttributeError here and kill the request before it was ever made - then every later
+    request in the same conversation died the same way, because the bad entry stays in the saved history.
+    A tool result with no call left to answer becomes a plain user note rather than an orphan `tool`
+    message the provider rejects."""
     out, pending = [], []
     for i, m in enumerate(messages or []):
+        if not isinstance(m, dict):
+            continue
         role = str(m.get("role") or "")
         if role == "assistant" and m.get("tool_calls"):
             calls = []
             for j, c in enumerate(m["tool_calls"]):
-                cid = c.get("id") or f"call_{i}_{j}"
-                args = c.get("function", {}).get("arguments", {})
-                calls.append({"id": cid, "type": "function", "function": {
-                    "name": c.get("function", {}).get("name", ""),
-                    "arguments": args if isinstance(args, str) else json.dumps(args)}})
+                if not isinstance(c, dict):
+                    continue
+                fn = c.get("function") if isinstance(c.get("function"), dict) else {}
+                name = str(fn.get("name") or "")
+                if not name:
+                    continue
+                args = fn.get("arguments", {})
+                calls.append({"id": c.get("id") or f"call_{i}_{j}", "type": "function", "function": {
+                    "name": name,
+                    "arguments": args if isinstance(args, str) else json.dumps(args, default=str)}})
+            if not calls:   # a tool_calls block with nothing usable is a plain assistant message
+                out.append({"role": "assistant", "content": m.get("content") or ""})
+                pending = []
+                continue
             pending = [c["id"] for c in calls]
             out.append({"role": "assistant", "content": m.get("content") or "", "tool_calls": calls})
         elif role == "tool":
-            out.append({"role": "tool", "content": m.get("content") or "",
-                        "tool_call_id": pending.pop(0) if pending else f"call_{i}"})
+            text = m.get("content") or ""
+            if pending:
+                out.append({"role": "tool", "content": text, "tool_call_id": pending.pop(0)})
+            else:   # no call to answer: keep the words, never send an orphan tool message
+                out.append({"role": "user", "content": "[tool result] " + str(text or "(no output)")})
         else:
             out.append({"role": role if role in ("system", "user", "assistant") else "user",
                         "content": m.get("content") or ""})

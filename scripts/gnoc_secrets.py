@@ -314,6 +314,51 @@ def find(text):
     return sorted(set(names))
 
 
+_redact_engine_cache = {}
+
+
+def _redact_engine():
+    """(compiled union of every secret form, {form: name}, forms longest-first) for the CURRENT store.
+
+    2173 forms on this box. Matching them one by one in Python is ~0.75 s over a 400-message transcript;
+    one compiled alternation is ~60 ms, and the 0.5 s compile is paid once per secret-store version, not
+    on every save. Alternation is leftmost-FIRST, so the forms are sorted longest-first and a secret that
+    contains another is still replaced whole (the same order `_all_pairs` documents).
+    """
+    pairs = _all_pairs(extra=True)
+    hit = _redact_engine_cache.get("v")
+    if hit and hit[0] is pairs:          # identity, not id(): the cached list is the same object
+        return hit[1], hit[2], hit[3]
+    names = {}
+    for n, form in pairs:
+        names.setdefault(form, n)
+    forms = sorted(names, key=len, reverse=True)
+    rx = None
+    if forms:
+        try:
+            rx = re.compile("|".join(re.escape(f) for f in forms))
+        except (re.error, MemoryError, OverflowError, RecursionError):
+            rx = None   # a store too large or odd for one pattern: the caller falls back to the loop
+    _redact_engine_cache["v"] = (pairs, rx, names, forms)
+    return rx, names, forms
+
+
+def _scrub(t, engine=None):
+    """Every known secret in one string replaced, plus private-key blocks.
+
+    `engine` is `_redact_engine()`'s triple; a caller scrubbing MANY strings must build it once — every
+    build re-reads the store (`values()` walks the credential folder), which is 1 ms a call.
+    """
+    rx, names, forms = engine or _redact_engine()
+    if rx is not None:
+        t = rx.sub(lambda m: f"[REDACTED:{names.get(m.group(0), 'SECRET')}]", t)
+    else:
+        for form in forms:
+            if form in t:
+                t = t.replace(form, f"[REDACTED:{names[form]}]")
+    return _redact_private_keys(t)
+
+
 def redact(text):
     """text with every known secret replaced by [REDACTED:<name>]. None / empty come back as given; bytes come
     back as bytes; anything else is str()'d."""
@@ -321,11 +366,30 @@ def redact(text):
         return text
     if isinstance(text, (bytes, bytearray)):
         return redact(_text(text)).encode("utf-8", "surrogateescape")
-    t = _text(text)
-    for n, v in _all_pairs(extra=True):
-        if v in t:
-            t = t.replace(v, f"[REDACTED:{n}]")
-    return _redact_private_keys(t)
+    return _scrub(_text(text))
+
+
+def redact_tree(obj):
+    """A copy of obj with every known secret replaced, built once per save.
+
+    A saved conversation holds hundreds of messages and is written every turn, so this walks the structure
+    once with one compiled pattern instead of re-reading the secret store per message. Structure (lists,
+    tuples, dicts) is preserved; every other value is returned as is.
+    """
+    engine = _redact_engine()
+
+    def fix(x):
+        if isinstance(x, str):
+            return _scrub(x, engine)
+        if isinstance(x, list):
+            return [fix(i) for i in x]
+        if isinstance(x, tuple):
+            return tuple(fix(i) for i in x)
+        if isinstance(x, dict):
+            return {k: fix(v) for k, v in x.items()}
+        return x
+
+    return fix(obj)
 
 
 SYSTEM_SECRET_FILES = ("/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/gshadow-", "/etc/security/opasswd")

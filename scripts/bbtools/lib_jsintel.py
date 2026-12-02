@@ -80,7 +80,32 @@ _ENDPOINT_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("xhr_open",     re.compile(r'\.open\s*\(\s*["\'][A-Z]+["\'],\s*["\'](\S+?)["\']')),
     ("api_path",     re.compile(r'["\`](/(?:api|v[0-9]+|graphql|gql|rest|internal|auth|oauth|admin)[^\s"\'`<>,;)]{1,100})["\`]')),
     ("graphql_ep",   re.compile(r'["\`]((?:https?://\S+)?/graphql(?:/\S*)?)["\`]')),
+    # A route built with a template literal: `/system/users/${id}`, `/company_group/${g}/share`. api_path only
+    # takes a QUOTED path under /api, /vN, /auth ..., so an SPA whose client prepends the base and whose object
+    # routes are all templates gave up 11 of ~60 routes: every id-keyed one, which is where BOLA lives
+    # (a Vite SPA, 2026-12-01). Each ${...} is normalised to {id} below.
+    ("tpl_route",    re.compile(r'`(/[a-z][A-Za-z0-9_\-/]*\$\{[^`]{1,160})`')),
+    # The API BASE the client prepends: axios.create({baseURL: ...}), BASE_URL="/gateway",
+    # getApiBaseUrl=()=>"/api". Without it every mined path is fired at the SPA's own origin and answers the
+    # index.html shell (a portal SPA: 4 routes + a nonsense control, five identical 1903-byte 200s, 2026-12-01).
+    ("base_url",     re.compile(r'(?:baseURL|baseUrl|BASE_URL|API_URL|apiUrl|API_BASE|apiBase|ApiBaseUrl|API_HOST|apiHost|'
+                                r'VUE_APP_[A-Z_]*(?:API|URL|HOST)[A-Z_]*|VITE_[A-Z_]*(?:API|URL|HOST)[A-Z_]*|'
+                                r'REACT_APP_[A-Z_]*(?:API|URL|HOST)[A-Z_]*)["\']?\s*(?:[:=]|=\(\)=>)\s*["\'`]'
+                                r'((?:https?:)?/[^"\'`\s<>]{1,200})["\'`]')),
+    # A quoted path handed straight to an HTTP-client verb: http.get("/prospects"), api.post('/groups', body)
+    ("client_path",  re.compile(r'\.(?:get|post|put|patch|delete)\(\s*["\'](/[a-z][A-Za-z0-9_\-/.{}]{2,100})["\']\s*[,)]')),
 ]
+
+_TPL_HOLE = re.compile(r'\$\{[^}]*\}')
+
+
+def _norm_endpoint(label: str, ep: str) -> str:
+    """tpl_route: `/groups/${vn.value}/users?${q}` -> /groups/{id}/users (one row per route, not per variable name)."""
+    if label != "tpl_route":
+        return ep
+    ep = ep.split("?", 1)[0]
+    ep = _TPL_HOLE.sub("{id}", ep)
+    return ep.split("${", 1)[0].rstrip("/") or ep
 
 # ---------------------------------------------------------------------------
 # Source-map pattern
@@ -187,7 +212,7 @@ def _extract_hits(js_text: str, source_label: str) -> tuple[list[dict], list[dic
     for label, pat in _ENDPOINT_PATTERNS:
         for m in pat.finditer(js_text):
             ep = m.group(1) if m.lastindex and m.lastindex >= 1 else m.group(0)
-            ep = ep[:200]
+            ep = _norm_endpoint(label, ep[:200])
             if ep in seen_eps:
                 continue
             seen_eps.add(ep)

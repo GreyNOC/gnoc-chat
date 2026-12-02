@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import types
 import unittest
 import unittest.mock
@@ -695,6 +696,17 @@ class TheApi(ApiCase):
         _st, rows = self.chat(keep_alive=0)
         self.assertEqual("".join(r["message"]["content"] for r in rows), "hello")
         self.assertEqual(self.call("/api/ps")[1][0]["models"], [])
+
+    def test_an_idle_runner_is_reaped_when_its_keep_alive_ends(self):
+        """The reaper frees a model whose client died without sending keep_alive 0 (the server's
+        own guarantee; the chat's close-time unload is a second, faster path)."""
+        self.call("/api/generate", {"model": "base", "prompt": "", "keep_alive": "30m"})
+        self.assertEqual(len(self.call("/api/ps")[1][0]["models"]), 1)
+        runner = E.POOL.ps()[0]
+        runner.expires = time.time() - 0.001
+        E.POOL.reap()
+        self.assertEqual(self.call("/api/ps")[1][0]["models"], [])
+        self.assertFalse(runner.alive())
 
     def test_generate_with_an_image_answers_in_response(self):
         st, rows = self.call("/api/generate", {"model": "base", "prompt": "what is this", "images": ["QUJD"],
