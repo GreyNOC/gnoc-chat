@@ -53,6 +53,12 @@ h4{margin:10px 12px 4px;font-size:.72rem;text-transform:uppercase;letter-spacing
 #sessions{flex:1;overflow-y:auto;padding:0 6px 8px;min-height:60px}
 .sess{width:100%;text-align:left;border:0;display:block;padding:7px 8px;border-radius:7px;font-size:.86rem}
 .sess:hover{background:var(--panel2)}.sess[aria-current=true]{background:var(--panel2);font-weight:600}
+.sessq{padding:0 10px 6px}.sessq input{width:100%;padding:5px 8px;font-size:.84rem}
+.srow{display:flex;align-items:center;border-radius:7px}.srow:hover,.srow:focus-within{background:var(--panel2)}
+.srow .sess{flex:1;min-width:0}.srow .sess:hover{background:none}
+.sacts{display:none;padding-right:2px}.srow:hover .sacts,.srow:focus-within .sacts{display:flex}
+.sacts button{padding:3px}.sacts svg{width:14px;height:14px}
+input.rn{width:100%;margin:2px 0;padding:5px 8px;font-size:.86rem}
 .sess .t{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sess .m{display:block;color:var(--muted);font-size:.72rem}
 .sidefoot{border-top:1px solid var(--line);padding:8px;display:flex;flex-direction:column;gap:2px}
@@ -67,6 +73,18 @@ h4{margin:10px 12px 4px;font-size:.72rem;text-transform:uppercase;letter-spacing
 display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .pill.busy{color:var(--accent);border-color:var(--accent)}.pill.wait{color:var(--warn);border-color:var(--warn)}
 .pill.off{color:var(--bad);border-color:var(--bad)}
+button.meter{background:transparent;border-radius:999px;padding:2px 10px;font-variant-numeric:tabular-nums}
+.bar{width:46px;height:6px;border-radius:3px;background:var(--line);overflow:hidden;display:inline-block}
+.bar .fill{display:block;height:100%;width:0;background:var(--ok)}.bar .fill.warm{background:var(--warn)}.bar .fill.hot{background:var(--bad)}
+.mpick{display:flex;flex-direction:column;gap:2px;max-height:300px;overflow-y:auto;border:1px solid var(--line);border-radius:9px;padding:6px}
+.mh{font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:6px 4px 2px}
+.mrow{display:flex;align-items:center;gap:8px;padding:4px;border-radius:7px}.mrow:hover{background:var(--panel2)}
+.mn2{flex:1;min-width:0;display:flex;flex-direction:column}.mn2 .mono{font-size:.8rem;overflow-wrap:anywhere}
+.mbtns{display:flex;gap:4px;flex:none}.mbtns button{font-size:.75rem;padding:3px 7px}
+.mbtns button.on,.mbtns button.on:disabled{border-color:var(--ok);color:var(--ok);opacity:1}
+.kst{font-size:.72rem;font-weight:600}.kst.ok{color:var(--ok)}.kst.no{color:var(--warn)}
+table.use{border-collapse:collapse;font-size:.85rem;width:100%}table.use th,table.use td{border-bottom:1px solid var(--line);padding:4px 6px;text-align:right}
+table.use th:first-child,table.use td:first-child{text-align:left;overflow-wrap:anywhere}
 #codeacts{display:flex;gap:4px;flex-wrap:wrap}
 #banner{background:color-mix(in srgb,var(--bad) 15%,var(--panel));color:var(--text);border-bottom:1px solid var(--bad);
 padding:6px 16px;font-size:.87rem}
@@ -82,6 +100,9 @@ background:linear-gradient(135deg,var(--accent),#7b6cff);color:#fff;font-weight:
 .msg.err{border:1px solid var(--bad);border-radius:10px;padding:10px 14px 10px 38px;background:color-mix(in srgb,var(--bad) 8%,var(--panel))}
 .msg.err::before{content:"!";background:var(--bad)}
 .msg.sys.cmdline{font-family:"Cascadia Mono",Consolas,monospace;font-size:.8rem;align-self:flex-end}
+.msg.draft .body>:last-child::after{content:"";display:inline-block;width:.5em;height:1em;margin-left:2px;vertical-align:-.15em;
+background:var(--accent);animation:blink 1s steps(2) infinite}@keyframes blink{to{opacity:0}}
+.msg.partial{opacity:.7}
 .msg.sys{align-self:center;color:var(--muted);font-size:.85rem;text-align:center;max-width:90%}
 .body>:first-child{margin-top:0}.body>:last-child{margin-bottom:0}
 .body p{margin:0 0 .7em}.body ul,.body ol{margin:0 0 .7em;padding-left:1.4em}.body li{margin:.15em 0}
@@ -188,6 +209,7 @@ dialog .db{padding:14px 16px;display:flex;flex-direction:column;gap:14px;max-hei
    <button id="closef" title="Leave this folder and go back to Chat">Close folder</button></div></div>
  </div>
  <h4 id="sesshd">Conversations</h4>
+ <div class="sessq"><label class="sr" for="sessq">Search conversations</label><input id="sessq" type="search" placeholder="Search conversations" autocomplete="off" spellcheck="false" maxlength="200"></div>
  <nav id="sessions" aria-labelledby="sesshd"></nav>
  <div class="sidefoot">
   <button id="modelbtn" title="Model (click to change)"><span class="dot" id="mdot"></span><span class="mn" id="mname">model…</span></button>
@@ -201,6 +223,8 @@ dialog .db{padding:14px 16px;display:flex;flex-direction:column;gap:14px;max-hei
   <button class="icon" id="showside" title="Show sidebar (Ctrl+B)" aria-label="Show sidebar" hidden><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
   <span id="title">New conversation</span>
   <span id="state" class="pill" role="status"><span id="statetext">starting…</span></span>
+  <button id="meter" class="pill meter" title="Tokens this window has used, and how full the model's context is (click for details)" hidden>
+   <span id="mtok">0 in · 0 out</span><span class="bar" aria-hidden="true"><span class="fill" id="mfill"></span></span><span id="mctx">ctx –</span></button>
   <span class="sp"></span>
   <div id="codeacts" hidden>
    <button data-cmd="/changes" title="What gnoc changed in this folder (diff)"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/></svg>Changes</button>
@@ -261,6 +285,7 @@ dialog .db{padding:14px 16px;display:flex;flex-direction:column;gap:14px;max-hei
  <div class="db">
   <div class="field"><span class="lbl">Model</span>
    <div class="muted small">Talking to <span class="mono" id="curLead">…</span>; helper model <span class="mono" id="curWorker">…</span></div>
+   <div id="mpick" class="mpick" aria-live="polite"></div>
    <div style="display:flex;gap:6px"><label class="sr" for="modelIn">Model name</label><input id="modelIn" list="modelList" placeholder="e.g. qwen3:8b, claude, gpt, model@provider" style="flex:1;min-width:0">
     <datalist id="modelList"></datalist><button id="modelGo" class="primary">Switch</button></div>
    <div><button id="rerun" class="link">Set up a model again…</button></div></div>
@@ -271,6 +296,8 @@ dialog .db{padding:14px 16px;display:flex;flex-direction:column;gap:14px;max-hei
   <div class="field"><span class="lbl" id="skL">Send with</span><div class="opts" role="group" aria-labelledby="skL" data-set="send">
    <button data-v="enter">Enter</button><button data-v="ctrl">Ctrl+Enter</button></div></div>
   <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="openLogs"> Show what gnoc did under each answer, opened</label>
+  <div class="field"><label style="display:flex;gap:8px;align-items:center;font-weight:400"><input type="checkbox" id="notifyOn"> Notify me when gnoc needs my OK, or finishes a long answer, while this window is in the background</label>
+   <div class="muted small" id="notifyWhy"></div></div>
  </div></dialog>
 <dialog id="dlgKeys" aria-labelledby="keysT"><div class="dh"><b id="keysT">Keyboard shortcuts</b><span class="sp"></span><button class="icon" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
  <div class="db"><div class="keys">
@@ -286,20 +313,32 @@ dialog .db{padding:14px 16px;display:flex;flex-direction:column;gap:14px;max-hei
   <span><kbd>Ctrl</kbd>+<kbd>,</kbd></span><span>Settings</span>
   <span><kbd>Ctrl</kbd>+<kbd>/</kbd></span><span>This list</span>
  </div></div></dialog>
+<dialog id="dlgUse" aria-labelledby="useT"><div class="dh"><b id="useT">Usage in this window</b><span class="sp"></span><button class="icon" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+ <div class="db"><div id="useSum"></div>
+  <table class="use"><thead><tr><th>Model</th><th>Calls</th><th>In</th><th>Out</th><th>Cached</th><th>Time</th></tr></thead><tbody id="useRows"></tbody></table>
+  <div class="muted small mono" id="useTurn"></div><div class="muted small" id="useCtx"></div>
+  <p class="muted small" style="margin:0">Token counts only. gnoc keeps no price list, so it shows no cost; a cloud provider's own dashboard has the bill.</p></div></dialog>
+<dialog id="dlgDel"aria-labelledby="delT" aria-describedby="delWhat"><div class="dh"><b id="delT">Delete this conversation?</b></div>
+ <div class="db"><p id="delWhat" style="margin:0;overflow-wrap:anywhere"></p>
+  <p class="muted small" style="margin:0">It is removed from this computer. This cannot be undone.</p>
+  <div style="display:flex;gap:8px;justify-content:flex-end"><button id="delNo">Cancel</button><button id="delYes" class="bad">Delete</button></div></div></dialog>
 <div id="toasts" aria-live="polite"></div>
 <script nonce="__NONCE__">
 const T="__TOKEN__";
 const $=id=>document.getElementById(id),log=$("log"),main=$("main"),box=$("box");
 const IC={copy:'<svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
  ok:'<svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>',retry:'<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>',
- edit:'<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',shield:'<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M12 8v5M12 16h.01"/></svg>'};
-let last=0,busy=false,mode="chat",repo="",work=null,turnT0=0,lastUser="",lastAnswer="",failures=0,info={},setupInfo=null,curTitle="";
-const S=(()=>{let s={};try{s=JSON.parse(localStorage.getItem("gnoc.settings")||"{}")}catch(e){}return Object.assign({theme:"system",size:"m",send:"enter",openLogs:false,side:true},s)})();
+ edit:'<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
+ pin:'<svg viewBox="0 0 24 24"><path d="M9 3h6l-1 6 4 4H6l4-4z"/><path d="M12 13v8"/></svg>',
+ unpin:'<svg viewBox="0 0 24 24"><path d="M9 3h6l-1 6 4 4H6l4-4z"/><path d="M12 13v8M3 3l18 18"/></svg>',
+ trash:'<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',shield:'<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M12 8v5M12 16h.01"/></svg>'};
+let readyMark=false,last=0,busy=false,mode="chat",repo="",work=null,turnT0=0,lastUser="",lastAnswer="",failures=0,info={},setupInfo=null,curTitle="";
+const S=(()=>{let s={};try{s=JSON.parse(localStorage.getItem("gnoc.settings")||"{}")}catch(e){}return Object.assign({theme:"system",size:"m",send:"enter",openLogs:false,side:true,notify:false},s)})();
 function saveS(){try{localStorage.setItem("gnoc.settings",JSON.stringify(S))}catch(e){}}
 function applyS(){const r=document.documentElement;if(S.theme==="system")r.removeAttribute("data-theme");else r.dataset.theme=S.theme;
  r.dataset.size=S.size;$("hint").textContent=(S.send==="ctrl"?"Ctrl+Enter to send · Enter for a new line":"Enter to send · Shift+Enter for a new line")+" · / for commands";
  document.querySelectorAll(".opts").forEach(g=>g.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",S[g.dataset.set]===b.dataset.v)));
- $("openLogs").checked=!!S.openLogs;sideState()}
+ $("openLogs").checked=!!S.openLogs;$("notifyOn").checked=notifyOn();notifyWhy();sideState()}
 function sideState(){const narrow=matchMedia("(max-width:860px)").matches;document.body.classList.toggle("noside",!narrow&&!S.side);
  $("showside").hidden=narrow?document.body.classList.contains("sideopen"):S.side}
 function toggleSide(){if(matchMedia("(max-width:860px)").matches)document.body.classList.toggle("sideopen");else{S.side=!S.side;saveS()}sideState()}
@@ -348,12 +387,14 @@ async function copy(t,btn){try{await navigator.clipboard.writeText(t)}catch(e){c
  if(btn){const o=btn.innerHTML;btn.innerHTML=IC.ok+"Copied";setTimeout(()=>btn.innerHTML=o,1400)}else toast("Copied")}
 log.addEventListener("click",e=>{const b=e.target.closest(".cp");if(b){copy(b.closest(".cb").querySelector("code").innerText,b)}});
 function setTitle(t){curTitle=t||"";$("title").textContent=curTitle||(mode==="code"&&repo?repo.split(/[\\/]/).filter(Boolean).pop():"New conversation");
- document.title=(pendingCount()?"\u25CF Approval needed \u00B7 ":"")+(curTitle?curTitle.slice(0,40)+" \u00B7 ":"")+"gnoc chat"}
+ // "Answer ready" stays until the window is looked at again: the status event right after the answer redrew
+ // the title and wiped it, so a window in the background never said its answer was ready
+ document.title=(pendingCount()?"\u25CF Approval needed \u00B7 ":readyMark?"\u2713 Answer ready \u00B7 ":"")+(curTitle?curTitle.slice(0,40)+" \u00B7 ":"")+"gnoc chat"}
 function pendingCount(){return log.querySelectorAll(".appr:not(.done)").length}
 function setState(kind,text){const p=$("state");p.className="pill "+(kind||"");$("statetext").textContent=text}
 function refreshState(){if(failures>1)return setState("off","disconnected");if(pendingCount())return setState("wait","needs your OK");
  if(busy){const s=Math.floor((Date.now()-turnT0)/1000);return setState("busy",turnT0?"working "+Math.floor(s/60)+":"+String(s%60).padStart(2,"0"):"working…")}setState("","ready")}
-setInterval(()=>{refreshState();if(work&&turnT0){const s=Math.floor((Date.now()-turnT0)/1000);work.querySelector(".tm").textContent=Math.floor(s/60)+":"+String(s%60).padStart(2,"0")}},1000);
+setInterval(()=>{refreshState();if(busy&&Date.now()-usageAt>3000)loadUsage();if(work&&turnT0){const s=Math.floor((Date.now()-turnT0)/1000);work.querySelector(".tm").textContent=Math.floor(s/60)+":"+String(s%60).padStart(2,"0")}},1000);
 function setBusy(b,note){const was=busy;busy=b;$("send").hidden=b;$("stop").hidden=!b;if(b&&!was)turnT0=Date.now();
  if(b&&note&&!work){ensureWork().querySelector(".step").textContent=note}
  if(!b){turnT0=0;if(work){work.remove();work=null}}
@@ -375,7 +416,22 @@ function userMsg(text){const d=el("div","msg user");d.textContent=text;const a=e
  e.title="Put this message back in the box";e.onclick=()=>{box.value=text;grow();box.focus()};const c=el("button","",IC.copy+"Copy");c.onclick=()=>copy(text,c);
  a.append(e,c);d.appendChild(a);return d}
 function markLast(){log.querySelectorAll(".msg.last").forEach(x=>x.classList.remove("last"));const m=[...log.querySelectorAll(".msg.bot")].pop();if(m)m.classList.add("last")}
-function clearLog(){[...log.children].forEach(c=>{if(c.id!=="empty")c.remove()});work=null;$("empty").hidden=false;curTitle="";drawEmpty()}
+function clearLog(){endDraft(false);[...log.children].forEach(c=>{if(c.id!=="empty")c.remove()});work=null;$("empty").hidden=false;curTitle="";drawEmpty()}
+
+/* streaming: the answer as the model writes it, in a draft bubble. The turn's real answer replaces the draft when it
+   comes, so what stays on screen is exactly what the non-streaming path showed. Text goes through md(), which escapes
+   before it adds any markup, like every other answer. */
+let draft=null,draftStep=-1,draftText="",draftFrame=0,lastStreamAt=0;
+function streamTo(e){if(!e.text)return;lastStreamAt=Date.now();
+ if(!draft){draft=el("div","msg bot draft");draft.appendChild(el("div","body"));draft.setAttribute("aria-busy","true");
+  const s=stick();$("empty").hidden=true;if(work)log.insertBefore(draft,work);else log.appendChild(draft);s()}
+ if(e.step!==draftStep){draftStep=e.step;draftText=""}   // a new model call: the last one's words were a tool step's lead-in
+ draftText+=e.text;if(work)work.querySelector(".step").textContent="Writing the answer…";
+ if(!draftFrame)draftFrame=requestAnimationFrame(drawDraft)}
+function drawDraft(){draftFrame=0;if(!draft)return;const s=stick();draft.querySelector(".body").innerHTML=md(draftText);s()}
+function endDraft(keep){if(draftFrame){cancelAnimationFrame(draftFrame);draftFrame=0}if(!draft)return;
+ if(keep&&draftText.trim()){drawDraft();draft.classList.replace("draft","partial");draft.removeAttribute("aria-busy")}else draft.remove();
+ draft=null;draftText="";draftStep=-1}
 
 /* ---------------------------------------------------------------- events from gnoc */
 function handle(e){
@@ -383,26 +439,33 @@ function handle(e){
   if(e.text.startsWith("/")){add(el("div","msg sys cmdline")).textContent="\u203A "+e.text;return}
   if(!curTitle)setTitle(e.text.slice(0,70));add(userMsg(e.text))}
  else if(e.kind==="progress"){if(!e.text.trim())return;const w=ensureWork(),s=stick(),p=w.querySelector("pre");p.textContent=e.text.slice(-4000);
-  const ls=e.text.trim().split("\n").filter(x=>x.trim());w.querySelector(".step").textContent=(ls.pop()||"").trim();if(!p.hidden)p.scrollTop=p.scrollHeight;s()}
- else if(e.kind==="answer"||e.kind==="error"){if(work){work.remove();work=null}const err=e.kind==="error";
+  const ls=e.text.trim().split("\n").filter(x=>x.trim());
+  // while the answer is streaming into its bubble, the same words printed to the log are not repeated here
+  if(!draft||Date.now()-lastStreamAt>1500)w.querySelector(".step").textContent=(ls.pop()||"").trim();if(!p.hidden)p.scrollTop=p.scrollHeight;s()}
+ else if(e.kind==="stream"){streamTo(e)}
+ else if(e.kind==="answer"||e.kind==="error"){if(work){work.remove();work=null}const err=e.kind==="error";endDraft(err);if($("dlgSet").open)loadModels()
   if(err&&e.text==="stopped"){add(el("div","msg sys","Stopped."));return}
   if(!err&&/^\/(new|clear)\b/.test(lastUser)){$("empty").hidden=!!log.querySelector(".msg");return}
   if(!err&&e.mono&&e.text.length<160&&!e.text.includes("\n")){add(el("div","msg sys")).textContent=e.text;loadInfo();return}
   if(!err)lastAnswer=e.text;
+  if(!err&&turnT0&&Date.now()-turnT0>LONG_MS)notify("gnoc chat","Your answer is ready.","gnoc-answer",()=>main.scrollTop=main.scrollHeight);
   add(botMsg(err?"That did not work: "+e.text:e.text,{err,mono:e.mono,log:e.log&&e.log.trim()!==e.text.trim()?e.log:"",retry:!(lastUser||"").startsWith("/")}));markLast();
-  if(document.hidden)document.title="\u2713 Answer ready \u00B7 gnoc chat";loadInfo()}
+  if(away()){readyMark=true;setTitle(curTitle)}loadInfo();loadUsage()}
  else if(e.kind==="approval"){const d=el("div","appr",'<div class="h">'+IC.shield+'<span>gnoc wants to use <span class="mono">'+esc(e.tool)+'</span></span></div>'+(e.warn||[]).map(w=>'<div class="warn">\u26A0 '+esc(w)+"</div>").join("")+'<pre>'+
    (isDiff(e.detail)?diffHtml(e.detail):esc(e.detail))+'</pre><div class="row"><button class="ok solid" title="Allow (Alt+Y)">Allow <kbd>Y</kbd></button>'+
    '<button class="bad" title="Deny (Alt+N)">Deny <kbd>N</kbd></button><span class="muted small">Nothing runs until you choose.</span></div>');
   d.id="a-"+e.id;d.tabIndex=-1;d.setAttribute("role","alertdialog");d.setAttribute("aria-label","gnoc asks to use "+e.tool);
   const [y,n]=d.querySelectorAll("button");y.onclick=()=>decide(e.id,true);n.onclick=()=>decide(e.id,false);
   if(work)log.insertBefore(d,work);else add(d);const s=stick();s();if(document.activeElement!==box||!box.value)d.focus({preventScroll:true});
-  d.scrollIntoView({block:"nearest"});refreshState();setTitle(curTitle)}
- else if(e.kind==="approval_done"){const d=$("a-"+e.id);if(d){d.classList.add("done");d.removeAttribute("role");
+  d.scrollIntoView({block:"nearest"});refreshState();setTitle(curTitle);
+  notify("gnoc needs your OK","gnoc wants to use "+String(e.tool).slice(0,60)+". Nothing runs until you choose.","gnoc-appr-"+e.id,
+   ()=>{const a=$("a-"+e.id);if(a)a.focus()})}
+ else if(e.kind==="approval_done"){unnotify("gnoc-appr-"+e.id);const d=$("a-"+e.id);if(d){d.classList.add("done");d.removeAttribute("role");
   d.querySelector(".row").outerHTML='<div class="verdict '+(e.yes?"y":"n")+'">'+(e.yes?"\u2713 Allowed":"\u2715 Denied")+"</div>";
   if(d.contains(document.activeElement)||document.activeElement===d)box.focus()}refreshState();setTitle(curTitle)}
- else if(e.kind==="status"){setBusy(e.busy,e.note)}
+ else if(e.kind==="status"){if(busy&&!e.busy)loadUsage();setBusy(e.busy,e.note)}
  else if(e.kind==="note"){add(el("div","msg sys")).textContent=e.text}
+ else if(e.kind==="sessions"){refreshSessions()}
  else if(e.kind==="repo"){onRepo(e)}
  else if(e.kind==="transcript"){clearLog();(e.messages||[]).forEach(m=>{if(m.role==="user"){lastUser=m.text;if(!curTitle)setTitle(m.text.slice(0,70));add(userMsg(m.text))}
   else add(botMsg(m.text,{}))});markLast();main.scrollTop=main.scrollHeight}
@@ -493,11 +556,56 @@ function ago(iso){const t=Date.parse(iso);if(!t)return "";const s=(Date.now()-t)
 async function loadInfo(){try{info=await api("/api/info")}catch(e){return}
  const m=info.model||"no model";$("mname").textContent=m;$("modelbtn").title="Talking to "+m+" (click to change)";$("mdot").style.background=info.model?"":"var(--warn)";
  $("curLead").textContent=info.model||"none";$("curWorker").textContent=info.worker||"none";
- const n=$("sessions");n.innerHTML="";const ss=info.sessions||[];
- if(!ss.length)n.appendChild(el("div","muted small","No saved conversations yet.")).style.padding="4px 8px";
- ss.forEach(s=>{const cur=s.sid===info.sid;const b=el("button","sess",'<span class="t"></span><span class="m"></span>');
-  b.querySelector(".t").textContent=s.title||"(untitled)";b.querySelector(".m").textContent=ago(s.updated)+" \u00B7 "+s.n+" messages";b.title=s.title||"";
-  if(cur)b.setAttribute("aria-current","true");b.disabled=busy;b.onclick=()=>{if(!cur&&!busy)sendText("/resume "+s.sid)};n.appendChild(b)})}
+ const me=(info.sessions||[]).find(s=>s.sid===info.sid);if(me&&me.named)setTitle(me.title);
+ if(!sessQ)drawSessions(info.sessions||[],"")}
+
+/* the meter: the numbers /usage prints, and the context fill the terminal shows under each answer (/api/usage) */
+let usage=null,usageAt=0;
+function fmtN(n){n=+n||0;return n>=1000?(n/1000).toFixed(1)+"k":String(Math.round(n))}
+function fmtS(s){s=+s||0;return s<60?s.toFixed(1)+"s":Math.floor(s/60)+"m"+String(Math.floor(s%60)).padStart(2,"0")+"s"}
+async function loadUsage(){usageAt=Date.now();try{usage=await api("/api/usage")}catch(e){return}drawUsage()}
+function drawUsage(){const u=usage;if(!u)return;const pct=u.ctx_pct;$("meter").hidden=!(u.calls||pct!=null);
+ $("mtok").textContent=fmtN(u.in)+" in · "+fmtN(u.out)+" out"+(u.live?" · +"+fmtN(u.live):"");
+ $("mctx").textContent=pct==null?"ctx –":"ctx "+pct+"%";const f=$("mfill");f.style.width=Math.min(100,pct||0)+"%";
+ f.className="fill"+(pct>=85?" hot":pct>=60?" warm":"");
+ $("meter").setAttribute("aria-label","Tokens: "+fmtN(u.in)+" in, "+fmtN(u.out)+" out. Context "+(pct==null?"unknown":pct+"% full")+". Details");
+ if($("dlgUse").open)fillUsage()}
+function fillUsage(){const u=usage||{};$("useSum").textContent=(u.calls||0)+" model call"+(u.calls===1?"":"s")+" · "+fmtN(u.in)+" in / "+fmtN(u.out)+" out"+
+  (u.cached?" ("+fmtN(u.cached)+" cached)":"")+" · "+fmtS(u.elapsed);
+ const tb=$("useRows");tb.innerHTML="";(u.models||[]).forEach(m=>{const tr=el("tr");[m.model,m.calls,fmtN(m.in),fmtN(m.out),m.cached?fmtN(m.cached):"",fmtS(m.secs)].forEach(v=>{const td=el("td");td.textContent=String(v);tr.appendChild(td)});tb.appendChild(tr)});
+ if(!(u.models||[]).length){const tr=el("tr"),td=el("td");td.colSpan=6;td.textContent="No model calls yet in this window.";tr.appendChild(td);tb.appendChild(tr)}
+ $("useTurn").textContent=u.turn?"Last turn: "+u.turn:"";
+ $("useCtx").textContent=u.ctx_pct==null?"":"Context: "+u.ctx_pct+"% full"+(u.ctx_window?" ("+Math.round(u.ctx_window/1024)+"k window"+(u.host?" on "+u.host:"")+")":"")}
+$("meter").onclick=()=>{fillUsage();openDlg("dlgUse");loadUsage()};
+
+/* saved conversations: search, rename, pin, delete. Every title and snippet goes in as textContent. */
+let sessQ="",sessTimer=0,sessSeq=0,delSid="";
+function drawSessions(ss,query){const n=$("sessions");n.innerHTML="";
+ if(!ss.length){n.appendChild(el("div","muted small")).textContent=query?"No conversation matches.":"No saved conversations yet.";n.firstChild.style.padding="4px 8px";return}
+ ss.forEach(s=>{const cur=s.sid===info.sid;const row=el("div","srow");const b=el("button","sess",'<span class="t"></span><span class="m"></span>');
+  b.querySelector(".t").textContent=(s.pinned?"\u2605 ":"")+(s.title||"(untitled)");
+  b.querySelector(".m").textContent=s.snippet||(ago(s.updated)+" \u00B7 "+s.n+" messages");b.title=s.title||"";
+  if(cur)b.setAttribute("aria-current","true");b.disabled=busy;b.onclick=()=>{if(!cur&&!busy)sendText("/resume "+s.sid)};
+  const acts=el("div","sacts"),mk=(ic,t,f)=>{const x=el("button","icon",IC[ic]);x.title=t;x.setAttribute("aria-label",t+": "+(s.title||"untitled"));x.onclick=f;return x};
+  acts.append(mk(s.pinned?"unpin":"pin",s.pinned?"Unpin":"Pin to the top",()=>convAct({action:"pin",sid:s.sid,pinned:!s.pinned})),
+   mk("edit","Rename",()=>startRename(row,s)),mk("trash","Delete",()=>askDelete(s)));
+  row.append(b,acts);n.appendChild(row)})}
+async function refreshSessions(){if(!sessQ)return loadInfo();const my=++sessSeq;
+ try{const r=await api("/api/sessions?q="+encodeURIComponent(sessQ));if(my===sessSeq)drawSessions(r.sessions||[],sessQ)}catch(e){}}
+async function convAct(body){try{const r=await api("/api/conversation",body);
+  if(r.result!=="ok")toast(r.result==="busy"?"Wait for gnoc to finish, or press Stop":"Not done: "+r.result)}catch(e){toast("Could not reach gnoc")}refreshSessions()}
+function startRename(row,s){const inp=el("input","rn");inp.value=s.title||"";inp.maxLength=120;inp.setAttribute("aria-label","New name for this conversation");
+ row.replaceChildren(inp);inp.focus();inp.select();let done=false;
+ // an empty name gives the conversation its automatic title back
+ const fin=ok=>{if(done)return;done=true;if(ok&&inp.value.trim()!==(s.title||""))convAct({action:"rename",sid:s.sid,title:inp.value});else refreshSessions()};
+ inp.addEventListener("keydown",e=>{e.stopPropagation();if(e.key==="Enter"){e.preventDefault();fin(true)}else if(e.key==="Escape"){e.preventDefault();fin(false)}});
+ inp.addEventListener("blur",()=>fin(true))}
+function askDelete(s){delSid=s.sid;$("delWhat").textContent="\u201C"+(s.title||"(untitled)")+"\u201D"+
+  (s.sid===info.sid?" is the conversation open now. gnoc starts a new one first.":"");openDlg("dlgDel");$("delNo").focus()}
+$("delNo").onclick=()=>{delSid="";$("dlgDel").close()};
+$("delYes").onclick=()=>{const sid=delSid;delSid="";$("dlgDel").close();if(sid)convAct({action:"delete",sid})};
+$("sessq").addEventListener("input",()=>{clearTimeout(sessTimer);sessTimer=setTimeout(()=>{sessQ=$("sessq").value.trim();refreshSessions()},250)});
+$("sessq").addEventListener("keydown",e=>{if(e.key==="Escape"&&$("sessq").value){e.preventDefault();e.stopPropagation();$("sessq").value="";sessQ="";loadInfo()}});
 
 /* ---------------------------------------------------------------- dialogs + settings */
 const KEYURL={anthropic:"https://console.anthropic.com/settings/keys",openai:"https://platform.openai.com/api-keys",gemini:"https://aistudio.google.com/app/apikey",
@@ -507,7 +615,45 @@ document.querySelectorAll("dialog [data-close]").forEach(b=>b.onclick=()=>b.clos
 document.querySelectorAll("dialog").forEach(d=>d.addEventListener("click",e=>{if(e.target===d)d.close()}));
 document.querySelectorAll(".opts").forEach(g=>g.querySelectorAll("button").forEach(b=>b.onclick=()=>{S[g.dataset.set]=b.dataset.v;saveS();applyS()}));
 $("openLogs").onchange=e=>{S.openLogs=e.target.checked;saveS()};
-$("setbtn").onclick=()=>{fillModels();openDlg("dlgSet")};$("modelbtn").onclick=()=>{fillModels();openDlg("dlgSet");$("modelIn").focus()};$("keysbtn").onclick=()=>openDlg("dlgKeys");
+
+/* native notifications. Permission is asked only here, from the click on the setting, never on load. A notification
+   names at most the tool an approval is for: never the command, the file, the diff or the answer's words, because
+   the system shows it outside this window (lock screen, notification centre). */
+const canNotify="Notification" in window,LONG_MS=20000,notes={};
+function notifyOn(){return canNotify&&!!S.notify&&Notification.permission==="granted"}
+function away(){return document.hidden||!document.hasFocus()}
+function notify(title,body,tag,then){if(!notifyOn()||!away())return;try{const n=new Notification(title,{body,tag});notes[tag]=n;
+ n.onclick=()=>{window.focus();n.close();if(then)then()};n.onclose=()=>{if(notes[tag]===n)delete notes[tag]}}catch(x){}}
+function unnotify(tag){const n=notes[tag];if(n){delete notes[tag];try{n.close()}catch(x){}}}
+function notifyWhy(){$("notifyWhy").textContent=!canNotify?"This window cannot show notifications.":
+ Notification.permission==="denied"?"Notifications are blocked for this window. Allow them in the browser's site settings, then tick this again.":""}
+$("notifyOn").onchange=async e=>{const want=e.target.checked;
+ if(want&&canNotify&&Notification.permission==="default"){try{await Notification.requestPermission()}catch(x){}}
+ S.notify=want&&canNotify&&Notification.permission==="granted";e.target.checked=S.notify;saveS();notifyWhy()};
+$("setbtn").onclick=()=>{fillModels();loadModels();openDlg("dlgSet")};$("modelbtn").onclick=()=>{fillModels();loadModels();openDlg("dlgSet");$("modelIn").focus()};$("keysbtn").onclick=()=>openDlg("dlgKeys");
+
+/* the model picker: what is installed here and which cloud keys are set (/api/models), switched with the same
+   /model and /worker the terminal uses. Every name goes in as textContent. */
+let modelsSeq=0;
+async function loadModels(){const box=$("mpick"),my=++modelsSeq;box.replaceChildren(el("div","muted small"));box.firstChild.textContent="Checking models…";
+ let d;try{d=await api("/api/models")}catch(e){box.firstChild.textContent="Could not reach gnoc";return}if(my===modelsSeq)drawModels(d)}
+function drawModels(d){const box=$("mpick");box.innerHTML="";
+ const sec=t=>{box.appendChild(el("div","mh")).textContent=t},say=t=>{box.appendChild(el("div","muted small")).textContent=t};
+ const row=(name,meta,status,lead,worker,spec,enabled,why)=>{const r=el("div","mrow"),n=el("div","mn2");n.appendChild(el("span","mono")).textContent=name;
+  if(meta)n.appendChild(el("span","muted small")).textContent=meta;
+  if(status)n.appendChild(el("span","kst "+status[0])).textContent=status[1];
+  const b=el("div","mbtns");[["Lead","/model ",lead],["Helper","/worker ",worker]].forEach(([label,cmd,on])=>{const x=el("button",on?"on":"");
+   x.textContent=on?label+" ✓":"Use as "+label.toLowerCase();x.setAttribute("aria-pressed",!!on);x.setAttribute("aria-label",(on?label+" now: ":"Use as "+label.toLowerCase()+": ")+name);
+   x.disabled=!enabled||!!on;if(!enabled&&why)x.title=why;x.onclick=()=>switchModel(cmd+spec);b.appendChild(x)});
+  r.append(n,b);box.appendChild(r)};
+ sec("On this computer");
+ const loc=d.local||{};if(loc.error)say(loc.error);else if(!(loc.models||[]).length)say("No models installed yet. “Set up a model again” below downloads one.");
+ (loc.models||[]).forEach(m=>row(m.name,(m.size_gb?m.size_gb.toFixed(1)+" GB":"")+(m.fit?" · "+m.fit:""),null,m.lead,m.worker,m.name,m.switch,
+  "This name cannot be switched to from here; type /model with it"));
+ sec("Cloud");
+ (d.cloud||[]).forEach(c=>row(c.name,c.default,c.key==="set"?["ok","key set"]:c.key==="keyless"?["ok","no key needed"]:["no","no key"],
+  c.lead,c.worker,c.default+"@"+c.name,c.ok&&c.key!=="not set","Add this provider's API key first: “Set up a model again” below"))}
+async function switchModel(line){if(busy)return toast("Wait for gnoc to finish first");if(await sendText(line))toast("Switching…")}
 function fillModels(){const dl=$("modelList");dl.innerHTML="";((setupInfo&&setupInfo.providers)||[]).forEach(p=>{const o=el("option");o.value=p.model+"@"+p.name;o.label=p.name;dl.appendChild(o)});
  if(setupInfo&&setupInfo.local&&setupInfo.local.model){const o=el("option");o.value=setupInfo.local.model;o.label="on this PC";dl.appendChild(o)}}
 $("modelGo").onclick=async()=>{const v=$("modelIn").value.trim();if(!v)return $("modelIn").focus();if(await sendText("/model "+v)){$("dlgSet").close();$("modelIn").value=""}};
@@ -541,11 +687,11 @@ document.addEventListener("keydown",e=>{const k=e.key.toLowerCase(),inField=/^(I
  else if((e.ctrlKey||e.metaKey)&&k===","){e.preventDefault();$("setbtn").click()}
  else if((e.ctrlKey||e.metaKey)&&k==="/"){e.preventDefault();openDlg("dlgKeys")}
  else if(!inField&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&e.key.length===1&&!document.querySelector("dialog[open]")){box.focus()}});
-addEventListener("focus",()=>setTitle(curTitle));matchMedia("(max-width:860px)").addEventListener("change",sideState);
+addEventListener("focus",()=>{readyMark=false;setTitle(curTitle)});matchMedia("(max-width:860px)").addEventListener("change",sideState);
 
 /* ---------------------------------------------------------------- start */
 applyS();drawEmpty();setState("busy","starting…");
-showOnboard(false).then(loadInfo);
+showOnboard(false).then(loadInfo).then(loadUsage);
 {const q=new URLSearchParams(location.search);if(q.get("mode")==="code"){setMode("code");if(q.get("folder")){$("folder").value=q.get("folder");openFolder(q.get("folder"))}}}
 history.replaceState(null,"","/?t="+T);box.focus();poll();
 </script></body></html>
