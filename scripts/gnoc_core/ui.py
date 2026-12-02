@@ -2,6 +2,7 @@
 from gnoc_core.terms import OWL_BREATH_S
 import os
 import threading
+from . import cpumode as _cpumode
 from .runtime import bind
 
 
@@ -86,7 +87,7 @@ class Spinner:
         now = time.time()
         rate, toks = self._rate()
         quiet = now - max(self._thought_t, self._token_t)
-        stalled = quiet > self.STALL_S
+        stalled = quiet > _cpumode.stall_after(self.STALL_S)
         bits = [f"{now - self.t0:.0f}s"]
         if toks:
             bits.append("↓ " + MON.fmt_n(toks))
@@ -237,7 +238,9 @@ class Spinner:
         rate, toks = self._rate()
         el = now - self.t0
         quiet = now - max(self._thought_t, self._token_t)
-        stalled = self.kind == "think" and quiet > self.STALL_S
+        # on the CPU a long quiet is the prompt being read, not a stall: cpumode knows how long that should take
+        stalled = self.kind == "think" and quiet > _cpumode.stall_after(self.STALL_S)
+        slow_hint = "" if stalled or self.kind != "think" else _cpumode.quiet_hint(quiet, self.STALL_S)
 
         # The eyes carry the phase; only a stall turns them red, so red still means something.
         owl = _owl(self.kind, el, i, stalled)
@@ -270,6 +273,8 @@ class Spinner:
         alert = ""
         if stalled:
             alert += T.red(f"   stalled {quiet:.0f}s") + dim(" · check gnoc gpus")
+        elif slow_hint:
+            alert += dim("   " + slow_hint)
         if note:
             pre, mark, post = note.partition("⚠")
             alert += (dim(pre) + T.yellow("⚠ " + post.strip())) if mark else dim(note)

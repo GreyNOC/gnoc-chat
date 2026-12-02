@@ -2828,23 +2828,27 @@ def _rows(host, path, body, timeout, lost, limit=400, method="POST"):
         raise EngineError(f"{lost}: {getattr(e, 'reason', e)}", 502)
 
 
-def _streamed(host, path, body, show=True, method="POST", timeout=None):
-    """POST and follow a progress stream (/api/pull, /api/create) on the engine or an Ollama. Raises EngineError."""
+def _streamed(host, path, body, show=True, method="POST", timeout=None, on_row=None):
+    """POST and follow a progress stream (/api/pull, /api/create) on the engine or an Ollama. Raises EngineError.
+    on_row gets every progress row instead of the terminal bar: a caller with its own display (gnoc chat's status
+    line) draws it there, because a raw carriage-return bar under the chat's input bar is never seen."""
     state = {}
     try:
         with _rows(host, path, body, timeout or 86400, f"the model server at {host} did not finish",
                    method=method) as rows:
             for row in rows:
-                if show:
+                if on_row is not None:
+                    on_row(row)
+                elif show:
                     _bar(row, state)
     finally:
-        if show and sys.stdout.isatty():
+        if on_row is None and show and sys.stdout.isatty():
             sys.stdout.write("\r\x1b[2K")
             sys.stdout.flush()
 
 
-def remote_pull(host, source, show=True):
-    _streamed(host, "/api/pull", {"model": source, "stream": True}, show)
+def remote_pull(host, source, show=True, on_row=None):
+    _streamed(host, "/api/pull", {"model": source, "stream": True}, show, on_row=on_row)
 
 
 def remote_create(host, name, source, params=None, show=False):

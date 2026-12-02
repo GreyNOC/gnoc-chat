@@ -4,6 +4,12 @@ import re
 
 from gnoc_core.runtime import bind
 
+# The most response bytes one capture stores on disk. Generous on purpose: real API bodies are kilobytes, so this
+# only bites on a host that serves a big page on every path, where it is the difference between one race writing
+# 40 small files and writing hundreds of megabytes. Truncation is recorded in the capture (body_truncated /
+# body_bytes), so a shortened body is visibly shortened rather than looking like a short answer.
+CAPTURE_BODY_MAX = 1_000_000
+
 
 def valid_handle(program):
     """A program is a bare handle under targets/ - never a path. '/tmp/x' or '../x' holding a home-made SCOPE.txt
@@ -196,7 +202,16 @@ def _leak_check(url, headers, body):
 
 
 def _capture(program, method, url, hdrs, body, r, tag=None, extra=None):
-    """Save one exchange raw under the program's gnoc-agent hunt dir. Returns the path relative to WS."""
+    """Save one exchange raw under the program's gnoc-agent hunt dir. Returns the path relative to WS.
+
+    A stored body is capped at CAPTURE_BODY_MAX. A burst writes up to 2n captures in one call (RACE_MAX is 20, so
+    40 bodies plus 40 seals), and an unbounded body meant a single race against a host that serves a large page on
+    every path could write hundreds of megabytes for one verdict. The cap is generous and it is RECORDED
+    (response.body_truncated / response.body_bytes), never silent: oracle adjudication reads the stored body, so a
+    truncated capture says so instead of quietly looking like a short response. The caller's own response dict is
+    NOT touched - `ok` predicates and the verdict are computed from the untruncated body, so a cap can never change
+    a verdict.
+    """
     (
         WS, _now, gnoc_oracle, json, os,
     ) = bind(
@@ -205,19 +220,28 @@ def _capture(program, method, url, hdrs, body, r, tag=None, extra=None):
     raw_dir = os.path.join(WS, "targets", program, "hunts", f"gnoc-agent-{_now():%Y%m%d}", "raw")
     os.makedirs(raw_dir, exist_ok=True)
     rp = os.path.join(raw_dir, f"{_now():%H%M%S%f}-{tag or method.lower()}.json")
+    body_out = r.get("body")
+    body_len = len(body_out) if isinstance(body_out, (str, bytes, list, dict)) else None
+    stored, cut = body_out, False
+    if isinstance(body_out, str) and len(body_out) > CAPTURE_BODY_MAX:
+        stored, cut = body_out[:CAPTURE_BODY_MAX], True
+    resp = {"status": r.get("status"), "headers": r.get("headers"), "body": stored, "via": r.get("via_used")}
+    if cut:
+        resp["body_truncated"] = True
+        resp["body_bytes"] = body_len
     row = {"ts": _now().isoformat(), "request": {"method": method.upper(), "url": url, "headers": hdrs, "body": body},
-           "response": {"status": r.get("status"), "headers": r.get("headers"), "body": r.get("body"),
-                        "via": r.get("via_used")}}
+           "response": resp}
     row.update(extra or {})
     with open(rp, "w") as f:
         json.dump(row, f, indent=1, default=str)
     gnoc_oracle.seal(rp)  # ORACLE: HMAC seal; oracle verify refuses an unsealed (hand-written) capture
     rel = os.path.relpath(rp, WS)
-    # RECEIPTS (2026-11-25): the end-of-turn block lists what really went out, lead and bots alike
+    # RECEIPTS (2026-11-25): the end-of-turn block lists what really went out, lead and bots alike. The length is
+    # the TRUE on-the-wire length (r["len"], else the whole body), never the truncated one - a receipt that shrank
+    # with the storage cap would be a lie about what the target sent back.
     from gnoc_core import receipts
-    body_out = r.get("body")
     receipts.record(method, url, r.get("status"),
-                    r.get("len") if r.get("len") is not None else (len(body_out) if body_out is not None else None),
+                    r.get("len") if r.get("len") is not None else body_len,
                     rel, error=receipts.body_error(body_out))
     return rel
 
@@ -457,6 +481,141 @@ def _race_ok(ok):
     return lambda r: ok in str(r.get("body") or "")
 
 
+# ---------------------------------------------------------------- burst pacing (2026-12-02)
+# A burst is a SIMULTANEITY test, never a load test (RACE_MAX says so plainly). Two things still made it the
+# loudest calls the harness makes, and both are fixed here without touching what the discriminant needs:
+#
+#   1. The concurrent arm never read pol["rps"]. The serial control arm paces itself at 1/rps (see t_race), and
+#      every single probe goes through _send, which paces too - so the ONE path that fires 20 requests at once
+#      was the only path that ignored the program's stated rate. A burst now PAYS for itself: n simultaneous
+#      requests owe the program n/rps of quiet before any further burst may fire at it.
+#   2. A 429/503 was scored as a failed arm. On a target that rate-limits, the concurrent arm collects 429s while
+#      the paced serial arm does not, so count_ok reads concurrent < serial and race_verdict prints "NO RACE" -
+#      a false negative on a live bug, produced by the target refusing to answer rather than by atomicity. A
+#      throttle is now its own outcome ("NOT A VERDICT") and it stops the burst instead of feeding it.
+#
+# Deliberately NOT done: the traffic is not disguised (no identity rotation, no fingerprint or timing
+# camouflage, nothing that makes the burst harder for the target's own monitoring to see). Quieter here means
+# fewer and better-timed requests, which is the opposite of hiding them.
+
+_BURST_QUIET_WINDOW_S = 5.0    # a burst may spend this much of the program's stated allowance in one instant
+_BURST_HOLD_MAX_WAIT_S = 30.0  # wait out a hold up to this long; past it, refuse and say how long is owed
+_THROTTLE_CODES = (429, 503)   # a refusal to serve us, not an answer about the route
+_THROTTLE_BACKOFF_S = (10.0, 60.0)   # default hold after a throttle with no Retry-After: start here, cap there
+_RACE_SHAPE_LINES_MAX = 6      # arm/status lines printed per burst; the rest collapse to a count
+
+
+def _retry_after_s(headers, default=None):
+    """Seconds a Retry-After header asks for, or `default`.
+
+    Accepts delta-seconds ("120") and an HTTP-date ("Wed, 21 Oct 2026 07:28:00 GMT"), because both are legal and a
+    target that sends the date form gets the same courtesy as one that sends the number. A garbage or absent value
+    falls back to `default` rather than guessing a wait.
+    """
+    hdrs = headers if isinstance(headers, dict) else {}
+    raw = ""
+    for k, v in hdrs.items():
+        if str(k).strip().lower() == "retry-after":
+            raw = str(v or "").strip()
+            break
+    if not raw:
+        return default
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+        import datetime
+        when = parsedate_to_datetime(raw)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=datetime.timezone.utc)
+        return max(0.0, (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
+    except Exception:  # noqa: BLE001 - an unparsable Retry-After is worth the default, not a traceback
+        return default
+
+
+def _burst_owed(program):
+    """(seconds still owed, why) before another burst may fire at `program`; (0.0, '') when nothing is owed.
+
+    The hold is per PROGRAM, not per hypothesis: rate limits are enforced by the target's front end, which does not
+    know one hypothesis from another, so a fresh hypothesis id is not a fresh allowance.
+    """
+    (
+        _BURST_HOLD, time,
+    ) = bind(
+        "_BURST_HOLD", "time",
+    )
+    row = (_BURST_HOLD or {}).get(program)
+    if not row:
+        return 0.0, ""
+    try:
+        expires, why = float(row[0]), str(row[1] if len(row) > 1 else "")
+    except (TypeError, ValueError):
+        return 0.0, ""
+    left = expires - time.time()
+    return (left, why) if left > 0 else (0.0, "")
+
+
+def _burst_hold_set(program, secs, why):
+    """Owe the program `secs` of quiet, keeping the longer of any hold already outstanding. Returns the owed span."""
+    (
+        _BURST_HOLD, time,
+    ) = bind(
+        "_BURST_HOLD", "time",
+    )
+    if not program or _BURST_HOLD is None:   # None only if the facade was reloaded mid-flight
+        return 0.0
+    secs = max(0.0, float(secs or 0.0))
+    expires = time.time() + secs
+    prev = _BURST_HOLD.get(program) or (0.0, "")
+    try:
+        if float(prev[0] or 0.0) >= expires:
+            return max(0.0, float(prev[0]) - time.time())
+    except (TypeError, ValueError, IndexError):
+        pass
+    _BURST_HOLD[program] = (expires, why)
+    return secs
+
+
+def _throttle_hit(rows):
+    """(hit, retry_after_s, code): did an arm get told to back off?
+
+    `rows` are (i, response) pairs as `burst()` returns them. Only a 429/503 counts: a 403 is an answer about the
+    route (and the wall/ghost gates exist for exactly that), and a status:None is a transport failure that
+    t_race already labels separately. A Retry-After on any response wins over the default backoff, because it is
+    the only number in the exchange the target stated itself.
+    """
+    hit, code, asked = False, None, None
+    for _row in rows or ():
+        r = _row[1] if isinstance(_row, (list, tuple)) and len(_row) >= 2 else _row
+        r = r if isinstance(r, dict) else {}
+        try:
+            st = int(r.get("status")) if r.get("status") is not None else None
+        except (TypeError, ValueError):
+            st = None
+        ra = _retry_after_s(r.get("headers"))
+        if ra is not None and (asked is None or ra > asked):
+            asked = ra
+        if st in _THROTTLE_CODES:
+            hit, code = True, st
+    return hit, asked, code
+
+
+def _burst_allowance(pol):
+    """Requests this program's stated rate pays for inside one burst window, floored at a burst that can still race.
+
+    Reported, never used to silently shrink a burst: n < 2 is not a race test at all, and a quietly halved burst
+    would produce "NO RACE" on a real bug - a false negative is the expensive mistake here. The value is shown in
+    the result so the operator can see the burst is above the target's own allowance before deciding.
+    """
+    try:
+        rps = float((pol or {}).get("rps") or 1.0)
+    except (TypeError, ValueError):
+        rps = 1.0
+    return max(2, int(rps * _BURST_QUIET_WINDOW_S))
+
+
 def race_verdict(conc_ok, serial_ok, n):
     """The SIG-1 discriminant, in code: more successes concurrently than serially = the one-shot gate is not
     atomic. Equal counts are a negative for this burst; all-pass in both arms means no limit was reached."""
@@ -472,7 +631,13 @@ def race_verdict(conc_ok, serial_ok, n):
 def t_race(ctx, url, program=None, method="POST", headers=None, body=None, n=10, ok="status:2xx",
            hypothesis=None, serial=True, as_identity=None):
     """Concurrent burst of n identical requests (released together) plus the same n fired serially as the control.
-    Every response is saved raw; the verdict compares how many passed `ok` in each arm."""
+    Every response is saved raw; the verdict compares how many passed `ok` in each arm.
+
+    Quiet by contract: a burst is a simultaneity test, not a load test. It waits out any hold the program is owed
+    (a previous burst, or a 429 that named a Retry-After), it charges n/rps of quiet once it has fired, and a
+    throttle STOPS the control arm instead of scoring it - a target that refused to answer has told us nothing
+    about atomicity, and scoring the 429s reads as "NO RACE" on a live bug.
+    """
     (
         HTTP_DEADLINE_S, RACE_MAX, WS, _apply_carrier, _capture, _deadline,
         _destructive_gate, _econ_budget, _first_touch, _ghost_strict, _last_http, _leak_check, _net_fail,
@@ -513,24 +678,73 @@ def t_race(ctx, url, program=None, method="POST", headers=None, body=None, n=10,
     except PermissionError as e:
         return str(e)
 
+    # (1) A burst PAYS for itself. n simultaneous requests owe the program n/rps of quiet before any further
+    # burst may fire at it, and a throttle may owe more; wait out a short hold, refuse to burn a long one.
+    owed, owed_why = _burst_owed(program)
+    if owed > 0:
+        if owed > _BURST_HOLD_MAX_WAIT_S:
+            return (f"refused: {program} is on a burst hold for another {owed:.0f}s ({owed_why or 'a recent burst'}). "
+                    f"Nothing was fired, nothing was counted. A burst is a simultaneity test, not a load test: "
+                    f"firing again inside the hold is the same probe at a louder volume, and a rate limiter does "
+                    f"not know one hypothesis from another. Let the hold run out, run the serial control only "
+                    f"(serial=true, a smaller n), or test a different program.")
+        time.sleep(owed)
+
     def fire(_i=0):
         with contextlib.redirect_stderr(io.StringIO()):
             return bh.req(url, method=method.upper(), body=body, headers=hdrs, scope_file=scope_file)
 
+    try:
+        rps = max(float(pol.get("rps") or 1.0), 0.1)
+    except (TypeError, ValueError):
+        rps = 1.0
+    allowance = _burst_allowance(pol)
     t0 = time.time()
     try:
         conc = _deadline(lambda: burst(fire, n=n), HTTP_DEADLINE_S * 2, f"race burst of {n}")
     except TimeoutError as e:
         return _net_fail("race", e)
     spread = time.time() - t0
+    # (2) A THROTTLE IS AN OUTCOME, NOT A FAILED ARM. Stop here: firing the serial control at a target that just
+    # asked us to back off doubles the loudest call the harness makes and collects 429s that would score as a
+    # false "NO RACE".
+    hit, asked, code = _throttle_hit(conc)
+    if hit:
+        wait = asked if asked is not None else _THROTTLE_BACKOFF_S[0]
+        _burst_hold_set(program, wait, f"{code} after a burst of {n}")
+        _last_http[program] = time.time()
+        conc_rows, conc_paths = [], []
+        for i, r in conc:
+            r = r if isinstance(r, dict) else {"status": None, "body": f"{type(r).__name__}: {r}"}
+            conc_paths.append(_capture(program, method, url, hdrs, body, r, f"race-c{i:02d}",
+                                       {"arm": "concurrent", "throttled": True}))
+            conc_rows.append(r)
+        # The probes reached the wire and cost the hypothesis budget, so count them; the burst did NOT produce a
+        # verdict, so do not claim it (counted=False) and do not let it license a DEAD.
+        gnoc_hunt.log_probe(program, hypothesis, conc_paths[0] if conc_paths else "")
+        gnoc_hunt.mark_burst(program, hypothesis, len(conc_rows), counted=False)
+        gnoc_hunt.note_shapes(program, hypothesis, conc_paths[1:])
+        bypass = sum(1 for r in conc_rows if okf(r))
+        return _first_touch(ctx, program, url) + (
+            f"THROTTLED: NOT A VERDICT. The target answered {code} to the concurrent arm and the serial control "
+            f"was NOT fired ({n} request(s) withheld). {bypass} of {n} concurrent request(s) passed `ok` before "
+            f"the refusal, which says nothing about atomicity.\n"
+            f"burst released {n} in {spread:.2f}s; ok = {ok}\n"
+            f"  a 429/503 is the target refusing to serve us, not an answer about this route; pacing problems are "
+            f"never shipped as races.\n"
+            f"  holding {program} for {wait:.0f}s ({'Retry-After' if asked is not None else 'default backoff'}) "
+            f"before any further burst. Test a different program or a smaller n once the hold clears."
+            + (f"\ncounted {len(conc)} probes (burst, throttled, not floor-eligible) against {hypothesis}"
+               if hypothesis else ""))
     rows, paths = [], []
     for i, r in conc:
         r = r if isinstance(r, dict) else {"status": None, "body": f"{type(r).__name__}: {r}"}
         paths.append(_capture(program, method, url, hdrs, body, r, f"race-c{i:02d}", {"arm": "concurrent"}))
         rows.append(("concurrent", r))
     _last_http[program] = time.time()
+    throttled = ""
     if serial:
-        gap = 1.0 / max(float(pol.get("rps") or 1.0), 0.1)
+        gap = 1.0 / rps
         for i in range(n):
             time.sleep(gap)
             try:
@@ -539,26 +753,60 @@ def t_race(ctx, url, program=None, method="POST", headers=None, body=None, n=10,
                 r = {"status": None, "body": f"{type(e).__name__}: {e}"}
             paths.append(_capture(program, method, url, hdrs, body, r, f"race-s{i:02d}", {"arm": "serial"}))
             rows.append(("serial", r))
+            sh, s_asked, s_code = _throttle_hit([(i, r)])
+            if sh:   # the control arm got told to stop: keep what it earned, fire nothing more
+                wait = s_asked if s_asked is not None else _THROTTLE_BACKOFF_S[0]
+                _burst_hold_set(program, wait, f"{s_code} during the serial control")
+                throttled = (f"THROTTLED during the serial control at {i + 1}/{n}: the target answered {s_code} and "
+                             f"the remaining {n - (i + 1)} request(s) were NOT fired. The count below is partial and "
+                             f"is not a verdict; {program} is held {wait:.0f}s.")
+                break
         _last_http[program] = time.time()
+    # Charge the burst AFTER the control arm. The control paces itself at 1/rps for n requests, which is exactly the
+    # n requests that window pays for, so it finances itself; what is still unpaid at the end of the call is the
+    # n simultaneous ones. Charging before the control let the control's own pacing eat the hold, which made the
+    # accounting look right while leaving nothing owed.
+    _burst_hold_set(program, n / rps, f"burst of {n} at {rps:g} rps")
     count = {"concurrent": 0, "serial": 0}
+    # Shapes are aggregated per (arm, status) with the length as a RANGE. The old key was (arm, status, len), so a
+    # burst whose responses varied only in length printed one line per request - up to 40 lines for a single race,
+    # which is the loudest thing in the transcript and carries no more information than the range does.
     shapes = {}
     for arm, r in rows:
         count[arm] += bool(okf(r))
-        k = (arm, r.get("status"), len(str(r.get("body") or "")))
-        shapes[k] = shapes.get(k, 0) + 1
+        _ln = len(str(r.get("body") or ""))
+        cell = shapes.setdefault((arm, r.get("status")), [0, _ln, _ln])
+        cell[0] += 1
+        cell[1] = min(cell[1], _ln)
+        cell[2] = max(cell[2], _ln)
     gnoc_hunt.log_probe(program, hypothesis, paths[0] if paths else "")
-    gnoc_hunt.mark_burst(program, hypothesis, len(rows))
+    # `counted=not throttled`: a control arm cut short by a 429 spent its probes but produced no verdict, so it must
+    # not satisfy the floor's burst requirement (t_record_outcome refuses DEAD only when no burst was recorded).
+    gnoc_hunt.mark_burst(program, hypothesis, len(rows), counted=not throttled)
     gnoc_hunt.note_shapes(program, hypothesis, paths[1:])   # D80: every arm's route shape, so walls form from bursts
-    lines = [f"  {arm:<10} {st} len={ln}  x{c}" for (arm, st, ln), c in sorted(shapes.items(), key=str)]
+    lines = []
+    for (arm, st), (c, lo, hi) in sorted(shapes.items(), key=str):
+        lines.append(f"  {arm:<10} {st} len={lo if lo == hi else f'{lo}..{hi}'}  x{c}")
+    if len(lines) > _RACE_SHAPE_LINES_MAX:
+        lines = lines[:_RACE_SHAPE_LINES_MAX] + [
+            f"  (+{len(lines) - _RACE_SHAPE_LINES_MAX} more arm/status shapes; the raw captures have every body)"]
     dead = sum(1 for _, r in rows if r.get("status") is None)
     if dead:  # no response at all is not a refusal: say so before the verdict is read as a negative
         lines.append(f"  {dead} of {len(rows)} request(s) got NO response (timeout/connection error, status None): "
                      "the counts above are not a clean negative; re-run once before trusting them")
     verdict = race_verdict(count["concurrent"], count["serial"] if serial else 0, n) if serial else \
         f"concurrent only: {count['concurrent']}/{n} passed (no serial control fired; not a verdict)"
+    if throttled:   # a partial arm is never a verdict, whatever the counts say
+        verdict = throttled
+    pace = ""
+    if n > allowance:
+        pace = (f"\n  pacing: n={n} is above the {allowance} request(s) this program's {rps:g} rps pays for in one "
+                f"window, so {program} now owes {n / rps:.0f}s of quiet - that is the burst being paid for, not a "
+                f"wider probe. A lower n is a smaller burst, not a weaker test, if the window still opens.")
     return _first_touch(ctx, program, url) + (f"{verdict}\nburst released {n} in {spread:.2f}s; ok = {ok}\n" + "\n".join(lines)
             + f"\nraw: {os.path.dirname(paths[0]) if paths else '-'} (race-c* concurrent, race-s* serial)"
-            + (f"\ncounted {len(rows)} probes (burst) against {hypothesis}" if hypothesis else ""))
+            + (f"\ncounted {len(rows)} probes (burst) against {hypothesis}" if hypothesis else "")
+            + pace)
 
 
 def _race_n_cap(program, hypothesis, n, arms=2):

@@ -1134,6 +1134,11 @@ def handle_slash(agent, line, legacy):
         say(f"  offline mode: {'ON' if OFFLINE[0] else 'off'}   while it is on nothing leaves this computer: no web "
             "search or fetch, no picture lookups, no cloud model, no update check (/privacy lists every switch; "
             "/privacy local-only on keeps it on across chats)")
+        if not OFFLINE[0] and __import__("gnoc_privacy").local_only():
+            # /offline off cleared this chat's switch, but a standing one still keeps everything local: say which
+            say(yellow("  still local-only: " + ("GNOC_OFFLINE=1 is set (unset it and restart gnoc chat)"
+                                                if os.environ.get("GNOC_OFFLINE") == "1"
+                                                else "/privacy local-only is on (/privacy local-only off)")))
     elif cmd == "privacy":
         say(__import__("gnoc_privacy").command(rest))
     elif cmd == "skipperms":  # skip-permissions toggle for THIS session (launch flag: -s-p / --skip-permissions)
@@ -1164,13 +1169,41 @@ def handle_slash(agent, line, legacy):
                 SPIN.stop()
             say(dim(f"  ● {label}"))
             say(out)
-    elif (cmd == "hf" or (cmd == "clone" and gnoc_hf.is_hf(rest.strip()))) and offline() and \
+    elif (cmd == "hf" or (cmd == "clone" and gnoc_hf.is_hf(rest.strip()))) and \
+            (OFFLINE[0] or __import__("gnoc_privacy").local_only()) and \
             (cmd == "clone" or (rest.split() or [""])[0].lower() in ("clone", "search", "files")
              or gnoc_hf.is_hf((rest.split() or [""])[0])):
+        # NOT offline(): that is also true on a computer without the claude CLI (every public install), where it
+        # only means "no claude worker". It refused every clone there, and /offline off could not clear it
+        # (GreyNOC 2026-12-02: "we turn offline off and try to clone a model and its saying offline mode is still
+        # on"). A download needs the network switch off, nothing else; the line names the switch that is on.
+        _how = ("/offline off" if OFFLINE[0] else "unset GNOC_OFFLINE and restart gnoc chat"
+                if os.environ.get("GNOC_OFFLINE") == "1" else "/privacy local-only off")
         say(red("  offline mode: cloning or searching Hugging Face needs the internet. /hf list and /hf use work "
-                "on models already installed; /offline off to go online."))
+                f"on models already installed; {_how} to go online."))
     elif cmd == "hf" or (cmd == "clone" and gnoc_hf.is_hf(rest.strip())):
-        gnoc_hf.cmd((["clone"] if cmd == "clone" else []) + shlex.split(rest), set_role=set_role)
+        class _HfUi:
+            """A clone's progress on the chat's own status line (gnoc_hf.Progress): the spinner carries the
+            percent, size, speed and time left; lines that stay go through say(), which clears it first."""
+            @staticmethod
+            def start(label):
+                SPIN.start(label, kind="tool")
+
+            @staticmethod
+            def update(text):
+                SPIN.label = text
+
+            @staticmethod
+            def line(text):
+                say(text)
+
+            @staticmethod
+            def stop():
+                SPIN.stop()
+        try:
+            gnoc_hf.cmd((["clone"] if cmd == "clone" else []) + shlex.split(rest), set_role=set_role, ui=_HfUi)
+        finally:
+            SPIN.stop()
     elif cmd in ("reset", "new", "clear"):
         agent.reset()
         say("  new conversation (the previous one is saved: /resume)")

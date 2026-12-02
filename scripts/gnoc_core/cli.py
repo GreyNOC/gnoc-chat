@@ -978,9 +978,18 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
             _hint = __import__("gnoc_setup").engine_hint()
             if _hint:
                 say(hang(T.byellow("  ◇ engine: ") + dim(_hint), indent=4))
-    if offline():
-        say(hang(T.byellow("  ⦸ offline: ") + yellow("local GPUs only, no cloud models")
-                 + dim("  (gates run locally; /offline off to allow cloud workers)"), indent=4))
+    _priv = __import__("gnoc_privacy")
+    if OFFLINE[0] or _priv.local_only():
+        _how = ("/offline off" if OFFLINE[0] else "unset GNOC_OFFLINE" if os.environ.get("GNOC_OFFLINE") == "1"
+                else "/privacy local-only off")
+        say(hang(T.byellow("  ⦸ offline: ") + yellow("nothing leaves this computer: no web, downloads or cloud models")
+                 + dim(f"  (gates run locally; {_how} to go online)"), indent=4))
+    elif offline():
+        # only the claude worker is missing (no claude CLI, or /privacy cloud off): the chat IS online. Calling this
+        # "offline ... /offline off" sent people to a switch that was already off (GreyNOC 2026-12-02).
+        say(hang(dim("  ◇ online, local models only: no cloud worker ("
+                     + ("the claude CLI is not installed" if shutil.which("claude") is None
+                        else "/privacy cloud is off") + "); web and /hf clone work"), indent=4))
     if SKIP_PERMS[0]:
         say(hang(T.bred("  ⚠ skip-permissions ON: ") + red("writes, shell, non-GET HTTP, cloud workers and live-repo "
                                                           "edits run without asking") + dim("  (scope gate and deny "

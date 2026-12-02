@@ -223,6 +223,19 @@ def make_room(on, need_bytes, keep=None):
         raise RuntimeError(f"no room: {why}. Free a role (/hf use) or raise GNOC_HF_MAX_BOTS.")
 
 
+def _fit_note(gm, size, on):
+    """How the model will run here. A computer with no graphics card was told "fits GPU" (the size table assumes
+    an 8 GB card), then answered at a few words a second with no word why."""
+    try:
+        from gnoc_core import cpumode
+        if on == "local" and cpumode.gpu_here() is False:
+            return ("no graphics card here: it runs on the CPU"
+                    + (", slowly at this size; a model under 3 GB answers faster" if size > 3e9 else ""))
+    except Exception:  # noqa: BLE001
+        pass
+    return gm.fit(size)
+
+
 def _pick_quant(gm, quants, want):
     qs = {q: s for q, s, _ in quants}
     if want:
@@ -248,7 +261,133 @@ def _gguf_mirror(repo):
     return None
 
 
-def _download(repo, files, dest):
+def _span(seconds):
+    s = int(max(seconds, 0))
+    return f"{s // 3600} h {s % 3600 // 60} min" if s >= 3600 else f"{s // 60} min" if s >= 90 else f"{s} s"
+
+
+class Progress:
+    """What a clone shows while it works, so a download is never a silent wait.
+
+    `/hf clone` used to hand the download to a child process that drew a carriage-return bar straight on the
+    terminal. Inside gnoc chat that line landed under the input bar and was never seen, and nothing at all was
+    said while the repo was looked up or while the new model loaded for its first answer (the user 2026-12-02:
+    "after /hf clone <repo> theres no indication of the cloning process").
+
+    With `ui` (gnoc chat passes one) every phase goes to the chat's own status line: ui.start(label),
+    ui.update(text), ui.line(text) for a line that stays, ui.stop(). Without it (a plain terminal) it draws one
+    line in place; with no terminal at all it prints a line every 10 percent. A broken display never fails a
+    clone."""
+
+    def __init__(self, ui=None, tty=None, out=None):
+        self.ui, self.out = ui, out or sys.stdout
+        self.tty = self.out.isatty() if tty is None else tty
+        self.label, self.t0, self.key, self.base, self.tenth, self.last_status = "", 0.0, None, (0.0, 0), -1, None
+        self.active = False
+
+    def _write(self, text):
+        self.out.write(text)
+        self.out.flush()
+
+    def start(self, label):
+        self.label, self.t0, self.key, self.tenth, self.last_status = label, time.time(), None, -1, None
+        self.active = True
+        try:
+            if self.ui:
+                self.ui.start(label)
+            elif self.tty:
+                self._write(f"\r\x1b[2K  {label} ...")
+            else:
+                self._write(f"  {label} ...\n")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def text(self, row):
+        """The one-line state for a progress row: what, how far, how fast, how long still."""
+        status = str(row.get("status") or "")
+        total, done = int(row.get("total") or 0), int(row.get("completed") or 0)
+        if not total:
+            return f"{self.label}: {status}" if status else self.label
+        now = time.time()
+        if self.key != status:   # a new file: the rate starts from where this one was when first seen
+            self.key, self.base = status, (now, done)
+        took = max(now - self.base[0], 0.5)
+        rate = (done - self.base[1]) / took
+        left = f"  about {_span((total - done) / rate)} left" if rate > 0 and done < total and took >= 3 else ""
+        return (f"{self.label}  {100 * done / total:5.1f}%  {done / 1e9:.2f}/{total / 1e9:.2f} GB  "
+                f"{rate / 1e6:.0f} MB/s{left}")
+
+    def row(self, row):
+        try:
+            text = self.text(row)
+            total, done = int(row.get("total") or 0), int(row.get("completed") or 0)
+            if self.ui:
+                self.ui.update(text)
+                tenth = int(10 * done / total) if total else -1
+                if total and tenth > self.tenth and not self.tty:   # the desktop window, a pipe: lines that stay
+                    self.tenth = tenth
+                    self.ui.line("  " + text)
+            elif self.tty:
+                self._write(f"\r\x1b[2K  {text[:max(_cols() - 3, 20)]}")
+            else:
+                tenth = int(10 * done / total) if total else -1
+                status = row.get("status")
+                if (total and tenth > self.tenth) or (not total and status != self.last_status):
+                    self.tenth, self.last_status = max(tenth, self.tenth), status
+                    self._write(f"  {text}\n")
+        except Exception:  # noqa: BLE001 - the display is never what fails a download
+            pass
+
+    def stop(self, done=None):
+        """End the phase; `done` is the line that stays ("✓ downloaded ..."), None for nothing."""
+        if not self.active:
+            return
+        self.active = False
+        try:
+            if self.ui:
+                self.ui.stop()
+                if done:
+                    self.ui.line(done)
+            else:
+                if self.tty:
+                    self._write("\r\x1b[2K")
+                if done:
+                    self._write(done + "\n")
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _cols():
+    try:
+        return __import__("shutil").get_terminal_size().columns
+    except Exception:  # noqa: BLE001
+        return 100
+
+
+def _pull(on, src, name, label, ui=None):
+    """Download `src` into the model server on `on` and register it as `name`, showing progress all the way."""
+    host = _host(on)
+    prog, t0, seen = Progress(ui), time.time(), [0]
+
+    def on_row(row):
+        seen[0] = max(seen[0], int(row.get("total") or 0))
+        prog.row(row)
+    prog.start(label)
+    try:
+        gnoc_engine.remote_pull(host, src, on_row=on_row)
+        prog.row({"status": "registering it with the model server"})
+        gnoc_engine.remote_create(host, name, src, {"num_ctx": 16384, "temperature": 0.2}, show=False)
+    except gnoc_engine.EngineError as e:
+        prog.stop()
+        raise RuntimeError(f"the download did not finish: {e}")
+    except BaseException:
+        prog.stop()
+        raise
+    size = f"{seen[0] / 1e9:.2f} GB, " if seen[0] else ""
+    prog.stop(T.green("  ✓ ") + f"downloaded {name}" + T.dim(f"  ({size}{_span(time.time() - t0)})"))
+
+
+def _download(repo, files, dest, ui=None):
     os.makedirs(dest, exist_ok=True)
     h = {"User-Agent": "gnoc-chat"}
     if _token():
@@ -259,27 +398,29 @@ def _download(repo, files, dest):
             continue
         os.makedirs(os.path.dirname(out), exist_ok=True)
         url = f"https://huggingface.co/{repo}/resolve/main/{urllib.parse.quote(f['path'])}"
-        size, done, t0 = f.get("size") or 0, 0, time.time()
-        with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=120) as r, \
-                open(out + ".part", "wb") as fh:
-            while True:
-                chunk = r.read(1 << 20)
-                if not chunk:
-                    break
-                fh.write(chunk)
-                done += len(chunk)
-                if sys.stdout.isatty():
-                    pct = f"{100 * done / size:5.1f}%" if size else ""
-                    sys.stdout.write(f"\r  {T.blue(f['path'][:48]):<60} {pct} "
-                                     + T.dim(f"{done / 1e9:.2f} GB  {done / 1e6 / max(time.time() - t0, .1):.0f} MB/s"))
-                    sys.stdout.flush()
+        size, done, last = f.get("size") or 0, 0, 0.0
+        prog = Progress(ui)
+        prog.start(f"Downloading {f['path'][:48]}")
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=120) as r, \
+                    open(out + ".part", "wb") as fh:
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    done += len(chunk)
+                    if time.time() - last > 0.25:
+                        last = time.time()
+                        prog.row({"status": f["path"], "total": size, "completed": done})
+        except BaseException:
+            prog.stop()
+            raise
         os.replace(out + ".part", out)
-        if sys.stdout.isatty():
-            sys.stdout.write("\r\x1b[2K")
-        print(T.green("  ✓ ") + f["path"])
+        prog.stop(T.green("  ✓ ") + f["path"])
 
 
-def _create_from_safetensors(repo, name, on):
+def _create_from_safetensors(repo, name, on, ui=None):
     if gnoc_engine.who(_host(on)) != "ollama" or not __import__("shutil").which("ollama"):
         # converting raw safetensors is the one thing here that still needs Ollama's own importer
         raise RuntimeError(f"{repo} has no GGUF build anywhere on the Hub, and gnoc's engine loads GGUF only. "
@@ -294,38 +435,48 @@ def _create_from_safetensors(repo, name, on):
     make_room(on, total * 1.4, keep=name)  # the safetensors plus the quantised copy Ollama builds from them
     print(T.yellow(f"  no GGUF anywhere for {repo}: downloading {total / 1e9:.1f} GB of safetensors to convert"))
     dest = os.path.join(CACHE, repo.replace("/", "__"))
-    _download(repo, files, dest)
+    _download(repo, files, dest, ui)
     with tempfile.NamedTemporaryFile("w", suffix=".Modelfile", delete=False) as tf:
         tf.write(f"FROM {dest}\nPARAMETER num_ctx 16384\nPARAMETER temperature 0.2\n")
+    prog = Progress(ui)
+    prog.start(f"Converting {name} to q4_K_M (a few minutes)")
     try:
-        print(T.dim(f"  ollama create {name} --quantize q4_K_M (a few minutes) ..."), flush=True)
         # a real quantize runs for minutes; an hour means it is wedged, not working
         p = subprocess.run(["ollama", "create", name, "--quantize", "q4_K_M", "-f", tf.name], text=True,
                            capture_output=True, timeout=3600, env=dict(os.environ, OLLAMA_HOST=_host(on)))
     finally:
+        prog.stop()
         os.unlink(tf.name)
     if p.returncode != 0:
         raise RuntimeError(f"ollama could not import {repo}: {p.stderr.strip()[-300:]} (an architecture Ollama "
                            f"cannot convert; look for a GGUF build with /hf search {repo.split('/')[1]})")
 
 
-def clone(spec, alias=None, role="lead", on="local", set_role=None):
-    """Clone a Hugging Face repo into Ollama and hand it a gnoc chat role. Returns the Ollama model name."""
+def clone(spec, alias=None, role="lead", on="local", set_role=None, ui=None):
+    """Clone a Hugging Face repo into Ollama and hand it a gnoc chat role. Returns the Ollama model name.
+    Every phase that can take time says so first: the lookup, the download, the first load (see Progress)."""
     repo, want = parse_spec(spec)
     gm = _models_mod()
     gm.ON, gm.HOST = on, _host(on)
+    look = Progress(ui)
+    look.start(f"Looking up {repo} on Hugging Face")
     try:
         info = hub(f"/api/models/{repo}")
+        quants = gm.quants(repo)
     except urllib.error.HTTPError as e:
+        look.stop()
         with e:  # the error response is a live socket: close it, or every failed call leaks one
             hint = (" (gated or private: put HF_TOKEN in ~/.config/gnoc/secrets.env)"
                     if e.code in (401, 403) else "")
             raise RuntimeError(f"Hugging Face says {e.code} for {repo}{hint}")
+    except BaseException:
+        look.stop()
+        raise
+    look.stop()
     print(T.green("● ") + T.white("hf ") + T.blue(repo) + T.dim(
         f"  ·  {info.get('pipeline_tag') or 'model'}  ·  {info.get('downloads', 0):,} downloads"
         + ("  ·  gated" if info.get("gated") else "")))
     src_repo, how = repo, "gguf"
-    quants = gm.quants(repo)
     if not quants:
         mirror = _gguf_mirror(repo)
         if mirror:
@@ -335,22 +486,25 @@ def clone(spec, alias=None, role="lead", on="local", set_role=None):
     if quants:
         quant = _pick_quant(gm, quants, want)
         size = dict((q, s) for q, s, _ in quants)[quant]
-        print(T.dim(f"  quant {quant} ({gm.gb(size)}, {gm.fit(size)})"))
+        print(T.dim(f"  quant {quant} ({gm.gb(size)}, {_fit_note(gm, size, on)})"))
         make_room(on, size, keep=name)
         sys.stdout.flush()
-        rc = subprocess.call([sys.executable, MODELS_PY, "pull", f"{src_repo}:{quant}", "--as", name]
-                             + (["--on", on] if on != "local" else []))
-        if rc != 0:
-            raise RuntimeError(f"pull failed (exit {rc})")
+        # in this process, not a child: the progress goes to the caller's display (see Progress)
+        _pull(on, f"hf.co/{src_repo}:{quant}", name, f"Downloading {name} ({gm.gb(size)})", ui)
     else:
         quant, how = "q4_K_M", "safetensors"
-        _create_from_safetensors(repo, name, on)
+        _create_from_safetensors(repo, name, on, ui)
     caps = capabilities(name, on)
+    load = Progress(ui)
+    load.start(f"Loading {name} for a first answer (a large model on a CPU takes minutes)")
     try:
         reply, secs = smoke(name, on)
-        print(T.green("  ✓ ") + f"answers: {reply!r}" + T.dim(f"  ({secs:.0f}s cold start)"))
+        load.stop(T.green("  ✓ ") + f"answers: {reply!r}" + T.dim(f"  ({secs:.0f}s cold start)"))
     except Exception as e:
-        print(T.red(f"  ✗ loaded but did not answer: {e}"))
+        load.stop(T.red(f"  ✗ loaded but did not answer: {e}"))
+    except BaseException:
+        load.stop()
+        raise
     spec_name = name if on == "local" else f"{name}@{on}"
     tools_ok = "tools" in caps
     given = []
@@ -378,8 +532,8 @@ def clone(spec, alias=None, role="lead", on="local", set_role=None):
     return name
 
 
-def cmd(args, set_role=None):
-    """Entry point for /hf and `/clone <hf url>`."""
+def cmd(args, set_role=None, ui=None):
+    """Entry point for /hf and `/clone <hf url>`. ui: the caller's status display (see Progress)."""
     a = list(args)
     on, alias, role = "local", None, "lead"
     for flag in ("--on", "--as", "--role"):
@@ -402,7 +556,7 @@ def cmd(args, set_role=None):
         sub, rest = "clone", a
     try:
         if sub == "clone" and rest:
-            clone(rest[0], alias, role, on, set_role)
+            clone(rest[0], alias, role, on, set_role, ui)
         elif sub == "search" and rest:
             q = urllib.parse.urlencode({"search": " ".join(rest), "filter": "gguf", "sort": "downloads", "limit": 15})
             for m in hub(f"/api/models?{q}"):

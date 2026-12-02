@@ -5669,7 +5669,7 @@ def main(argv):
         "dchat": lambda: do_dchat(args),
         "code": lambda: do_code(args),
         # gnoc chat in a desktop window (Edge/Chrome app window over the same agent)
-        "gui": lambda: sys.exit(passthrough([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+        "gui": lambda: sys.exit(passthrough([sys.executable, os.path.join(os.path.dirname(os.path.realpath(__file__)),
                                                                           "gnoc_gui.py")] + args)),
         "prune": lambda: do_prune(args),
         "zip": lambda: do_zip(args),
