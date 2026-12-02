@@ -5,6 +5,29 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+Nothing yet.
+
+## 2026.12.01 (2026-12-01)
+
+### Fixed (2026-12-01 local-model drive)
+
+Found by driving a hunt with a 9B local model as the lead and fixing what slipped:
+
+- `/brief` and the start of every hunt no longer hang for about a minute on a programme with hundreds of scope
+  apexes (one index pass instead of one `LIKE` per apex).
+- A Burp error page ("Unknown host") is no longer recorded as a 200 from the target: the request is retried
+  direct and a real DNS or connect error surfaces.
+- The end-of-turn receipts now contradict an invented answer: results reported when nothing was sent, routes
+  that are in no captured byte, and a status the capture does not carry.
+- `js_mine` reads template-literal routes, client-call paths and the API base URL a bundle prepends.
+- A tool named in the message is never trimmed from the fitted tool list; an approval you declined is not asked
+  again in the same turn; `grep` returns byte windows for matches on very long lines; the hypothesis proposer's
+  JSON retry runs with thinking off; reopening a hypothesis is judged on the new route its note names.
+- Release builder: binary templates ship byte for byte, and files written on the public repository are not
+  rewritten by the handle rules.
+
+Regression pins: `scripts/test_gnoc_local_lead_drive_20261201.py` (15 tests).
+
 ### Native Windows (no WSL)
 
 - `install-windows.cmd` now installs gnoc natively on Windows 10/11: it finds Python 3.10+ (or offers to install it
@@ -62,6 +85,35 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 - Portable .exe: `cmd.exe` is run from System32 by full path (one next to the .exe in Downloads ran instead), and
   DLLs load from System32 only. The launcher makes workspace junctions with `_winapi.CreateJunction`, not
   `cmd /c mklink`. See `docs/plans/gui-security.md`.
+
+## 2026.11.30.1 (2026-11-30)
+
+### Fixed (2026-11-30 idle memory)
+
+- Closing the last chat now unloads every model the local engine reports, even when a finite
+  `GNOC_KEEP_ALIVE` is set (a saved machine setting of `30m` was the reported case). Previously the
+  model and its `llama-server` stayed resident for the whole window — 13.6 GB of VRAM in that case.
+  `release_local_models()` now asks `/api/ps`, so a model loaded under a bare name is freed too;
+  only an explicit negative/`forever` keep-alive means never unload, and another open chat still
+  keeps it. Regression pins: `IdleMemory20261123` (6 tests) and the engine idle-reaper test.
+
+### Fixed (2026-11-30 production pass)
+
+- A failed write no longer empties the user's file when the disk is full at the moment the temporary
+  file is created: only a read-only directory may take the in-place fallback, and that path restores
+  the old text if it fails. `notebook_edit` now uses the same atomic write as every other file tool.
+- A malformed tool call in the saved history (`function: null`, a non-dict entry, a nameless call) no
+  longer kills every later request on an OpenAI-format provider; a tool result with no call becomes a
+  plain user note instead of an orphan message.
+- A session file with a numeric `updated` no longer takes out `/sessions` and `resume`.
+- A malformed tool schema (a plugin or MCP cache entry) no longer crashes the turn before the model call.
+- Two long or sanitised-alike MCP tool names no longer collapse into one silently-dropped tool.
+- A short per-tool deadline in a parallel batch now frees its worker as soon as it expires, instead of
+  waiting for an earlier slot to finish.
+
+Regression pins: `scripts/test_gnoc_production_hardening_20261130.py` (21 tests). Details:
+`reports/gnoc-chat-ship-audit-20261129.md` round 4.
+
 
 ## 2026.11.28.1 (v0.0.4)
 

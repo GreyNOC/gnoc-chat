@@ -53,7 +53,8 @@ import gnoc_alerts as A
 import gnoc_triage as T
 import gnoc_enforce as E
 
-_WS = os.environ.get("GNOC_WS") or (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_WS = (os.environ.get("GNOC_WORKSPACE") or os.environ.get("GNOC_WS")
+       or (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 STATE = os.path.join(_WS, ".claude/state/defender")
 HELPER = "/usr/local/sbin/gnoc-defender-helper"
 HELPER_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gnoc-defender-helper")

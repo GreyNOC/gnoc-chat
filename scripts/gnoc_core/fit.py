@@ -179,11 +179,25 @@ def fit_tools(tools, budget_tokens, user_text="", sticky=(), core=()):
         "TOOL_CORE", "_TOOL_WORD", "_name_hits", "_tool_text", "_tool_tokens",
     )
     tools = list(tools or [])
+    # A tool entry with no usable function.name cannot be called or ranked: `_name_hits(None, ...)`
+    # raised AttributeError at the top of a turn, before any request, when the budget was tight. Drop
+    # malformed entries up front (MCP caches and plugins are outside gnoc's own registry) and fit the rest.
+    clean = []
+    for t in tools:
+        fn = t.get("function") if isinstance(t, dict) else None
+        name = fn.get("name") if isinstance(fn, dict) else None
+        if isinstance(name, str) and name:
+            clean.append(t)
+    tools = clean
     if not tools or budget_tokens <= 0 or _tool_tokens(tools) <= budget_tokens:
         return tools, []
-    by_name = {(t.get("function") or {}).get("name"): t for t in tools}
+    by_name = {t["function"]["name"]: t for t in tools}
     words = set(_TOOL_WORD.findall((user_text or "").lower()))
     keep_core = set(TOOL_CORE) | set(core or ())
+    # A tool he NAMED in this message is pinned like core. It only ranked 2 before, behind up to 24 sticky
+    # tools that are never dropped for budget, so "call host_sweep" could arrive with host_sweep trimmed
+    # away - and the 9B lead then grepped the workspace for a file called host_sweep (2026-12-01).
+    keep_core |= {n for n in by_name if "_" in n and n.lower() in words}
     scored = []
     for name, t in by_name.items():
         if name in keep_core:

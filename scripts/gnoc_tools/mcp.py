@@ -71,12 +71,24 @@ MCP_TOOLS_MAX = int(os.environ.get("GNOC_MCP_TOOLS_MAX") or 60)
 
 
 def _mcp_name(server, tool):
+    """The model-facing tool name, at most 64 chars and stable for one (server, tool).
+
+    A plain `[:64]` cut two different long names to the same 64 chars, and `register_mcp_tools` then
+    silently skipped the second one - a large server quietly lost tools. A name that has to be
+    sanitized or truncated now carries a short hash of its ORIGINAL form, so two names that sanitize
+    to the same string (a.b / a_b) also stay distinct.
+    """
     (
         MCP_PREFIX, re,
     ) = bind(
         "MCP_PREFIX", "re",
     )
-    return re.sub(r"[^A-Za-z0-9_-]", "_", f"{MCP_PREFIX}{server}__{tool}")[:64]
+    import hashlib
+    raw = f"{MCP_PREFIX}{server}__{tool}"
+    full = re.sub(r"[^A-Za-z0-9_-]", "_", raw)
+    if full != raw or len(full) > 64:
+        full = full[:55] + "_" + hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()[:8]
+    return full
 
 
 def _mcp_result(ctx, server, tool, text):

@@ -44,7 +44,16 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone  # noqa: F401 - read through the facade by bind()
 
-WS = (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# The workspace every state dir hangs off (gnoc_core/state.py derives sessions, activity, checkpoints from it).
+# GNOC_WORKSPACE is the documented override and GNOC_WS the older spelling; several modules read one or the
+# other at import, so both are honoured here or a test/bench that relocates the workspace still writes the
+# live tree (2026-11-30 production gate: GNOC_WORKSPACE moved STATE but this line put it back). Both names
+# are then filled in for the modules that know only one of them (graph, plan, alerts, session, mcp ...), so
+# one variable set by the caller moves the whole process. This runs before the first gnoc_core import.
+_WS_DEFAULT = (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+WS = os.environ.get("GNOC_WORKSPACE") or os.environ.get("GNOC_WS") or _WS_DEFAULT
+os.environ.setdefault("GNOC_WORKSPACE", WS)
+os.environ.setdefault("GNOC_WS", WS)
 sys.path.insert(0, os.path.join(WS, "scripts"))
 if __name__ == "__main__":
     # run as a script (the worker wrapper's `gnoc_agent.py --job-health`): the extracted packages reach the
@@ -437,19 +446,33 @@ def _parallel(funcs, max_workers, timeouts=None):
     for th in threads:
         th.start()
     try:
-        for i, th in enumerate(threads):
-            limit = timeouts[i] if timeouts else None
-            while th.is_alive():
-                th.join(0.15)  # a TIMED join: a bare join() ignores SIGINT until it returns, which is the hang
-                if limit and th.is_alive() and started[i] is not None and time.monotonic() - started[i] > limit:
+        # Poll EVERY live slot, not one slot to completion: joining slot 0 first meant slot 1's own deadline
+        # was not even looked at until slot 0 finished. A 900 s tool in slot 0 therefore kept a 30 s slot from
+        # being marked abandoned - and from handing its worker permit to the queue - for 900 s. Each pass
+        # checks every deadline, then sleeps in one timed join so SIGINT still lands. The call still waits for
+        # every NON-abandoned slot; what changed is when an expired slot frees its worker.
+        live = set(range(n))
+        while live:
+            now = time.monotonic()
+            for i in sorted(live):
+                th = threads[i]
+                if not th.is_alive():
+                    live.discard(i)
+                    continue
+                limit = timeouts[i] if timeouts else None
+                if limit and started[i] is not None and now - started[i] > limit:
                     with lock:
-                        abandoned.add(i)
-                        results[i] = TimeoutError(f"timed out after {limit:.0f}s")
-                        if i not in freed:   # the hung thread keeps running: hand its permit to the queue now
-                            freed.add(i)
-                            sem.release()
+                        if i not in abandoned:
+                            abandoned.add(i)
+                            results[i] = TimeoutError(f"timed out after {limit:.0f}s")
+                            if i not in freed:   # the hung thread keeps running: hand its permit to the queue now
+                                freed.add(i)
+                                sem.release()
                     cancels[i].set()   # permanent: a later INTERRUPT.clear() must not revive it (B-02)
-                    break
+                    live.discard(i)
+            if live:
+                # a TIMED join: a bare join() ignores SIGINT until it returns, which is the hang
+                threads[min(live)].join(0.05)
     except KeyboardInterrupt:
         INTERRUPT.set()
         for e in cancels:

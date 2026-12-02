@@ -1,5 +1,6 @@
 """File, search, edit, git, undo and task tools."""
 import contextlib as _contextlib
+import errno as _errno
 import os as _os
 import re as _re
 import stat as _stat
@@ -57,7 +58,8 @@ def _write_exact(p, exact):
     stages a sibling temp and os.replace()s it for exactly this reason; the tools that write the user's own
     source code did not. The temp lives beside the file, so the replace is atomic on the same filesystem.
     A directory that refuses the temp (a read-only dir round a writable file) falls back to the old in-place
-    write: that path can fail exactly as it used to, and nothing else does.
+    write; that is the ONLY failure that falls back. A full disk, a quota or an I/O error fails with the
+    original untouched: falling back there would truncate the very file this function exists to protect.
     """
     # open(p, "w") wrote through a symlink; os.replace() would DELETE the link and put a plain file in its
     # place. Resolve first, so a linked file keeps its link and the temp lands beside the real file (the
@@ -68,13 +70,33 @@ def _write_exact(p, exact):
         mode = _stat.S_IMODE(_os.stat(p).st_mode)
     except OSError:
         mode = None            # a new file: let the umask decide, as open() did
-    tmp = f"{p}.{_os.getpid()}.{_threading.get_ident()}.tmp"
+    # A short sibling name: p itself can sit at NAME_MAX, and p + a suffix would then fail ENAMETOOLONG.
+    # The random tail also makes a stale temp from a reused pid/tid harmless.
+    tmp = _os.path.join(_os.path.dirname(p) or ".",
+                        f".gnoc-tmp-{_os.getpid()}-{_threading.get_ident()}-{_os.urandom(4).hex()}")
     fd = None
     try:
         fd = _os.open(tmp, _os.O_WRONLY | _os.O_CREAT | _os.O_TRUNC, 0o666 if mode is None else mode)
-    except OSError:
-        with open(p, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
-            f.write(exact)
+    except OSError as e:
+        if e.errno not in (_errno.EACCES, _errno.EPERM, _errno.EROFS):
+            raise
+        # The directory is read-only but the file itself may be writable (POSIX allows truncating an
+        # existing file without write permission on its directory). This is the one non-atomic path; keep
+        # the old text so a failed write can put it back rather than leave a torn file.
+        try:
+            with open(p, encoding="utf-8", errors="surrogateescape", newline="") as f:
+                before = f.read()
+        except OSError:
+            before = None
+        try:
+            with open(p, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+                f.write(exact)
+        except BaseException:
+            if before is not None:
+                with _contextlib.suppress(OSError):
+                    with open(p, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+                        f.write(before)
+            raise
         return
     try:
         with _os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
@@ -590,6 +612,17 @@ def t_grep(ctx, pattern, path=".", glob=None, around=0, max_hits=5, ignore_case=
     if len(lines) > GREP_LINES:
         cuts.append(f"showing the first {GREP_LINES} of {len(lines)} lines: narrow the path or glob, or "
                     "files_only=true for just the file names")
+    # ONE file whose matches sit on lines too long to show (a minified bundle, a raw capture whose body is one
+    # JSON string): hand back the byte windows instead of a cut line plus a hint. The hint was there and a 9B
+    # lead walked past it six times, re-reading "line 21" until the repeat guard stopped it (2026-12-01).
+    if one_file and not files_only and any(len(l) > GREP_LINE_MAX for l in lines[:GREP_LINES]):
+        try:
+            windows = _grep_windows(ctx, pattern, path, 300, max(int(max_hits or 5), 8))
+        except Exception:  # noqa: BLE001 - fall through to the line view
+            windows = ""
+        if windows and not windows.startswith(("refused", "bad arguments", "(no match")):
+            return ("[the matches are on very long lines, so this is grep around=300: the bytes around each "
+                    "match]\n" + windows)
     wide = 0
 
     def cut(l):
@@ -1001,8 +1034,7 @@ def _edit_notebook(ctx, path, cell, new, cell_action="replace", cell_type=None):
     except ValueError as e:
         return f"refused: {e}; nothing changed"
     _checkpoint(ctx, p, before, True, after)
-    with open(p, "w", encoding="utf-8") as f:
-        f.write(after)
+    _write_exact(p, after)   # same atomic write as every other file tool: a full disk must not empty the notebook
     _mark_seen(ctx, p)
     return f"{msg} in {_rel(p)}{took}; read_file it to see the cells now"
 

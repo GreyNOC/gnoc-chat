@@ -125,6 +125,11 @@ def _coerce(key, v, spec):
             low = {str(e).lower(): e for e in enum}
             if v.strip().lower() in low:
                 return low[v.strip().lower()]
+            # a small model's own call markup can run on into the value ('trace_search>\n</function>...',
+            # seen from a 9B lead 2026-12-01): the word before the first '<', '>' or newline is what it meant
+            lead_word = re.match(r"\s*([\w.:-]+)\s*[<>\n]", v)
+            if lead_word and lead_word.group(1).lower() in low:
+                return low[lead_word.group(1).lower()]
             raise _BadArg(f"{key} must be one of {', '.join(map(str, enum))}; got {shown}")
         return v
     return v  # untyped or a union ('object or string'): the tool handles it

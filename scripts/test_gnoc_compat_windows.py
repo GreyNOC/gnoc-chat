@@ -12,6 +12,13 @@ import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _launcher_path():
+    """gnoc-launcher.py sits beside scripts/ in a release; in the source workspace it is a release template."""
+    root = os.path.join(os.path.dirname(HERE), "gnoc-launcher.py")
+    tpl = os.path.join(HERE, "gnoc_release_files", "gnoc-launcher.py")
+    return root if os.path.isfile(root) or not os.path.isfile(tpl) else tpl
 sys.path.insert(0, HERE)
 import gnoc_compat  # noqa: E402
 
@@ -81,7 +88,7 @@ class OnWindows(unittest.TestCase):
 
     def test_the_launcher_makes_a_junction(self):
         import importlib.util
-        launcher = os.path.join(os.path.dirname(HERE), "gnoc-launcher.py")
+        launcher = _launcher_path()
         if not os.path.isfile(launcher):
             self.skipTest("gnoc-launcher.py ships in the Windows package")
         spec = importlib.util.spec_from_file_location("gnoc_launcher_win", launcher)
@@ -166,7 +173,7 @@ class Everywhere(unittest.TestCase):
         self.assertEqual(new[7], 0x1f7)  # the saved console mode rides along, so a restore is exact
 
     def test_launcher_prepares_without_starting(self):
-        launcher = os.path.join(os.path.dirname(HERE), "gnoc-launcher.py")
+        launcher = _launcher_path()
         import importlib.util
         spec = importlib.util.spec_from_file_location("gnoc_launcher_any", launcher)
         L = importlib.util.module_from_spec(spec)
@@ -236,7 +243,7 @@ class LauncherJunction(unittest.TestCase):
 
     def load(self):
         import importlib.util
-        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "gnoc-launcher.py")
+        path = _launcher_path()
         spec = importlib.util.spec_from_file_location("gnoc_launcher_under_test", path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)

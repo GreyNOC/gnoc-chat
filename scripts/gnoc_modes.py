@@ -682,7 +682,8 @@ def turn_rows(path, sid=None, pid=None):
 # coding turn wrote nothing, so the bot re-learned this repo's own shape every session: which runner the
 # tests use, which file breaks when another is touched, which edit had to be made twice. Every field below
 # comes from the activity journal, so a row is what the tools DID, never what the reply claimed.
-_WS = os.environ.get("GNOC_WS") or (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_WS = (os.environ.get("GNOC_WORKSPACE") or os.environ.get("GNOC_WS")
+       or (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 SWE_LEDGER = os.path.join(_WS, ".claude/state/orch/agent/swe-outcomes.jsonl")
 
 

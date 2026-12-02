@@ -189,10 +189,12 @@ def export_transcript(agent, path=None):
         target = os.path.realpath(os.path.join(root(), "out", f"chat-{agent.s.get('sid', 'session')}.md"))
     if not (target.startswith(os.path.realpath(root()) + os.sep) or target.startswith(os.path.realpath(WS) + os.sep)):
         return None, "export stays inside the active repo or the workspace"
-    lines = [f"# gnoc chat — {_title_of(agent.s.get('history') or [])}", "",
+    import gnoc_secrets
+    history = gnoc_secrets.redact_tree(list(agent.s.get("history") or []))
+    lines = [f"# gnoc chat — {_title_of(history)}", "",
              f"- session: {agent.s.get('sid', '?')}", f"- program: {agent.ctx.program or 'none'}",
              f"- repo: {root()}", f"- exported: {_now().isoformat()}", ""]
-    for m in agent.s.get("history") or []:
+    for m in history:
         role, c = m.get("role"), (m.get("content") or "").strip()
         if role == "user":
             lines += ["## You", "", c, ""]

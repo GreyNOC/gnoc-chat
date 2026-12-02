@@ -575,22 +575,71 @@ def _other_chats_open():
     return n > 0
 
 
+def _keep_alive_forever():
+    """True only when the operator asked for a model that never unloads (a negative GNOC_KEEP_ALIVE)."""
+    raw = (os.environ.get("GNOC_KEEP_ALIVE") or "").strip().lower()
+    if not raw:
+        return False
+    if raw in ("forever", "inf", "infinity", "never"):
+        return True
+    try:
+        return float(raw) < 0
+    except ValueError:
+        pass
+    total, hit = 0.0, False
+    for num, unit in re.findall(r"(-?\d+(?:\.\d+)?)(ms|h|m|s)", raw):
+        total += float(num) * {"h": 3600, "m": 60, "s": 1, "ms": .001}[unit]
+        hit = True
+    return hit and total < 0
+
+
+def _loaded_local_models():
+    """The model names THIS computer's server reports as loaded; [] when it cannot be asked.
+
+    Reading /api/ps is what makes the close-time unload independent of role names: a model a chat
+    loaded under a bare name (or through /model) is still freed, and a model whose role points at
+    another computer is never touched. An older Ollama without /api/ps falls back to the role names."""
+    import json
+    import urllib.request
+    ep = __import__("llm_endpoints")
+    host = ep.HOSTS.get("local")
+    if not host:
+        return []
+    try:
+        req = urllib.request.Request(f"http://{host}/api/ps")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            payload = json.load(resp)
+        return [str(m.get("name") or m.get("model") or "") for m in (payload.get("models") or [])
+                if isinstance(m, dict)]
+    except Exception:  # noqa: BLE001 - no /api/ps on an older server: ask the configured roles
+        names = []
+        for role in ("lead", "worker"):
+            try:
+                name, role_host = ep.split(__import__("gnoc_agent").role_spec(role))
+                if role_host == "local" and name:
+                    names.append(name)
+            except Exception:  # noqa: BLE001 - an unreadable role must not stop the other one
+                continue
+        return names
+
+
 def release_local_models():
-    """When the last interactive chat closes, unload its models from THIS computer's model server, so the memory
-    is free while gnoc is not in use (the user 2026-11-23: "the gnoc engine seems to use up the ram even when the
-    bot isnt running"). Not when another gnoc chat is open, nor when GNOC_KEEP_ALIVE was set by hand. Quiet."""
-    if os.environ.get("GNOC_KEEP_ALIVE") or _other_chats_open():
+    """When the last interactive chat closes, unload every model THIS computer's model server holds, so the
+    memory is free while gnoc is not in use (the user 2026-11-23: "the gnoc engine seems to use up the ram
+    even when the bot isnt running"). Not when another gnoc chat is open. A finite GNOC_KEEP_ALIVE is not a
+    reason to skip: it is how long a model stays warm BETWEEN messages, not a promise to pin it after the
+    session ends. machine.json sets it to 30m, which silently disabled this and left 13 GB resident after a
+    chat closed (2026-11-30). Only an explicit negative/"forever" value means never unload. Quiet."""
+    if _keep_alive_forever() or _other_chats_open():
         return 0
     import json
     import urllib.request
     ep = __import__("llm_endpoints")
+    host = ep.HOSTS.get("local")
     done = 0
-    for role in ("lead", "worker"):
+    for name in dict.fromkeys(n for n in _loaded_local_models() if n):
         try:
-            name, host = ep.split(__import__("gnoc_agent").role_spec(role))
-            if host != "local" or not ep.HOSTS.get("local"):
-                continue
-            req = urllib.request.Request(f"http://{ep.HOSTS['local']}/api/generate",
+            req = urllib.request.Request(f"http://{host}/api/generate",
                                          json.dumps({"model": name, "keep_alive": 0}).encode(),
                                          {"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=5):
