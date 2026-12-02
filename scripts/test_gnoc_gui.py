@@ -1183,7 +1183,7 @@ class ModelPicker(unittest.TestCase):
         self.assertTrue(gnoc_gui._is_local("qwen3:8b@local", "qwen3:8b"))
         self.assertFalse(gnoc_gui._is_local("qwen3:8b@desktop", "qwen3:8b"))
         self.assertFalse(gnoc_gui._is_local("", "qwen3:8b"))
-        self.assertEqual(gnoc_gui._cloud_of("some-model@program-0"), "anthropic")
+        self.assertEqual(gnoc_gui._cloud_of("some-model@anthropic"), "anthropic")
         self.assertEqual(gnoc_gui._cloud_of("qwen3:8b"), "")
         self.assertEqual(gnoc_gui._cloud_of("qwen3:8b@desktop"), "")
 
@@ -1204,7 +1204,7 @@ class ModelPicker(unittest.TestCase):
         os.environ["ANTHROPIC_API_KEY"] = key
         self.fake_run(json.dumps({"models": [{"name": "small-model:8b", "size_gb": 4.9, "fit": "fits GPU"}]}))
         hub = fake_hub()
-        hub.G.role_spec = lambda r: "claude-example@program-0" if r == "lead" else "small-model:8b"
+        hub.G.role_spec = lambda r: "claude-example@anthropic" if r == "lead" else "small-model:8b"
         got = hub.models()
         blob = json.dumps(got)
         for part in (key, key[-4:], key[:12]):
@@ -1214,7 +1214,7 @@ class ModelPicker(unittest.TestCase):
         self.assertEqual(rows["openai"]["key"], "not set")
         self.assertEqual([(m["name"], m["lead"], m["worker"]) for m in got["local"]["models"]],
                          [("small-model:8b", False, True)])
-        self.assertEqual((got["lead"], got["worker"]), ("claude-example@program-0", "small-model:8b"))
+        self.assertEqual((got["lead"], got["worker"]), ("claude-example@anthropic", "small-model:8b"))
 
     def test_the_endpoint_needs_the_token(self):
         import http.client
