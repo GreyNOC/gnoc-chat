@@ -2159,8 +2159,15 @@ class ExpertLayer(unittest.TestCase):
                        "response": {"status": status, "headers": {"content-type": "application/json"}, "body": body}}, f)
         return os.path.relpath(p, self.H.WS)
 
+    def _need_knowledge_base(self):
+        """The operator's patterns/ and Manual/ never ship, so a clean checkout skips these instead of failing."""
+        import gnoc_doctrine as D
+        if not (os.path.isfile(D.DOCTRINE) and os.path.isfile(D.INDEX) and D.MANUALS):
+            self.skipTest("operator knowledge base (patterns/, Manual/) is not installed")
+
     def test_doctrine_cards_manual_load(self):
         import gnoc_doctrine as D
+        self._need_knowledge_base()
         self.assertGreater(len(D.doctrine()), 80)
         self.assertEqual([i for i, _ in D.moves("I", "", 5)], ["I1", "I2", "I3", "I4", "I5"])
         self.assertGreater(len(D.index()), 1000)
@@ -2291,6 +2298,7 @@ class ExpertLayer(unittest.TestCase):
 
     def test_playbook_reads_the_doctrine_and_the_manual(self):
         # the knowledge base (patterns/, Manual/) is the operator's and never ships: this half is release-denylisted
+        self._need_knowledge_base()
         ctx = G.Ctx({"program": self.prog})
         self.assertIn("I1", G.t_playbook(ctx, "moves", "", "I", 3))
         self.assertIn("T-215", G.t_playbook(ctx, "manual", "T-215"))
@@ -6202,7 +6210,6 @@ class EngineHardening(unittest.TestCase):
         # silent by design); a fresh install has no saved roles, so configure it for this run only
         env = unittest.mock.patch.dict(os.environ, {"GNOC_ROLE_LEAD": "big@desktop"})
         env.start()
-        self.addCleanup(env.stop)
         try:
             self.assertEqual(G.resolve("lead"), ("small", "local"))
             G.resolve("lead")
@@ -6212,6 +6219,10 @@ class EngineHardening(unittest.TestCase):
             self.assertEqual(G.resolve("lead"), ("big", "desktop"))
             self.assertTrue(any("back on big@desktop" in s for s in self.said))
         finally:
+            # stop the patch BEFORE restoring GNOC_NO_SPLIT: patch.dict's cleanup restores the whole mapping it
+            # saw at start, and this test set GNOC_NO_SPLIT inside that window. With addCleanup, the later
+            # restore put "1" back and the next split test failed on the leaked value.
+            env.stop()
             L.up = saved_up
             if saved_env is None:
                 os.environ.pop("GNOC_NO_SPLIT", None)

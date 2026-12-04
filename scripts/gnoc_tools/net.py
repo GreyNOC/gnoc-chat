@@ -1044,7 +1044,10 @@ def t_escalate(ctx, finding, dial=0, oracle_id=None, finder="worker", run=False,
     ) = bind(
         "gnoc_oracle", "resolve", "run_worker",
     )
-    brief, role = gnoc_oracle.escalate_brief(program or ctx.program, finding, dial, oracle_id, finder)
+    program = program or ctx.program
+    if not program:
+        return "refused: escalation runs only on an oracle PASS; set the program first (set_program)"
+    brief, role = gnoc_oracle.escalate_brief(program, finding, dial, oracle_id, finder)
     if not role or str(run).strip().lower() not in ("true", "1", "yes"):
         return brief + (f"\n(run=true dispatches it to the {role} model)" if role else "")
     m, h = resolve(role)

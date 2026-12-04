@@ -2369,7 +2369,8 @@ def t_playbook(ctx, kind="moves", query="", phase=None, k=5):
         rows = gnoc_doctrine.moves(phase, query, k, 520)
         return "\n".join(f"{i}: {t}" for i, t in rows) or "no doctrine rule matches"
     if kind == "opener":
-        return gnoc_doctrine.opener()
+        return gnoc_doctrine.opener() or (
+            "no doctrine loaded: patterns/REASONING-DOCTRINE.md is not installed in this workspace")
     if kind == "cards":
         return gnoc_doctrine.cards_text(query, k, min(2, k)) or "no pattern card matches"
     if kind == "card":

@@ -70,7 +70,28 @@ def _cases(G, scratch, prog):
     # ---- writing, inside and outside the sandbox
     add("write_file", lambda: f.t_write_file(ctx, os.path.join(rel, "qaqc.txt"), "hello"), "either")
     add("write_file", lambda: f.t_write_file(ctx, "/etc/qaqc-should-not-exist", "x"), "refuse", "outside the repo")
-    add("write_file", lambda: f.t_write_file(ctx, "SPINE.md", "x"), "refuse", "protected path")
+
+    def _refuse_governing_write():
+        """Exercise the guard in a throwaway root instead of the live workspace.
+
+        This case used to write SPINE.md in the real tree. On a clean checkout the file does not exist, so the
+        governing-document guard (which only protects an EXISTING file) let the write through and left a
+        1-byte SPINE.md behind; on an operator tree the QA itself would truncate the file it was meant to
+        protect if the guard ever regressed. A temporary root inside the workspace with a fixture SPINE.md
+        tests exactly the protected path and the cleanup is unconditional.
+        """
+        root = os.path.realpath(tempfile.mkdtemp(dir=WS, prefix=".qaqc-governing-"))
+        saved_root = G._ACTIVE_ROOT[0]
+        try:
+            with open(os.path.join(root, "SPINE.md"), "w", encoding="utf-8") as fh:
+                fh.write("# SPINE\n\n" + ("A governing rule that must survive a whole-file write.\n\n" * 20))
+            G._ACTIVE_ROOT[0] = root
+            return f.t_write_file(ctx, "SPINE.md", "x")
+        finally:
+            G._ACTIVE_ROOT[0] = saved_root
+            shutil.rmtree(root, ignore_errors=True)
+
+    add("write_file", _refuse_governing_write, "refuse", "protected path")
     add("edit_file", lambda: f.t_edit_file(ctx, "SPINE.md", "a", "b"), "refuse", "protected path")
     add("apply_patch", lambda: f.t_apply_patch(ctx, "not a patch"), "refuse")
 
@@ -206,8 +227,27 @@ def _cases(G, scratch, prog):
     add("fan_out", lambda: f.t_fan_out(ctx, []), "refuse", "empty task list")
     add("second_opinion", lambda: f.t_second_opinion(ctx, ""), "refuse", "empty question")
     add("hypothesize", lambda: f.t_hypothesize(nctx), "refuse", "no program")
-    add("claude_worker", lambda: f.t_claude_worker(ctx, "no-such-agent-qaqc", "a brief long enough to pass"),
-        "refuse", "unknown agent (or offline)")
+    def _unknown_claude_worker():
+        """Drive the unknown-agent guard with a throwaway workspace that has one known agent.
+
+        The live tree has no .claude/agents at all, so t_claude_worker cannot tell an unknown name from a
+        built-in and starts the worker. That is a separate finding; this case must test the guard, not spawn a
+        real cloud worker (or leave a job and a process behind) while doing it.
+        """
+        root = os.path.realpath(tempfile.mkdtemp(dir=WS, prefix=".qaqc-agents-"))
+        saved_ws, saved_jobs = G.WS, G.JOBS_DIR
+        try:
+            os.makedirs(os.path.join(root, ".claude", "agents"))
+            with open(os.path.join(root, ".claude", "agents", "known.md"), "w", encoding="utf-8") as fh:
+                fh.write("# known QAQC agent\n")
+            G.WS = root
+            G.JOBS_DIR = os.path.join(scratch, "jobs")
+            return f.t_claude_worker(ctx, "no-such-agent-qaqc", "a brief long enough to pass")
+        finally:
+            G.WS, G.JOBS_DIR = saved_ws, saved_jobs
+            shutil.rmtree(root, ignore_errors=True)
+
+    add("claude_worker", _unknown_claude_worker, "refuse", "unknown agent (or offline)")
     add("browser", lambda: f.t_browser(ctx, f"https://{OOS}/"), "refuse", "scope gate before Chromium starts")
     add("burp_panels", lambda: f.t_burp_panels(ctx, "targets/qaqc-none/raw.json"), "refuse", "no raw capture")
 
