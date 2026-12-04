@@ -44,6 +44,10 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="gnoc-update-test-")
         self.U = load(self.tmp)
+        # The live tree already carries the real post-quantum key; a release build substitutes it into a
+        # placeholder. These tests serve only Ed25519 unless they opt into the dual-key path, so neutralize the
+        # key the same way a pre-PQ build does instead of asking the fake download for a signature it never makes.
+        self.U.RELEASE_PQ_KEY = ""
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -77,6 +81,90 @@ class Ed25519(Base):
         if s < 2 ** 256:
             self.assertFalse(self.U.verify(RFC_PUB, b"", RFC_SIG[:32] + s.to_bytes(32, "little")))
         self.assertFalse(self.U.verify(RFC_PUB, b"", b""))
+
+
+class MlDsa65(Base):
+    """The post-quantum signature (FIPS 204, ML-DSA-65). The two digests are of the key and the deterministic
+    signature another implementation (noble's @noble/post-quantum) makes from the same seed, message and context."""
+    CTX = b"gnoc-chat-release"
+    PUB_SHA256 = "6f0eeb592fcf46bbe03ff080ed9b7db54bc6c2aed9358323873a12bfda6c796a"
+    SIG_SHA256 = "1139a3cfa894e3363256663e3d94ab333b442a8c1cdf3bdf3cdb395c9cc1c73d"
+
+    def test_known_answer(self):
+        pub = self.U.mldsa_public_key(RFC_SEED)
+        self.assertEqual(len(pub), self.U.MLDSA_PUB_LEN)
+        self.assertEqual(hashlib.sha256(pub).hexdigest(), self.PUB_SHA256)
+        sig = self.U.mldsa_sign(RFC_SEED, b"gnoc", self.CTX, rnd=bytes(32))
+        self.assertEqual(len(sig), self.U.MLDSA_SIG_LEN)
+        self.assertEqual(hashlib.sha256(sig).hexdigest(), self.SIG_SHA256)
+        self.assertTrue(self.U.mldsa_verify(pub, b"gnoc", sig, self.CTX))
+
+    def test_a_fresh_signature_checks_and_anything_else_is_refused(self):
+        pub = self.U.mldsa_public_key(RFC_SEED)
+        sig = self.U.mldsa_sign(RFC_SEED, b"manifest", self.CTX)
+        self.assertNotEqual(sig, self.U.mldsa_sign(RFC_SEED, b"manifest", self.CTX), "signing is randomized")
+        self.assertTrue(self.U.mldsa_verify(pub, b"manifest", sig, self.CTX))
+        self.assertFalse(self.U.mldsa_verify(pub, b"manifest ", sig, self.CTX))
+        self.assertFalse(self.U.mldsa_verify(pub, b"manifest", sig, b"gnoc-code-release"), "another product's context")
+        self.assertFalse(self.U.mldsa_verify(pub, b"manifest", sig), "no context")
+        self.assertFalse(self.U.mldsa_verify(self.U.mldsa_public_key(bytes(32)), b"manifest", sig, self.CTX))
+        for at in (0, 47, 48, 2000, self.U.MLDSA_SIG_LEN - 62, self.U.MLDSA_SIG_LEN - 1):   # challenge, z, the hint
+            bad = bytearray(sig)
+            bad[at] ^= 1
+            self.assertFalse(self.U.mldsa_verify(pub, b"manifest", bytes(bad), self.CTX), f"a flipped bit at {at}")
+        self.assertFalse(self.U.mldsa_verify(pub, b"manifest", sig[:-1], self.CTX))
+        self.assertFalse(self.U.mldsa_verify(pub, b"manifest", b"", self.CTX))
+        self.assertFalse(self.U.mldsa_verify(pub[:-1], b"manifest", sig, self.CTX))
+
+
+class TheManifestWithBothKeys(Base):
+    """A copy built with the post-quantum key takes a release only when both signatures check."""
+
+    def setUp(self):
+        super().setUp()
+        self.pq_seed = bytes(range(32))
+        self.U.RELEASE_PQ_KEY = self.U.mldsa_public_key(self.pq_seed).hex()
+
+    def both(self, raw, sig, pq):
+        def fake_get(url, limit, timeout=15):
+            if url.endswith("manifest.json"):
+                return raw
+            if url.endswith(self.U.PQ_SIG_FILE):
+                if pq is None:
+                    raise OSError("HTTP Error 404: Not Found")
+                return pq
+            return sig
+        return mock.patch.object(self.U, "_get", fake_get)
+
+    def pq(self, raw, ctx=None, seed=None):
+        return base64.b64encode(self.U.mldsa_sign(seed or self.pq_seed, raw, self.U.PQ_CONTEXT if ctx is None else ctx))
+
+    def test_both_signatures_are_accepted(self):
+        raw, sig = self.manifest()
+        with self.both(raw, sig, self.pq(raw)):
+            self.assertEqual(self.U.latest_release()["version"], "2026.11.19.9")
+
+    def test_the_ed25519_signature_alone_is_refused(self):
+        raw, sig = self.manifest()
+        for pq in (None, b"", b"not base64!!", sig, self.pq(raw + b" "), self.pq(raw, ctx=b"gnoc-code-release"),
+                   self.pq(raw, seed=bytes(32))):
+            with self.both(raw, sig, pq), mock.patch("time.sleep"):
+                with self.assertRaises(self.U.UpdateError) as caught:
+                    self.U.latest_release()
+            self.assertIn("both GreyNOC release keys", str(caught.exception))
+
+    def test_the_ml_dsa_signature_alone_is_refused(self):
+        raw, _ = self.manifest()
+        with self.both(raw, base64.b64encode(bytes(64)), self.pq(raw)), mock.patch("time.sleep"):
+            with self.assertRaises(self.U.UpdateError):
+                self.U.latest_release()
+
+    def test_a_copy_built_without_the_key_never_asks_for_the_file(self):
+        raw, sig = self.manifest()
+        for built_with in ("", "@RELEASE_PQ_PUBKEY@", "abcd"):
+            self.U.RELEASE_PQ_KEY = built_with
+            with self.both(raw, sig, None):
+                self.assertEqual(self.U.latest_release()["version"], "2026.11.19.9")
 
 
 class TheManifest(Base):

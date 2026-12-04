@@ -88,5 +88,66 @@ class FileIsTypedOnly20261126(unittest.TestCase):
         self.assertFalse(any("not part of this edition" in o for o in self.out), self.out)
 
 
+class EveryReleaseIsANewVersion20261202(unittest.TestCase):
+    """the user 2026-12-02: "make sure we are bumping the version on each new release". The stamp was the date, so
+    a second release on one day reused the first one's version unless a number was typed by hand."""
+
+    def setUp(self):
+        # gnoc_release.py is the operator's release builder, not part of this checkout. The clean-install test
+        # suite must skip rather than error when that private module is absent.
+        try:
+            import gnoc_release
+        except ImportError as e:
+            self.skipTest(f"gnoc_release is not in this checkout: {e}")
+        self.R = gnoc_release
+
+    def test_the_date_stamp_gets_the_next_number_by_itself(self):
+        nv = self.R.next_version
+        self.assertEqual(nv("2026.12.02", None, []), "2026.12.02")
+        self.assertEqual(nv("2026.12.02", None, ["2026.12.02"]), "2026.12.02.1")
+        self.assertEqual(nv("2026.12.02", None, ["2026.12.02.1"]), "2026.12.02.2")
+        self.assertEqual(nv("2026.12.02", None, ["2026.12.02.9", "2026.12.01.1"]), "2026.12.02.10")
+        self.assertEqual(nv("2026.12.03", None, ["2026.12.02.4"]), "2026.12.03")
+        # a clock behind the last release still moves forward
+        self.assertEqual(nv("2026.12.01", None, ["2026.12.02.1"]), "2026.12.02.2")
+
+    def test_the_updater_reads_each_bump_as_newer(self):
+        sys.path.insert(0, os.path.join(HERE, "gnoc_release_files", "scripts"))
+        import gnoc_update
+        last = "2026.12.02"
+        for _ in range(12):
+            nxt = self.R.next_version("2026.12.02", None, [last])
+            self.assertTrue(gnoc_update.newer(nxt, last), (nxt, last))
+            last = nxt
+
+    def test_a_version_named_by_hand_must_be_newer(self):
+        nv = self.R.next_version
+        self.assertEqual(nv("2026.12.02", "2026.12.02.5", ["2026.12.02.1"]), "2026.12.02.5")
+        for bad in ("2026.12.02.1", "2026.12.01", "banana"):
+            with self.assertRaises(SystemExit, msg=bad):
+                nv("2026.12.02", bad, ["2026.12.02.1"])
+
+    def test_it_reads_what_was_packaged_and_what_is_live(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            rel, site = os.path.join(tmp, "rel"), os.path.join(tmp, "site")
+            os.makedirs(os.path.join(rel, "dist"))
+            os.makedirs(site)
+            with open(os.path.join(rel, "dist", "manifest.json"), "w") as fh:
+                json.dump({"version": "2026.12.02.1"}, fh)
+            with open(os.path.join(site, "manifest.json"), "w") as fh:
+                json.dump({"version": "2026.12.02.3"}, fh)
+            with mock.patch.object(self.R, "REL", rel), mock.patch.object(self.R, "SITE_DL", site):
+                self.assertEqual(sorted(self.R.released_versions()), ["2026.12.02.1", "2026.12.02.3"])
+                self.assertEqual(self.R.next_version("2026.12.02"), "2026.12.02.4")
+
+    def test_build_and_all_take_the_next_version(self):
+        import inspect
+        src = inspect.getsource(self.R.main)
+        self.assertIn('VERSION = next_version(asked=os.environ.get("GNOC_RELEASE_VERSION"))', src)
+        self.assertLess(src.index("VERSION = next_version("), src.index("build()"))
+
+
 if __name__ == "__main__":
     unittest.main()
