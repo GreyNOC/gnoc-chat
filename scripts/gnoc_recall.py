@@ -193,8 +193,14 @@ def search(query, limit=5, sessions_dir=None, exclude_sid=""):
     q = _fts_query(query)
     if not q or not sessions_dir:
         return []
-    refresh(sessions_dir)
-    db = _connect(sessions_dir)
+    try:
+        # A clean checkout has no sessions or agent state directory yet, and a read-only install may not be able
+        # to create recall.sqlite beside it. Search is a cache over files that may not exist: return no hits
+        # rather than an OperationalError out of the tool (QAQC functional battery, 2026-12-05).
+        refresh(sessions_dir)
+        db = _connect(sessions_dir)
+    except (sqlite3.Error, OSError):
+        return []
     try:
         # the chat's title and date come from its live file, also for a hit inside one of its archived segments
         rows = db.execute(

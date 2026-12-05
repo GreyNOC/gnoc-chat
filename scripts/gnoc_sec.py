@@ -216,7 +216,7 @@ def js_mine(url, scope_file):
             out.append(f"{label}: {len(rows)}")
             for r in rows[:40 if key == "endpoints" else 15]:
                 # the endpoint row's key is "endpoint": before 2026-10-23 the listing printed "type=api_path source=..."
-                # with NO path, so every mined route was invisible to the model (program-101 launches #18-#20)
+                # with NO path, so every mined route was invisible to the model (program-102 launches #18-#20)
                 out.append("  " + " ".join(f"{k}={str(v)[:120]}" for k, v in r.items() if k in
                                            ("endpoint", "value", "kind", "type", "path", "url", "source", "match", "name"))[:240])
     if d.get("errors"):

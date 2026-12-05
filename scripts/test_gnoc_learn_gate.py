@@ -37,5 +37,39 @@ class HarnessTrivia(unittest.TestCase):
         self.assertTrue(ok, why)
 
 
+class TheRecalledLessonsAreListedInOneOrder(unittest.TestCase):
+    """recall() ranks by overlap with the message, so one coding chat's two messages got the same lessons in
+    two orders, the head of the request changed, and the whole history was read again (2026-12-03: the live
+    book grew a lesson whose words met "test", and two head-holds tests went red on it)."""
+
+    BOOK = [
+        {"id": "L2", "kind": "rule", "text": "run the failing test before the fix", "source": "greynoc", "reinforced": 1},
+        {"id": "L10", "kind": "rule", "text": "a docstring says what the function returns", "source": "greynoc", "reinforced": 1},
+        {"id": "L7", "kind": "fact", "text": "the calc module has an add function", "source": "agent", "reinforced": 1},
+        {"id": "L1", "kind": "pref", "text": "answer in plain sentences", "source": "greynoc"},
+    ]
+
+    def block(self, query):
+        from unittest import mock
+        with mock.patch.object(L, "load", lambda path=None: [dict(r) for r in self.BOOK]), \
+                mock.patch.object(L, "_save", lambda rows: None), \
+                mock.patch.object(L, "ground_block", lambda q, p: ""), \
+                mock.patch.object(L, "repo_scope", lambda: "repo:none"):
+            return L.recall_block(query)
+
+    def test_two_messages_that_recall_the_same_lessons_get_the_same_text(self):
+        a = self.block("fix the failing test in calc.py")
+        b = self.block("now add a docstring to add()")
+        for i in ("L1", "L2", "L7", "L10"):
+            self.assertIn(f"[{i} ", a)
+        self.assertEqual(a, b)
+
+    def test_the_order_is_preferences_then_lesson_number(self):
+        a = self.block("docstring")
+        self.assertLess(a.index("[L1 "), a.index("[L2 "))
+        self.assertLess(a.index("[L2 "), a.index("[L10 "))   # by number, not as text ("L10" < "L2")
+        self.assertLess(a.index("VERIFIED"), a.index("LEARNED"))
+
+
 if __name__ == "__main__":
     unittest.main()

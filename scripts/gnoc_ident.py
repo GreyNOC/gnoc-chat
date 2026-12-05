@@ -24,7 +24,7 @@ def accounts_on_disk(program, root=None):
     """What targets/<program>/ACCOUNTS.md actually holds, as [(heading, [field lines])].
 
     The empty-identity message used to say "(ACCOUNTS.md has how)" and name nothing, so an agent with a
-    fully provisioned account sitting on disk went on hunting unauth. Measured 2026-10-28 on program-72:
+    fully provisioned account sitting on disk went on hunting unauth. Measured 2026-10-28 on program-73:
     ACCOUNTS.md carried account A with a username, an e-mail and a password, the identity store was empty,
     and the agent 403'd its way around an authenticated purchase endpoint instead.
 

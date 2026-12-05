@@ -61,7 +61,7 @@ CUSTOM = os.environ.get("GNOC_CLOUD_PROVIDERS") or os.path.join(os.path.dirname(
 PROVIDERS = {
     "anthropic": ("https://api.anthropic.com", "ANTHROPIC_API_KEY", "claude-opus-5-5",
                   ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2")),
-    "openai": ("https://app.example.com", "OPENAI_API_KEY", "gpt-5",
+    "openai": ("https://api.openai.com", "OPENAI_API_KEY", "gpt-5",
                ("gpt-5", "gpt-5-mini", "gpt-5-nano")),
     "gemini": ("https://generativelanguage.googleapis.com", "GEMINI_API_KEY", "gemini-2.5-pro",
                ("gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite")),

@@ -709,7 +709,7 @@ ADAPTERS = {"anthropic": AnthropicAdapter(), "gemini": GeminiAdapter()}
 # max_tokens (they take max_completion_tokens) and any temperature but the default; Mistral's API rejects fields it
 # does not define, stream_options among them. Matched on the URL's host, so a proxy in front keeps its own shape.
 OPENAI_HOST_QUIRKS = {
-    "app.example.com": {"max_tokens_as": "max_completion_tokens", "drop": ("temperature",)},
+    "api.openai.com": {"max_tokens_as": "max_completion_tokens", "drop": ("temperature",)},
     "api.mistral.ai": {"drop": ("stream_options",)},
 }
 

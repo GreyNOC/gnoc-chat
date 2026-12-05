@@ -1269,7 +1269,7 @@ def t_second_opinion(ctx, question, context=""):
 def t_econ_status(ctx, bot=None):  # ECON: read-only view of the proof market
     import gnoc_economy as ECON
     if bot and bot not in ECON.participants():
-        # launch #19 asked econ_status(bot='program-101') and read "program-101: 0 RC" as the hunt's wallet
+        # launch #19 asked econ_status(bot='program-102') and read "program-102: 0 RC" as the hunt's wallet
         return (f"no bot named {bot!r}; bots are {', '.join(ECON.participants())}. The acting bot is "
                 f"{ECON.current_bot('lead')} ({ECON.balance(ECON.current_bot('lead'))} RC).")
     return ECON.status_text() if not bot else f"{bot}: {ECON.balance(bot)} RC, brier {ECON.brier(bot)}"

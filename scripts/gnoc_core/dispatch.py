@@ -1222,7 +1222,7 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
         _advance_edit_epoch(ctx, name, plan[i][1], r)  # so the NEXT run_tests/lint re-run is not a "repeat"
     # REFUSAL-STREAK BREAKER (2026-10-23): _repeat_note only catches the IDENTICAL call. A small lead model that is
     # refused by a tool's own validator re-sends a near-identical call (one word moved) and loops for a whole
-    # turn: on program-101, hunt_model was refused five times in a row while the exact-signature guard saw only three
+    # turn: on program-102, hunt_model was refused five times in a row while the exact-signature guard saw only three
     # repeats. Count consecutive refusals PER TOOL per turn, whatever the arguments, and switch the tool off
     # for the rest of the turn once it reaches the repeat limit, so the model has to move on.
     try:

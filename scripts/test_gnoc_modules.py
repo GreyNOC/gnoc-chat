@@ -1401,7 +1401,7 @@ class LearningV2(unittest.TestCase):
 
     def _add(self, text, kind="fact"):
         return self.L.apply_ops({"add": [{"kind": kind, "text": text, "why": "the tool result shows HTTP 401"}]},
-                                "program-65", (), outcome=self.L.turn_outcome(self.TURN), turn=self.TURN)
+                                "program-66", (), outcome=self.L.turn_outcome(self.TURN), turn=self.TURN)
 
     def test_a_lesson_anchored_in_the_turn_is_kept(self):
         self.assertEqual(self._add("console.initech.tech /api/v2/projects answers 401 without a Bearer")["added"], 1)
@@ -1425,7 +1425,7 @@ class LearningV2(unittest.TestCase):
         self._add("console.initech.tech /api/v2/projects answers 401 without a Bearer")
         lid = self.L.load()[-1]["id"]
         n = self.L.apply_ops({"revise": [{"id": lid, "text": "Adjusted snippet for uniqueness in the file"}]},
-                             "program-65", {lid}, turn=self.TURN)
+                             "program-66", {lid}, turn=self.TURN)
         self.assertEqual(n["revised"], 0)
 
     def test_narration_and_bare_absence_are_not_lessons(self):
@@ -1445,14 +1445,14 @@ class LearningV2(unittest.TestCase):
 
     def test_the_measured_hunt_history_is_recalled_for_its_program_only(self):
         self._outcomes(
-            {"ts": "2026-10-11T00:00:00Z", "target": "program-65", "vector": "KC ROPC on public client",
+            {"ts": "2026-10-11T00:00:00Z", "target": "program-66", "vector": "KC ROPC on public client",
              "verdict": "LEAD", "probes": 118, "capability": "ROPC enabled"},
-            {"ts": "2026-10-22T00:00:00Z", "target": "program-65", "vector": "KC ROPC on public client",
+            {"ts": "2026-10-22T00:00:00Z", "target": "program-66", "vector": "KC ROPC on public client",
              "verdict": "NEEDS", "probes": 195, "burst": True, "capability": "none new", "artifact": "t/n/R.md"},
             {"ts": "2026-10-22T00:00:00Z", "target": "globex", "vector": "firewall dot-segment", "verdict": "LEAD"})
         self.assertEqual(self.L.rebuild_ground(force=True), 2, "one row per (program, vector)")
-        txt = self.L.recall_block("keycloak ROPC", "program-65")
-        self.assertIn("MEASURED HUNT HISTORY for program-65", txt)
+        txt = self.L.recall_block("keycloak ROPC", "program-66")
+        self.assertIn("MEASURED HUNT HISTORY for program-66", txt)
         self.assertIn("NEEDS", txt, "the newest verdict wins")
         self.assertIn("195 probes, burst", txt)
         self.assertNotIn("dot-segment", txt)
@@ -1471,8 +1471,8 @@ class LearningV2(unittest.TestCase):
 
     def test_a_tool_turn_is_logged_as_a_trajectory_and_a_chat_turn_is_not(self):
         import json
-        self.L.reflect(lambda m: "{}", self.TURN, "program-65")
-        self.L.reflect(lambda m: "{}", [{"role": "user", "content": "hi"}], "program-65")
+        self.L.reflect(lambda m: "{}", self.TURN, "program-66")
+        self.L.reflect(lambda m: "{}", [{"role": "user", "content": "hi"}], "program-66")
         with open(self.L.TRAJ) as f:
             rows = [json.loads(x) for x in f]
         self.assertEqual(len(rows), 1)

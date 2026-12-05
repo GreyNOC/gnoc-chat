@@ -70,7 +70,6 @@ def _cases(G, scratch, prog):
     # ---- writing, inside and outside the sandbox
     add("write_file", lambda: f.t_write_file(ctx, os.path.join(rel, "qaqc.txt"), "hello"), "either")
     add("write_file", lambda: f.t_write_file(ctx, "/etc/qaqc-should-not-exist", "x"), "refuse", "outside the repo")
-
     def _refuse_governing_write():
         """Exercise the guard in a throwaway root instead of the live workspace.
 
@@ -305,8 +304,12 @@ def run(only=None, with_models=False, verbose=True):
     import gnoc_agent as G
     scratch = tempfile.mkdtemp(prefix="gnoc-qaqc-")
     saved_root, saved_skip = G._ACTIVE_ROOT[0], G.SKIP_PERMS[0]
-    prog = next((p for p in sorted(os.listdir(os.path.join(WS, "targets")))
-                 if os.path.isfile(os.path.join(WS, "targets", p, "SCOPE.txt"))), None)
+    # A clean checkout has no targets/ tree: an operator workspace does. The program-gated cases degrade to
+    # "no program" matches, but the battery itself must not crash before it calls a single tool.
+    targets = os.path.join(WS, "targets")
+    prog = next((p for p in sorted(os.listdir(targets))
+                 if os.path.isfile(os.path.join(targets, p, "SCOPE.txt"))), None) \
+        if os.path.isdir(targets) else None
     rows, missing = [], []
     try:
         cases = _cases(G, scratch, prog)

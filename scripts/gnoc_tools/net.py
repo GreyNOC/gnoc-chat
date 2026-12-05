@@ -125,7 +125,7 @@ def _program_gate(program, url):
 def _destructive_gate(program, method, url):
     """RULE 4 in code: an irreversibly destructive method is never a probe. touch() is the tool for a state change
     (BEFORE, WRITE, AFTER, REVERT, four captures). Measured 2026-11-04: 8 DELETE captures already on disk (program-64
-    /v1/admin/users/unimpersonate, program-100 /public/pos/split-payment/estimate), each fired through the ordinary probe
+    /v1/admin/users/unimpersonate, program-101 /public/pos/split-payment/estimate), each fired through the ordinary probe
     path with no revert and no before/after pair, i.e. the gate that was supposed to stop it did not exist."""
     (
         DESTRUCTIVE_METHODS,
@@ -161,7 +161,7 @@ def _apply_carrier(hdrs, pol, handle=None):
             handle = ""
     # An identification header the policy did not ask for is dropped, whatever the model typed. On program-19
     # 2026-11-25 the lead sent `X-HackerOne: greynoc` on its own; the policy asks for none, and an unrequested
-    # header is the WAF fingerprint that 403ed the whole program-95 estate (T-294, T-302).
+    # header is the WAF fingerprint that 403ed the whole program-96 estate (T-294, T-302).
     want = pol["header"][0].lower() if pol.get("header") else ""
     for k in [k for k in hdrs if _IDENT_HDR.match(k) and k.lower() != want]:
         del hdrs[k]
@@ -301,7 +301,7 @@ def _url_host(url):
 
 def _egress_print():
     """Which tunnels this machine has up (wg*, tun*, mullvad*, proton*, ppp*): the route a request leaves by. A
-    host-down mark made on one route says nothing about another. program-78 2026-11-26: a worker connected Mullvad,
+    host-down mark made on one route says nothing about another. program-79 2026-11-26: a worker connected Mullvad,
     two QA hosts timed out for gnoc chat, and the mark kept refusing them after the tunnel dropped."""
     try:
         names = os.listdir("/sys/class/net")

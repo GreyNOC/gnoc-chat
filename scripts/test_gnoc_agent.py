@@ -4957,7 +4957,7 @@ class ProvisionTool(unittest.TestCase):
 
 
 class GhostPathsAndIdentityGuard(unittest.TestCase):
-    """2026-10-23 program-101 receipts: the lead invented API paths and probed them a dozen times, and pasted a mailbox
+    """2026-10-23 program-102 receipts: the lead invented API paths and probed them a dozen times, and pasted a mailbox
     JWT into identities action=save twelve times. Routes learned from captured bodies make a guessed path say so;
     an inline token is refused with the fix named."""
 
@@ -5117,8 +5117,8 @@ class GhostPathsAndIdentityGuard(unittest.TestCase):
         self.assertIn("budget exhausted", __import__("inspect").getsource(G.run_tools))
         self.assertIn("was already shown in full", __import__("inspect").getsource(G.run_tools))
         import gnoc_economy as E
-        out = G.t_econ_status(types.SimpleNamespace(program=self.prog, s={}), bot="program-101")
-        self.assertIn("no bot named 'program-101'", out); self.assertIn("lead", out)
+        out = G.t_econ_status(types.SimpleNamespace(program=self.prog, s={}), bot="program-102")
+        self.assertIn("no bot named 'program-102'", out); self.assertIn("lead", out)
 
     def test_matrix_tools_allow_one_identical_call_per_turn(self):
         ctx = types.SimpleNamespace(program=self.prog, s={})
@@ -5248,7 +5248,7 @@ class GhostPathsAndIdentityGuard(unittest.TestCase):
 
 
 class LedgerConcurrency(unittest.TestCase):
-    """run_tools fires approved calls in parallel; the hunt ledger must not lose a writer (program-101 2026-10-23: three
+    """run_tools fires approved calls in parallel; the hunt ledger must not lose a writer (program-102 2026-10-23: three
     hunt_hypothesis adds in one turn all answered 'added H1' and the ledger kept one of them)."""
 
     def setUp(self):
@@ -5301,7 +5301,7 @@ class LedgerConcurrency(unittest.TestCase):
 
 
 class EscalationBudgetAndLedgerHygiene(unittest.TestCase):
-    """program-101 2026-10-23, three hours of the hunt loop: the same lead escalated every turn (19 identical NEXT lines),
+    """program-102 2026-10-23, three hours of the hunt loop: the same lead escalated every turn (19 identical NEXT lines),
     160 edges for 9 hypotheses because one edge was re-added 60 times, and five 'hypotheses' that were the escalation
     plan's own headings with no crown."""
 
@@ -5550,7 +5550,7 @@ class EscalationBudgetAndLedgerHygiene(unittest.TestCase):
 
 class ProvisionRunner(unittest.TestCase):
     """The out-of-process provisioner (scripts/gnoc_provision_run.py): Chromium needs socks5://, not socks5h://
-    (ERR_NO_SUPPORTED_PROXIES on program-101), and a 4xx from a register POST is an error, not an account."""
+    (ERR_NO_SUPPORTED_PROXIES on program-102), and a 4xx from a register POST is an error, not an account."""
 
     def setUp(self):
         import gnoc_provision_run
@@ -5591,9 +5591,9 @@ class HuntTurnToolset(unittest.TestCase):
             self.assertIn(never, full, never)
         self.assertLess(G._tool_tokens(G.turn_tools(False, False, hunt=True)),
                         0.7 * G._tool_tokens(G.turn_tools(False, False)))
-        self.assertTrue(G.is_hunt_directive("[HUNT program-101 / focus: ato] PHASE PROBE ..."))
-        self.assertTrue(G.is_hunt_directive("STUCK: fire it\n[HUNT program-101] ..."))
-        self.assertFalse(G.is_hunt_directive("hunt program-101 please"))
+        self.assertTrue(G.is_hunt_directive("[HUNT program-102 / focus: ato] PHASE PROBE ..."))
+        self.assertTrue(G.is_hunt_directive("STUCK: fire it\n[HUNT program-102] ..."))
+        self.assertFalse(G.is_hunt_directive("hunt program-102 please"))
         self.assertFalse(G.is_hunt_directive("what is the status of the hunt?"))
         os.environ["GNOC_HUNT_TOOLS_ALL"] = "1"
         try:
@@ -5658,15 +5658,15 @@ class EngineHardening(unittest.TestCase):
     # ---- (1c) quoting a response string into the program's own NOTES is a record, not an action (2026-10-23)
     def test_untrusted_copy_guard_exempts_notes_under_the_program_tree_only(self):
         a = self._agent()
-        a.ctx.s["program"] = "program-101"
-        a.s["program"] = "program-101"
-        ctx = types.SimpleNamespace(program="program-101", s={"_untrusted_text": ["window.__NPM_PACKAGE_CONFIG__ = {x: 1}"]})
+        a.ctx.s["program"] = "program-102"
+        a.s["program"] = "program-102"
+        ctx = types.SimpleNamespace(program="program-102", s={"_untrusted_text": ["window.__NPM_PACKAGE_CONFIG__ = {x: 1}"]})
         quote = "window.__NPM_PACKAGE_CONFIG__ = {x: 1}"
-        note = os.path.join(G.WS, "targets/program-101/hunts/qa-note-20261023/model.md")
+        note = os.path.join(G.WS, "targets/program-102/hunts/qa-note-20261023/model.md")
         self.assertIsNone(G.copies_untrusted(ctx, "write_file", {"path": note, "content": "seen: " + quote}))
         self.assertIsNone(G.copies_untrusted(ctx, "edit_file", {"path": note, "new": quote}))
         # a code file in the same tree, a note outside the program tree, and an ACTING tool stay gated
-        code = os.path.join(G.WS, "targets/program-101/hunts/qa-note-20261023/run.py")
+        code = os.path.join(G.WS, "targets/program-102/hunts/qa-note-20261023/run.py")
         self.assertTrue(G.copies_untrusted(ctx, "write_file", {"path": code, "content": quote}))
         other = os.path.join(G.WS, "targets/gatewayco/notes.md")
         self.assertTrue(G.copies_untrusted(ctx, "write_file", {"path": other, "content": quote}))
@@ -5697,7 +5697,7 @@ class EngineHardening(unittest.TestCase):
     # ---- (1b) a tool that keeps REFUSING near-identical calls is switched off for the turn (2026-10-23)
     def test_refusal_streak_switches_a_tool_off_for_the_turn(self):
         """_repeat_note only catches the IDENTICAL call; a 9B lead sent hunt_model five near-identical refused
-        calls in a row on program-101. Three refusals of one tool in a turn, whatever the arguments, switch it off."""
+        calls in a row on program-102. Three refusals of one tool in a turn, whatever the arguments, switch it off."""
         G.TOOLS = dict(G.TOOLS, nag_t=(lambda ctx, **kw: "refused: no url", None, None),
                        ok_t=(lambda ctx, **kw: "fine", None, None))
         G.SKIP_PERMS[0], skip = True, G.SKIP_PERMS[0]
@@ -7346,10 +7346,10 @@ class GreyNOCLessonsAreHis(unittest.TestCase):
     def test_verified_lessons_come_first_in_the_prompt(self):
         with L.isolated():
             L.add("The neon ROPC on neon-console grants a paired-write capability", "turn raw/x.json",
-                  "fact", "program-65", "reflection")
+                  "fact", "program-66", "reflection")
             L.add("ROPC on neon staging is no capability: form login is equally scriptable", "receipt ladder",
-                  "fact", "program-65", "greynoc")
-            block = L.recall_block("neon ROPC capability", "program-65")
+                  "fact", "program-66", "greynoc")
+            block = L.recall_block("neon ROPC capability", "program-66")
             self.assertLess(block.index("VERIFIED"), block.index("no capability"))
             self.assertLess(block.index("no capability"), block.index("LEARNED FROM"))
             self.assertLess(block.index("LEARNED FROM"), block.index("paired-write"))
@@ -9286,7 +9286,7 @@ class TestToldNotTo(unittest.TestCase):
             self.assertNotIn("held", pre, (name, pre))
 
     def test_a_request_to_act_is_never_held(self):
-        for text in ("do not touch program-0, pivot to program-101",
+        for text in ("do not touch program-0, pivot to program-102",
                      "don't hunt program-0 any more, stop the drive now",
                      "do not run it blindly: go ahead and run it with the serial control",
                      "I do not want surprises, I approve, fire the burst",
@@ -9431,7 +9431,7 @@ class CorpusIsNotTheDraftItself(unittest.TestCase):
 
 
 class ProgrammeCarrierOnTheWire(unittest.TestCase):
-    """2026-10-28. A /hunt program-72 run sent `X-HackerOne: greynoc`, which program-72 never asked for, and
+    """2026-10-28. A /hunt program-73 run sent `X-HackerOne: greynoc`, which program-73 never asked for, and
     did NOT send the `hackerone` User-Agent literal its policy mandates with the words "Requests that will
     not contain this ... might get blocked by our tools/SOC team". Every one of its 20+ probes came back
     403 len=716 and the agent read that as the target, not as its own client. T-294 and HARNESS.md both
@@ -9471,7 +9471,7 @@ class ProgrammeCarrierOnTheWire(unittest.TestCase):
         self.assertEqual(h["X-HackerOne-Handle"], "greynoc")
 
     def test_the_real_programmes_get_exactly_their_own_carrier(self):
-        want = {"program-72": ("ua", "hackerone"), "program-62": ("ua", "bugbounty"),
+        want = {"program-73": ("ua", "hackerone"), "program-62": ("ua", "bugbounty"),
                 "anthropic": ("hdr", "X-HackerOne-Handle"), "affirm": ("none", None)}
         for prog, (kind, token) in want.items():
             if not os.path.isdir(os.path.join(self.G.WS, "targets", prog)):
@@ -9490,7 +9490,7 @@ class ProgrammeCarrierOnTheWire(unittest.TestCase):
 
 class ExcludedFunctionalityWarning(unittest.TestCase):
     """2026-10-28. The scope gate checks HOSTS. Nothing checked what a programme excludes by FUNCTION, so
-    a /hunt program-72 session spent ~40 probes on /ro/user/register while PROGRAM.md:10 reads
+    a /hunt program-73 session spent ~40 probes on /ro/user/register while PROGRAM.md:10 reads
     '***All our LOGIN services are out of scope for the moment.' The brief printed that line and nothing
     acted on it; a later session inherited the same hypothesis from the ledger and went straight back to
     it. A warning, never a block: whether 'LOGIN services' covers registration is the hunter's call."""
@@ -9499,13 +9499,13 @@ class ExcludedFunctionalityWarning(unittest.TestCase):
         import bbtools.lib_policy as lp
         self.lp = lp
         if not os.path.isdir(os.path.join(os.environ.get("WS", (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
-                                          "targets", "program-72")):
-            self.skipTest("program-72 not intaken here")
+                                          "targets", "program-73")):
+            self.skipTest("program-73 not intaken here")
 
     def test_a_path_segment_matches_the_policy_word(self):
         """/ro/user/register must reach the word LOGIN. The tokenizer kept '/' in the character class, so
         the whole path collapsed into one token and matched nothing."""
-        hits = self.lp.excluded_match("program-72", "seam race: /ro/user/register couponCode inflates balance")
+        hits = self.lp.excluded_match("program-73", "seam race: /ro/user/register couponCode inflates balance")
         self.assertTrue(hits, "a registration route must flag a LOGIN-services exclusion")
         self.assertIn("register", hits[0][2])
 
@@ -9514,10 +9514,10 @@ class ExcludedFunctionalityWarning(unittest.TestCase):
         for h in ("order book pricing race on the sportsbook wallet",
                   "loyalty supercoin award engine double-credit",
                   "cross-tenant read of another punter wallet balance"):
-            self.assertEqual(self.lp.excluded_match("program-72", h), [], h)
+            self.assertEqual(self.lp.excluded_match("program-73", h), [], h)
 
     def test_social_idor_is_flagged_separately(self):
-        hits = self.lp.excluded_match("program-72", "IDOR on social friend list sharing")
+        hits = self.lp.excluded_match("program-73", "IDOR on social friend list sharing")
         self.assertTrue(any("SOCIAL" in t for _, t, _ in hits), hits)
 
     def test_tokenizer_splits_paths(self):
@@ -9538,7 +9538,7 @@ class ExcludedFunctionalityWarning(unittest.TestCase):
 class MinedRouteGateIsNotABlindfold(unittest.TestCase):
     """2026-10-28. The ghost-route gate refuses a path that was never mined, which is right - it stopped a
     race firing 8+8 at an invented /api/admin/config. But it is only as good as what js_mine found. On
-    program-72 known-paths.txt held THREE routes, all static JS, so the agent stayed obediently inside them
+    program-73 known-paths.txt held THREE routes, all static JS, so the agent stayed obediently inside them
     and hypothesised RCE and 'seam-race pay-then-verify' about /static/js/fetchConfig/app, a static config
     file, because that was the entire world it was allowed to touch. The index already held
     /default/shop/superbetro/purchase and /api/v3/getPlayerBalance."""
@@ -9546,34 +9546,34 @@ class MinedRouteGateIsNotABlindfold(unittest.TestCase):
     def setUp(self):
         import gnoc_agent
         self.G = gnoc_agent
-        if not os.path.isdir(os.path.join(gnoc_agent.WS, "targets", "program-72")):
-            self.skipTest("program-72 not intaken here")
-        self.G._INDEX_ROUTES_CACHE.pop("program-72", None)
+        if not os.path.isdir(os.path.join(gnoc_agent.WS, "targets", "program-73")):
+            self.skipTest("program-73 not intaken here")
+        self.G._INDEX_ROUTES_CACHE.pop("program-73", None)
 
     def test_the_file_routes_are_still_included(self):
         """The union must never DROP a mined route: js_mine stays authoritative."""
         from_file = set()
         try:
-            with open(self.G._known_paths_file("program-72")) as fh:
+            with open(self.G._known_paths_file("program-73")) as fh:
                 from_file = {ln.strip() for ln in fh if ln.strip()}
         except OSError:
             self.skipTest("no known-paths file")
-        self.assertTrue(from_file <= self.G._load_known_paths("program-72"))
+        self.assertTrue(from_file <= self.G._load_known_paths("program-73"))
 
     def test_captured_api_routes_are_admitted(self):
-        known = self.G._load_known_paths("program-72")
+        known = self.G._load_known_paths("program-73")
         self.assertGreater(len(known), 10, "the union should be far richer than the 3 mined statics")
         self.assertTrue(any("purchase" in p or "getPlayerBalance" in p for p in known),
                         "the captured money routes must be reachable by the hunt")
 
     def test_static_assets_are_not_admitted_as_routes(self):
         """Admitting captured URLs must not flood the gate with images and fonts."""
-        for p in self.G._load_known_paths("program-72"):
+        for p in self.G._load_known_paths("program-73"):
             self.assertFalse(p.lower().endswith((".png", ".jpg", ".gif", ".svg", ".woff", ".woff2", ".ico")), p)
 
     def test_an_invented_route_is_still_refused(self):
         """The whole point of the gate survives: a path nobody ever captured stays out."""
-        self.assertNotIn("/api/admin/zzq-invented-config", self.G._load_known_paths("program-72"))
+        self.assertNotIn("/api/admin/zzq-invented-config", self.G._load_known_paths("program-73"))
 
     def test_a_missing_index_does_not_break_the_gate(self):
         self.G._INDEX_ROUTES_CACHE.pop("zzq-no-such-program", None)
@@ -9582,7 +9582,7 @@ class MinedRouteGateIsNotABlindfold(unittest.TestCase):
 
 class ProvisionedAccountsAreNamedNotHinted(unittest.TestCase):
     """2026-10-28. RULE 4 says the crowns sit behind the credential wall and 45% of quits stop one account
-    short. On program-72 the account was NOT missing: ACCOUNTS.md held a provisioned A with username, email
+    short. On program-73 the account was NOT missing: ACCOUNTS.md held a provisioned A with username, email
     and password, the identity store was empty, and the empty-identity message said only
     '(ACCOUNTS.md has how)' - naming nothing. The agent went on 403ing around an authenticated purchase
     endpoint. Name what is on disk; a parenthetical is not a handoff."""
@@ -9591,18 +9591,18 @@ class ProvisionedAccountsAreNamedNotHinted(unittest.TestCase):
         import gnoc_ident
         self.I = gnoc_ident
         self.ws = os.environ.get("WS") or (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        if not os.path.isfile(os.path.join(self.ws, "targets", "program-72", "ACCOUNTS.md")):
-            self.skipTest("program-72 ACCOUNTS.md not present")
+        if not os.path.isfile(os.path.join(self.ws, "targets", "program-73", "ACCOUNTS.md")):
+            self.skipTest("program-73 ACCOUNTS.md not present")
 
     def test_accounts_on_disk_are_parsed(self):
-        acc = self.I.accounts_on_disk("program-72", self.ws)
+        acc = self.I.accounts_on_disk("program-73", self.ws)
         self.assertTrue(acc, "a provisioned account must be discoverable")
         self.assertTrue(any("username" in f.lower() for _, fs in acc for f in fs))
 
     def test_no_password_is_returned(self):
         """The message tells the agent the account EXISTS and where to read it. A secret does not need to
         transit a tool result to be usable - the agent has read_file."""
-        blob = repr(self.I.accounts_on_disk("program-72", self.ws)).lower()
+        blob = repr(self.I.accounts_on_disk("program-73", self.ws)).lower()
         self.assertNotIn("password", blob)
         self.assertNotIn("gn!prov", blob)
 
@@ -9611,7 +9611,7 @@ class ProvisionedAccountsAreNamedNotHinted(unittest.TestCase):
 
     def test_the_listing_names_the_account_when_none_is_saved(self):
         """Asserted against a programme with NO saved identity. The first version of this test pinned
-        program-72 and went red the moment the fix WORKED: the agent read ACCOUNTS.md, logged in and saved
+        program-73 and went red the moment the fix WORKED: the agent read ACCOUNTS.md, logged in and saved
         identity A, so the empty-state message correctly stopped appearing. A test that breaks on success
         is testing the wrong state."""
         import gnoc_agent as G
@@ -9640,7 +9640,7 @@ class CapturesAreImmutable(unittest.TestCase):
     def setUp(self):
         import gnoc_agent
         self.G = gnoc_agent
-        self.ctx = gnoc_agent.Ctx({"program": "program-72"})
+        self.ctx = gnoc_agent.Ctx({"program": "program-73"})
 
     def _refused(self, path):
         return str(self.G.t_edit_file(self.ctx, path, old="x", new="y")).startswith("refused")
@@ -9649,7 +9649,7 @@ class CapturesAreImmutable(unittest.TestCase):
         return str(self.G.t_write_file(self.ctx, path, "x")).startswith("refused")
 
     def test_the_exact_file_it_tried_to_rewrite(self):
-        p = "targets/program-72/hunts/gnoc-agent-20261028/raw/161709528422-race-c00.json"
+        p = "targets/program-73/hunts/gnoc-agent-20261028/raw/161709528422-race-c00.json"
         self.assertTrue(self._refused(p))
         self.assertTrue(self._refused_write(p), "write_file must be closed too, not just edit_file")
 
@@ -9664,7 +9664,7 @@ class CapturesAreImmutable(unittest.TestCase):
         ship. Only the capture-shaped files are closed there."""
         for p in ("reports/drafts/p/s/evidence/repro.sh", "reports/drafts/p/s/evidence/attacker.py",
                   "reports/drafts/p/s/evidence/proposed-fix.patch", "reports/drafts/p/s/report.md",
-                  "targets/program-72/NOTES.md"):
+                  "targets/program-73/NOTES.md"):
             self.assertFalse(self._refused(p), p)
 
     def test_the_refusal_says_what_to_do_instead(self):
@@ -9674,7 +9674,7 @@ class CapturesAreImmutable(unittest.TestCase):
 
 
 class IdentityIsBoundToItsSite(unittest.TestCase):
-    """2026-10-28, live /hunt program-72. The agent logged in as account A on betco.test, then sent that
+    """2026-10-28, live /hunt program-73. The agent logged in as account A on betco.test, then sent that
     identity to https://betco.example/api/v1/loyalty/redeem - a different brand on a different TLD. It can
     only 403, it looks like a hardened target, and it quietly replays one site's session cookies at
     another. An identity belongs to the site that minted it."""
@@ -9696,7 +9696,7 @@ class IdentityIsBoundToItsSite(unittest.TestCase):
         gnoc_ident.load = lambda p: {"A": {"headers": {"Cookie": "s=1"}, "origin": "betco.test"}}
         try:
             with self.assertRaises(PermissionError) as cm:
-                self.G._with_identity("program-72", {}, "A", "https://betco.example/api/v1/loyalty/redeem")
+                self.G._with_identity("program-73", {}, "A", "https://betco.example/api/v1/loyalty/redeem")
             msg = str(cm.exception)
             self.assertIn("different site", msg)
             self.assertIn("UNAUTHENTICATED", msg)
@@ -9709,7 +9709,7 @@ class IdentityIsBoundToItsSite(unittest.TestCase):
         gnoc_ident.load = lambda p: {"A": {"headers": {"Cookie": "s=1"}, "origin": "betco.test"}}
         gnoc_ident.headers_for = lambda p, names: {"A": {"Cookie": "s=1"}}
         try:
-            h = self.G._with_identity("program-72", {}, "A",
+            h = self.G._with_identity("program-73", {}, "A",
                                       "https://api-loyalty.content-prod.betco.test/default/shop/x")
             self.assertEqual(h.get("Cookie"), "s=1")
         finally:
@@ -9722,14 +9722,14 @@ class IdentityIsBoundToItsSite(unittest.TestCase):
         gnoc_ident.load = lambda p: {"A": {"headers": {"Cookie": "s=1"}}}
         gnoc_ident.headers_for = lambda p, names: {"A": {"Cookie": "s=1"}}
         try:
-            h = self.G._with_identity("program-72", {}, "A", "https://betco.example/x")
+            h = self.G._with_identity("program-73", {}, "A", "https://betco.example/x")
             self.assertEqual(h.get("Cookie"), "s=1")
         finally:
             gnoc_ident.load, gnoc_ident.headers_for = saved_load, saved_hdrs
 
 
 class ASessionIsNotAnyCookie(unittest.TestCase):
-    """2026-10-28, live /hunt program-72. The agent 'logged in', saved identity A as
+    """2026-10-28, live /hunt program-73. The agent 'logged in', saved identity A as
     Cookie=X-AB=428b79d905c147e289eb837b2d9eed79 - an A/B TESTING cookie from an anonymous page load -
     and then probed with it. 20 of 20 authenticated requests returned 403 while anonymous requests to the
     same estate returned 200. It read its own broken session as 'this endpoint is protected'. Believing
@@ -9746,7 +9746,7 @@ class ASessionIsNotAnyCookie(unittest.TestCase):
         self.assertIn("tracker", why)
 
     def test_save_refuses_it_and_says_how_to_log_in(self):
-        out = self.I.save("program-72", "ZZ", {"Cookie": "X-AB=1; _ga=2"})
+        out = self.I.save("program-73", "ZZ", {"Cookie": "X-AB=1; _ga=2"})
         self.assertTrue(str(out).startswith("refused"), out)
         self.assertIn("ACCOUNTS.md", out)
         self.assertIn("2xx", out)
@@ -9772,21 +9772,21 @@ class UnprobedRoutesAreOffered(unittest.TestCase):
     def setUp(self):
         import gnoc_hunt
         self.H = gnoc_hunt
-        if not os.path.isdir(os.path.join(gnoc_hunt.WS, "targets", "program-72")):
-            self.skipTest("program-72 not intaken here")
+        if not os.path.isdir(os.path.join(gnoc_hunt.WS, "targets", "program-73")):
+            self.skipTest("program-73 not intaken here")
 
     def test_unprobed_routes_are_returned(self):
-        u = self.H._unprobed_routes("program-72")
+        u = self.H._unprobed_routes("program-73")
         self.assertTrue(u, "a programme with 70+ known routes must have unprobed ones to offer")
 
     def test_money_routes_sort_first(self):
-        u = self.H._unprobed_routes("program-72", limit=8)
+        u = self.H._unprobed_routes("program-73", limit=8)
         money = ("purchase", "shop", "balance", "bonus", "currency", "spin", "withdraw", "promo")
         self.assertTrue(any(any(m in r.lower() for m in money) for r in u[:4]),
                         f"money surfaces must lead the list, got {u[:4]}")
 
     def test_the_brief_carries_the_section(self):
-        b = self.H.brief("program-72")
+        b = self.H.brief("program-73")
         self.assertIn("UNPROBED ROUTES", b)
         self.assertIn("beats reopening a dead one", b)
 
@@ -9797,7 +9797,7 @@ class UnprobedRoutesAreOffered(unittest.TestCase):
 class CatchAllSurfacesAreAbsentNotProtected(unittest.TestCase):
     """2026-10-28. program_walls is per ROUTE, so changing the path makes a new key and the gate never
     fires: one catch-all page absorbed an unlimited number of probes while every refusal looked like
-    'this endpoint is protected'. On program-72, /api/v1/register and /api/v1/login on betco.test both
+    'this endpoint is protected'. On program-73, /api/v1/register and /api/v1/login on betco.test both
     returned 403 len=716 from server: AmazonS3 - the SPA bucket answering for paths it does not have,
     while the real APIs live on api.* subdomains entirely.
 
@@ -9808,27 +9808,27 @@ class CatchAllSurfacesAreAbsentNotProtected(unittest.TestCase):
     def setUp(self):
         import gnoc_hunt
         self.H = gnoc_hunt
-        if not os.path.isdir(os.path.join(gnoc_hunt.WS, "targets", "program-72")):
-            self.skipTest("program-72 not intaken here")
+        if not os.path.isdir(os.path.join(gnoc_hunt.WS, "targets", "program-73")):
+            self.skipTest("program-73 not intaken here")
 
     def test_the_prefix_it_wasted_its_budget_on_is_flagged(self):
-        w = self.H.host_walls("program-72")
+        w = self.H.host_walls("program-73")
         self.assertTrue(any(k.startswith("app.example.com/ro/user") or k.startswith("betco.test/api/v1")
                             for k in w), f"the dead prefixes must be named, got {sorted(w)[:6]}")
 
     def test_a_soft_200_catchall_counts_as_absent(self):
         """The 200 case is the one the first attempt missed."""
-        w = self.H.host_walls("program-72")
+        w = self.H.host_walls("program-73")
         self.assertTrue(any(sh.startswith("200:") for sh, _ in w.values()),
                         "an SPA shell repeated across paths is absent surface, not a grant (T-60)")
 
     def test_a_prefix_with_too_few_paths_is_not_judged(self):
         self.assertGreaterEqual(self.H.HOST_WALL_MIN_PATHS, 3)
-        for _sh, n in self.H.host_walls("program-72").values():
+        for _sh, n in self.H.host_walls("program-73").values():
             self.assertGreaterEqual(n, 3)
 
     def test_the_brief_names_them(self):
-        b = self.H.brief("program-72")
+        b = self.H.brief("program-73")
         self.assertIn("HOST WALLS", b)
         self.assertIn("change the HOST", b)
 
@@ -9911,7 +9911,7 @@ class DeepSeekCloudProvider(unittest.TestCase):
 
 
 class AReopenCannotBuyABudgetForAStaticFile(unittest.TestCase):
-    """program-72 drive r11, 2026-10-28 13:26Z: H6's seam was "pay-then-verify", its budget went on
+    """program-73 drive r11, 2026-10-28 13:26Z: H6's seam was "pay-then-verify", its budget went on
     /static/js/fetchConfig/app, and when the budget ran out the lead reopened it three times on
     .../social, .../translations, .../app - each a genuinely unprobed path, so each reopen was
     genuinely accepted, and 20 probes bought nothing. Two things were wrong and both are gated here:
@@ -10097,7 +10097,7 @@ class EachChatIsItsOwnChat(unittest.TestCase):
     The conversation already was separate (a fresh sid per launch, PER_CHAT popped, history only shared
     on an explicit -c). The SETTINGS beside it were not: one global agent/session.json, last writer
     wins. Three chats were live that minute - two of their terminals and one detached hunt - all writing
-    `repo`, `mode` and `program_src` to that one file, so a hunt moving itself into targets/program-72
+    `repo`, `mode` and `program_src` to that one file, so a hunt moving itself into targets/program-73
     moved their working directory with it."""
 
     def setUp(self):
@@ -10156,23 +10156,23 @@ class EachChatIsItsOwnChat(unittest.TestCase):
 class AGoalGetsTheSameExclusionCheckAsAHypothesis(unittest.TestCase):
     """T-303 gave hypotheses an excluded-functionality warning, on add/update/list. It only ever sees a
     hypothesis the agent TYPED. A goal handed in prose - which is how an orchestrator briefs a lane -
-    walked straight past it: 2026-10-28, a brief aimed a program-72 lane at the registration couponCode
+    walked straight past it: 2026-10-28, a brief aimed a program-73 lane at the registration couponCode
     field while that programme's PROGRAM.md line 10 reads "All our LOGIN services are out of scope for
     the moment", and the whole run was spent before anything said so. The brief's own text is checked
     here, on the same data, and it is a warning for the same reason: whether an exclusion reaches the
     surface is a judgement, it just has to be made before the probes."""
 
     def _root(self):
-        """The workspace whose targets/program-72/PROGRAM.md carries the exclusion. A fresh install has no programs,
+        """The workspace whose targets/program-73/PROGRAM.md carries the exclusion. A fresh install has no programs,
         so it gets a workspace holding the policy lines the brief was missed against (PROGRAM.md lines 8-10)."""
         from bbtools import lib_policy as lp
-        if os.path.isfile(os.path.join(lp.WS_ROOT, "targets", "program-72", "PROGRAM.md")):
+        if os.path.isfile(os.path.join(lp.WS_ROOT, "targets", "program-73", "PROGRAM.md")):
             return lp.WS_ROOT
         root = tempfile.mkdtemp(prefix="gnoc-policy-")
         self.addCleanup(shutil.rmtree, root, True)
-        os.makedirs(os.path.join(root, "targets", "program-72"))
-        with open(os.path.join(root, "targets", "program-72", "PROGRAM.md"), "w") as fh:
-            fh.write("# program-72 - program rules\n\n## Policy\n"
+        os.makedirs(os.path.join(root, "targets", "program-73"))
+        with open(os.path.join(root, "targets", "program-73", "PROGRAM.md"), "w") as fh:
+            fh.write("# program-73 - program rules\n\n## Policy\n"
                      "***Please limit the amount of requests to max 50/second***\n"
                      "***All our LOGIN services are out of scope for the moment. Please review our Policy page.\n"
                      "Any bruteforce attempt on our login services will be considered misbehavior.***\n"
@@ -10182,7 +10182,7 @@ class AGoalGetsTheSameExclusionCheckAsAHypothesis(unittest.TestCase):
     def test_the_superbet_brief_that_was_missed_is_now_flagged(self):
         from bbtools import lib_policy as lp
         hits = lp.excluded_match(
-            "program-72",
+            "program-73",
             "BUSINESS-LOGIC on the registration couponCode field, handler validateRegistrationData",
             root=self._root())
         self.assertTrue(hits, "the brief that cost a whole run still reads as in scope")
@@ -10192,7 +10192,7 @@ class AGoalGetsTheSameExclusionCheckAsAHypothesis(unittest.TestCase):
     def test_an_in_scope_goal_is_not_flagged(self):
         """The warning must not fire on everything, or it is noise and gets ignored."""
         from bbtools import lib_policy as lp
-        self.assertFalse(lp.excluded_match("program-72", "raffle remaining_stock oversell race on cat-offers",
+        self.assertFalse(lp.excluded_match("program-73", "raffle remaining_stock oversell race on cat-offers",
                                            root=self._root()))
 
     def test_the_check_lives_in_one_helper_that_actually_calls_the_policy(self):
@@ -10210,7 +10210,7 @@ class AGoalGetsTheSameExclusionCheckAsAHypothesis(unittest.TestCase):
 
     def test_every_path_that_turns_goal_prose_into_probes_runs_the_check(self):
         """/goal <text> and goal(action=set) resolve a programme from the goal text and then auto-hunt it.
-        Both skipped the advisory /hunt ran, so the program-72 failure could repeat through either of them
+        Both skipped the advisory /hunt ran, so the program-73 failure could repeat through either of them
         (QAQC 2026-11-03)."""
         src = _agent_source()
         slash = src[src.index("def _goal_set("):src.index("def goal_cmd(")]

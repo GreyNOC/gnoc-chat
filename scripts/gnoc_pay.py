@@ -98,7 +98,7 @@ def _rows_from_scope_txt(program):
     # Bugcrowd (scripts/bugcrowd-scope.sh) writes no inline [bounty] tag; it writes one group header per
     # target group, "# --- group 'X' -- rewards: P1 $a-$b, ..." (cash) or "-- rewards: none", and tags a
     # cashless host "NO-BOUNTY" inline. Carry the group's cash state onto its rows (2026-11-04: station 0
-    # refused program-97, a paying engagement, as 'unknown' because of this gap).
+    # refused program-98, a paying engagement, as 'unknown' because of this gap).
     group_pays = None
     for raw in text.splitlines():
         is_comment = bool(re.match(r"^\s*#", raw))
@@ -259,7 +259,7 @@ def _venue_from_text(text):
     """The venue that appears EARLIEST in a header passage, else None.
 
     A fixed hackerone-first scan returns the wrong answer for a Bugcrowd brief, whose first line says
-    Bugcrowd and whose prose names HackerOne later in the same breath (program-97: "Bugcrowd mandates no
+    Bugcrowd and whose prose names HackerOne later in the same breath (program-98: "Bugcrowd mandates no
     platform-wide identification header (unlike HackerOne's `X-HackerOne:`)" - the sentence is a contrast,
     not a venue). The header of an intake file names its own source first, so position is the evidence.
     """
@@ -285,7 +285,7 @@ def _venue(program):
 
     A scopes_raw.json WITH NO "platform" KEY IS NOT PROOF OF HACKERONE (2026-11-04). That path is where
     h1-scope.sh drops its API dump, but bugcrowd-scope.sh writes the same filename with no platform key,
-    and this function used to return "hackerone" for it. Measured on the live tree: program-97 and
+    and this function used to return "hackerone" for it. Measured on the live tree: program-98 and
     program-13 (both Bugcrowd engagements) were routed through the HackerOne signal gate, which
     skips gnoc_venue.check - the only dedupe a venue with no API has. A missing key now falls through to
     the file header, which says "auto-pulled from the Bugcrowd public engagement brief" in line 1.

@@ -17,7 +17,7 @@ correction is in takeover_fleet.py, where the first version wrongly listed cloud
 WHAT A HIT LOOKS LIKE: the provider's own not-configured page, which is byte-distinct from a served
 site. Each candidate carries its provider's documented marker set below.
 
-NOTHING IS EVER CLAIMED HERE. program-93's brief is explicit that "Subdomain takeover reports require a
+NOTHING IS EVER CLAIMED HERE. program-94's brief is explicit that "Subdomain takeover reports require a
 working proof-of-concept demonstrating actual impact; dangling DNS records alone are not
 sufficient", which is also our own standard - the terminal is claim-and-serve. But claiming
 registers a resource in a third party under our name, so a marker hit is reported for the operator's

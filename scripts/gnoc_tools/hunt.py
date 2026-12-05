@@ -251,7 +251,7 @@ def t_graphql(ctx, url, field=None, args=None, select=None, op="query", wrap=Non
     seen = ctx.s.setdefault("_not_graphql", {}) if isinstance(getattr(ctx, "s", None), dict) else {}
     key = str(url).split("?")[0].rstrip("/").lower()
     if key in seen:
-        # program-78 gnoc run 2026-11-26: the lead sent graphql field=root to a docs site three times; each answer was
+        # program-79 gnoc run 2026-11-26: the lead sent graphql field=root to a docs site three times; each answer was
         # an HTML page. An endpoint that did not answer as GraphQL once will not on the next query either.
         return (f"not sent: {url} already answered a GraphQL request as {seen[key]}, so it is not a GraphQL "
                 "endpoint. Find the real one in the app's JS (js_mine) or use http_request for this API.")
@@ -328,7 +328,7 @@ def _count_ghost(ctx, url):
 
 def _ghost_strict(ctx, program, url):
     """For burst and matrix tools: a path that is not in the mined routes AND already answered as a ghost once, or
-    is simply unknown while routes exist, is refused before any wire. race fired 8+8 at /api/admin/config (program-101)."""
+    is simply unknown while routes exist, is refused before any wire. race fired 8+8 at /api/admin/config (program-102)."""
     (
         _GHOST_SKIP_EXT, _ghost_key, _ghost_text, _load_known_paths,
     ) = bind(
@@ -361,7 +361,7 @@ def _ghost_strict(ctx, program, url):
 
 def _ghost_gate(ctx, program, url):
     """The note alone did not stop it: after GHOST-PATH on /api/seller/dashboard the lead sent the same path again
-    with a header, then a body, then as a probe_matrix and a sweep (program-101 2026-10-23). The third plain probe of a
+    with a header, then a body, then as a probe_matrix and a sweep (program-102 2026-10-23). The third plain probe of a
     ghost path in one turn is refused with the fix; a mined route is never gated."""
     (
         GHOST_LIMIT, _ghost_key, _ghost_text,
@@ -402,7 +402,7 @@ def _index_routes(program, limit=400):
     """Routes we have ACTUALLY CAPTURED for this programme's in-scope hosts, read from the hunt index.
 
     The mined-route gate is right to refuse an invented path, but it is only as good as what js_mine
-    happened to find. Measured 2026-10-28 on program-72: known-paths.txt held THREE routes, all static JS,
+    happened to find. Measured 2026-10-28 on program-73: known-paths.txt held THREE routes, all static JS,
     so the agent dutifully stayed inside them and hypothesised "RCE" and "seam-race pay-then-verify"
     about /static/js/fetchConfig/app - a static config file - because that was all it was allowed to
     touch. Meanwhile the index already held
@@ -1344,7 +1344,7 @@ def _program_gate_write(ctx, what):
         return None
     return (f"refused: this turn is about {other}, but the active program is {ctx.program}, so {what} would land on "
             f"the wrong target's ledger. Call set_program(program='{other}') first, then repeat this call. (Measured "
-            "2026-10-25: a hypothesis asked for on program-101 was written into program-64.)")
+            "2026-10-25: a hypothesis asked for on program-102 was written into program-64.)")
 
 
 def _read_program(ctx):
@@ -1504,7 +1504,7 @@ def t_hunt_hypothesis(ctx, action="list", id=None, title=None, crown=None, assum
         ctx.s["_promo_refusals"][key] = int(ctx.s["_promo_refusals"].get(key) or 0) + 1
     out = _add_refusal_example(ctx, prog, action, out)   # F3: the third identical refusal carries a passing shape
     # EXCLUDED FUNCTIONALITY (2026-10-28). The scope gate checks hosts; nothing checked what the programme
-    # put out of scope by FUNCTION. A /hunt program-72 session spent ~40 probes on /ro/user/register while
+    # put out of scope by FUNCTION. A /hunt program-73 session spent ~40 probes on /ro/user/register while
     # PROGRAM.md line 10 says "All our LOGIN services are out of scope for the moment" - the brief printed
     # that line and nothing acted on it. A warning, never a block: whether "LOGIN services" covers
     # registration is the hunter's judgement, it just has to be made on purpose.

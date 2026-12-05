@@ -122,7 +122,7 @@ FICTIONAL = re.compile(r"\b[\w-]+\.(test|example|invalid)\b|\bacme\b", re.I)
 HARNESS_TRIVIA = re.compile(r"\(via\s+[\w.-]+\s*\)|\bthe host ['\"`]?bb-hunt-system['\"`]?", re.I)
 # PROGRAM-BOUND anchors: a host, a URL path, a ledger id (H2, E1, H2-edge), a specific error code, or the "admin
 # twin" an escalation aimed at. A lesson carrying one is true about ONE program and can never be filed under "*".
-# Measured 2026-10-25: six "*" rules about program-101's INVENTED /api/v1/admin/twin ("the admin twin endpoint requires a
+# Measured 2026-10-25: six "*" rules about program-102's INVENTED /api/v1/admin/twin ("the admin twin endpoint requires a
 # JSON body with pid, device_class and action to trigger the terminal capability") were recalled on program-32
 # and program-0, and both hunts then aimed hypotheses at an "admin twin" that neither program has.
 _HOST = r"\b[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|net|org|io|dev|app|cloud|tech|co|ai|rest|xyz)\b"
@@ -458,6 +458,11 @@ def recall(query="", program=None, k=12, mark_used=True):
     return picked
 
 
+def _lesson_number(r):
+    m = re.search(r"\d+", str(r.get("id") or ""))
+    return int(m.group()) if m else 0
+
+
 def recall_block(query="", program=None):
     rows = recall(query, program)
     ground = ""
@@ -470,6 +475,12 @@ def recall_block(query="", program=None):
     # Two trust tiers. Model reflections had outranked GreyNOC's own receipts by sheer reinforcement: on one program the
     # verified "ROPC is no capability" sat under five learned lines framing it as one, and the answer followed
     # them (training run 2026-10-22). The verified tier comes first and wins every conflict.
+    # Written in the book's own order (preferences first, then by lesson number), never in relevance order.
+    # recall() ranks by overlap with this message's words, so the same twelve lessons came back in another
+    # order on the next message of one coding chat: the head of the request changed and the tools and the whole
+    # history were read again, which is what the two head-holds tests went red on (2026-12-03). Which lessons
+    # are recalled still follows the message; how they are listed no longer does.
+    rows = sorted(rows, key=lambda r: (r.get("kind") != "pref", _lesson_number(r), str(r.get("id"))))
     verified = [r for r in rows if r.get("source") == "greynoc"]   # "agent" = the model's own learn tool
     learned = [r for r in rows if r not in verified]
     out = []
