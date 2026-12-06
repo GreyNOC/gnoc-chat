@@ -1,8 +1,8 @@
 """The cross-program gate, the counted-probe floor and hunt_phase (stdlib unittest, no network, no live writes).
 
 Measured 2026-10-25 by driving the live `gnoc chat` with five prompts that each named a program: every one ran
-against the STICKY program instead. "On program-101, add this hypothesis" wrote it into program-64's ledger; "On program-0,
-is edge E1 proven?" was answered from program-64's E1 and reported as program-0's; "mark program-101 H6 dead" read
+against the STICKY program instead. "On program-102, add this hypothesis" wrote it into program-64's ledger; "On program-0,
+is edge E1 proven?" was answered from program-64's E1 and reported as program-0's; "mark program-102 H6 dead" read
 program-64's H6 and recorded an outcome row for program-64. The model never passes program= to the ledger tools and
 nothing in the tool layer looked at the program the turn named."""
 import os
@@ -107,7 +107,7 @@ class NoStickyProgramStillResolvesTheTurnsProgram(_Two):
         self.assertIn("no active program", G.t_hunt_hypothesis(ctx, action="list"))
 
     def test_the_mis_filing_guard_still_fires_when_a_program_IS_active(self):
-        """The 2026-10-25 receipt (a program-101 hypothesis written into program-64) must stay caught."""
+        """The 2026-10-25 receipt (a program-102 hypothesis written into program-64) must stay caught."""
         ctx = G.Ctx({"program": "alpha"})
         ctx.s["_turn_user"] = "hunt bravo for a cross-user read"
         base = dict(action="add", title="t", crown="cross-user-read", boundary="B1", assumption="a",

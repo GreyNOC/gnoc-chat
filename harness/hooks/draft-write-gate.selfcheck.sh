@@ -4,14 +4,21 @@
 # (exit 2); adding an OWNERSHIP line or a vendor-disclosure route PASSES; a report with no
 # cloud host is not attribution-blocked. Run: bash draft-write-gate.selfcheck.sh
 set -u
-HOOK="${GNOC_WORKSPACE:-$HOME/.gnoc}/.claude/hooks/draft-write-gate.sh"
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT="${GNOC_WORKSPACE:-$HOME/.gnoc}"
+HOOK="$HERE/draft-write-gate.sh"
+[ -f "$HOOK" ] || { echo "SKIP: no draft-write-gate.sh beside this selfcheck"; exit 0; }
+export GNOC_WORKSPACE="$ROOT"
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq absent"; exit 0; }
+ERR=$(mktemp "${TMPDIR:-/tmp}/gnoc-draftgate.XXXXXX")
+trap 'rm -f "$ERR"' EXIT
 # reset this fixture session's safety-valve counter so repeated runs stay deterministic
 # (>15 gated writes/session trips the valve and would let a length fixture pass spuriously).
-rm -f "${GNOC_WORKSPACE:-$HOME/.gnoc}/.claude/state/learning/draftgate-attrib-selftest.count" 2>/dev/null
+rm -f "$ROOT/.claude/state/learning/draftgate-attrib-selftest.count" 2>/dev/null
 
-mk(){ jq -nc --arg c "$1" '{cwd:"${GNOC_WORKSPACE:-$HOME/.gnoc}",tool_name:"Write",tool_input:{file_path:"${GNOC_WORKSPACE:-$HOME/.gnoc}/reports/drafts/program-19/selftest.md",content:$c},session_id:"attrib-selftest"}'; }
-run(){ printf '%s' "$(mk "$1")" | bash "$HOOK" >/tmp/ag.err 2>&1; echo $?; }
+mk(){ jq -nc --arg c "$1" --arg cwd "$ROOT" --arg fp "$ROOT/reports/drafts/qaqc/selftest.md" \
+  '{cwd:$cwd,tool_name:"Write",tool_input:{file_path:$fp,content:$c},session_id:"attrib-selftest"}'; }
+run(){ printf '%s' "$(mk "$1")" | bash "$HOOK" >"$ERR" 2>&1; echo $?; }
 
 STAMP='Gate: report-killer PASS 2026-07-10'   # satisfies denial 2 stamp
 EVID='HTTP/1.1 200 OK'                          # satisfies denial 2 evidence
@@ -103,7 +110,7 @@ $CAP"
 
 pass=0; fail=0
 chk(){ if [ "$1" = "$2" ]; then echo "ok:   $3 (exit $1)"; pass=$((pass+1));
-       else echo "FAIL: $3 (exit $1, want $2)"; sed 's/^/      | /' /tmp/ag.err; fail=$((fail+1)); fi; }
+       else echo "FAIL: $3 (exit $1, want $2)"; sed 's/^/      | /' "$ERR"; fail=$((fail+1)); fi; }
 
 chk "$(run "$BAD")"      2 "cloud host + no ownership -> BLOCK"
 chk "$(run "$GOOD_OWN")" 0 "cloud host + OWNERSHIP artifact -> PASS"
@@ -112,7 +119,7 @@ chk "$(run "$NO_CLOUD")" 0 "no cloud host -> PASS (attribution not triggered)"
 
 # Denial 3 (LENGTH): a CVSS-header draft with a 37-word Summary is BLOCKED on LENGTH; a <=35-word
 # Summary does NOT trip the LENGTH denial (it may still exit 2 on another denial, but not LENGTH).
-errhas(){ grep -q "$1" /tmp/ag.err && echo yes || echo no; }
+errhas(){ grep -q "$1" "$ERR" && echo yes || echo no; }
 
 # Denial 3b (HYGIENE): a stamp below the title, or a confession section, is blocked as HYGIENE.
 r=$(run "$HYG_STAMP_BODY"); chk "$r" 2 "HYGIENE: Gate: stamp below title -> BLOCK"; chk "$(errhas 'HYGIENE')" yes "  ...and the block is the HYGIENE denial"

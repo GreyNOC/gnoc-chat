@@ -166,7 +166,7 @@ with open(sys.argv[1], encoding="utf-8") as _fh:
     d = json.load(_fh)
 
 # Bugcrowd target categories whose identifier is a HOST. `other` is included on
-# purpose: real programs file wildcard hosts under it (*.app.example.com, *.app.example.com,
+# purpose: real programs file wildcard hosts under it (*.openai.com, *.app.example.com,
 # *.app.example.com all arrive as category="other"). Everything else - android, ios,
 # hardware, ... - is a non-host asset id and is recorded BELOW the OOS divider.
 HOSTLIKE = {"website", "api", "other"}
@@ -362,7 +362,7 @@ open(scope_p, "w", encoding="utf-8").write(nl.join(L) + nl)
 
 # --- WILDCARD-SHADOW CHECK -------------------------------------------------------------
 # A target Bugcrowd puts in an inScope=false group can still be a SUBDOMAIN of an
-# in-scope WILDCARD sitting above the divider (program-93 lists `*.app.example.com` in scope
+# in-scope WILDCARD sitting above the divider (program-94 lists `*.app.example.com` in scope
 # and `*.app.example.com` out of scope). Both scope parsers match the wildcard and
 # STOP READING at the divider, so the gate will NOT block that host. That is documented,
 # intentional parser behavior (targets/README.md; the lib_scope demo asserts it), not a

@@ -309,7 +309,7 @@ def _approval_required(name, args, ctx):
 #   - it reads only HIS words for THIS turn (`_turn_text` is set before bot events are prepended), never the
 #     model's, never a directive, never a worker brief;
 #   - the hold phrase must forbid ACTING AS SUCH ("do not do it", "don't run that", "just tell me", "without
-#     running anything", "no lo hagas"); "do not touch program-0, pivot to program-101" is a request, not a hold;
+#     running anything", "no lo hagas"); "do not touch program-0, pivot to program-102" is a request, not a hold;
 #   - a go-word in the same message ("go ahead", "run it", "dale", "I approve") lifts the hold, matched after
 #     the hold phrase itself is cut out so "do not do it" cannot lift itself;
 #   - it holds only ACTING_TOOLS, with the same read exemptions the taint rule uses; every read still runs;

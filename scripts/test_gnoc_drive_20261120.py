@@ -4516,6 +4516,14 @@ class Recall20261123(unittest.TestCase):
         self.assertIn("recall", fit._turn_core("what did we decide about the router last week"))
         self.assertFalse(R.PAST_CHAT.search("make a picture of a cat"))
 
+    def test_a_missing_sessions_directory_is_no_hits_not_a_crash(self):
+        """The functional battery runs on a clean checkout: no sessions dir, no state dir, no sqlite file.
+        Search is a cache over files that may not exist, so it must answer \"no past chat\" rather than raise."""
+        import gnoc_recall as R
+        missing = os.path.join(tempfile.mkdtemp(), "sessions")
+        self.assertFalse(os.path.isdir(missing))
+        self.assertEqual(R.search("router password", 5, sessions_dir=missing), [])
+
 
 class DownloadFromChat20261123(unittest.TestCase):
     """the user: "can we give it the capability to download the file from chat? i want to export attachments straight
@@ -5762,7 +5770,7 @@ class ClaimsAgainstReceipts20261125(unittest.TestCase):
 
 
 class GraphqlNotAnEndpoint20261126(unittest.TestCase):
-    """program-78 gnoc run 2026-11-26: graphql field=root went to a docs site 3 times; every answer was HTML."""
+    """program-79 gnoc run 2026-11-26: graphql field=root went to a docs site 3 times; every answer was HTML."""
 
     def test_a_non_graphql_answer_is_remembered_and_refused(self):
         import gnoc_tools.hunt as H
@@ -5789,7 +5797,7 @@ class GraphqlNotAnEndpoint20261126(unittest.TestCase):
 
 
 class HostDownMarkFollowsTheRoute20261126(unittest.TestCase):
-    """program-78 2026-11-26: a worker connected Mullvad, two QA hosts timed out for gnoc chat, and the 15-minute
+    """program-79 2026-11-26: a worker connected Mullvad, two QA hosts timed out for gnoc chat, and the 15-minute
     host-down mark kept refusing them after the tunnel dropped. A mark is only good on the route it was made on."""
 
     def test_a_route_change_lifts_the_mark(self):

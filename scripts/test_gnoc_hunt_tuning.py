@@ -1,6 +1,6 @@
 """Hunt tuning of 2026-10-25 (stdlib unittest, a throwaway ledger, no network).
 
-Measured on the three richest gnoc ledgers before the change: program-101 spent 40 of 84 probes on an invented route
+Measured on the three richest gnoc ledgers before the change: program-102 spent 40 of 84 probes on an invented route
 (app.example.com/api/v1/admin/twin, 403 len=35 every time), two hypotheses PREDICTED that 403, program-0 "proved"
 unauth -> cross-user-read on the prober's own ownerId, three titles were "H5: ..." hops on other hypotheses, and a
 violation of "malformed token accepted" was accepted. These tests pin the gates that refuse each shape and the two
@@ -244,7 +244,7 @@ class DirectivePhases(_Ledger):
 
 class ProofIntegrity(_Ledger):
     """2026-10-25: program-0 E1 'proved' unauth -> cross-user-read with two copies of an 85 KB SPA shell (evidence 200
-    text/html, control 200 within 1% of its length, no claimed byte) and program-101 H2-escalate 'proved' unauth -> ato with a
+    text/html, control 200 within 1% of its length, no claimed byte) and program-102 H2-escalate 'proved' unauth -> ato with a
     403 error_code 40003 as both evidence and control. _proof_shape refuses each shape; heal_proofs re-judges stored
     proofs with today's gates."""
     SHELL = "<!DOCTYPE html><html><head><title>app</title></head><body><div id=root></div>" + "s" * 4000 + "</body></html>"

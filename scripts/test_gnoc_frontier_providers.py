@@ -37,7 +37,7 @@ class TheTable(unittest.TestCase):
 
     def test_urls_land_on_each_labs_chat_endpoint(self):
         want = {"anthropic": "https://api.anthropic.com/v1/messages",
-                "openai": "https://app.example.com/v1/chat/completions",
+                "openai": "https://api.openai.com/v1/chat/completions",
                 "xai": "https://api.x.ai/v1/chat/completions",
                 "meta": "https://api.llama.com/compat/v1/chat/completions",
                 "mistral": "https://api.mistral.ai/v1/chat/completions",
@@ -52,7 +52,7 @@ class TheTable(unittest.TestCase):
 class HostQuirks(unittest.TestCase):
     def test_openai_takes_max_completion_tokens_and_no_temperature(self):
         body = {"model": "gpt-5", "temperature": 0.3, "max_tokens": 100, "messages": []}
-        got = wires.openai_fixups("https://app.example.com/v1/chat/completions", body)
+        got = wires.openai_fixups("https://api.openai.com/v1/chat/completions", body)
         self.assertEqual(got.get("max_completion_tokens"), 100)
         self.assertNotIn("max_tokens", got)
         self.assertNotIn("temperature", got)
@@ -69,7 +69,7 @@ class HostQuirks(unittest.TestCase):
         self.assertEqual(wires.openai_fixups("http://127.0.0.1:8080/v1/chat/completions", body), body)
 
     def test_the_key_check_uses_the_fixups(self):
-        _, body = wires.check_request("openai", "https://app.example.com/v1/chat/completions", "gpt-5")
+        _, body = wires.check_request("openai", "https://api.openai.com/v1/chat/completions", "gpt-5")
         self.assertIn("max_completion_tokens", body)
         self.assertNotIn("max_tokens", body)
 

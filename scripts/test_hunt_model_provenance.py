@@ -19,7 +19,7 @@ DRIFTED = ["ATO (account takeover via PID forgery - reachable unauth)",
 
 class CatastropheProvenance(unittest.TestCase):
     """hunt_model's store is free text an agent TYPED with action=add; it is not derived from
-    TARGET-MODEL.md. On 2026-10-25 program-32' stored list carried program-101 vocabulary ("admin twin")
+    TARGET-MODEL.md. On 2026-10-25 program-32' stored list carried program-102 vocabulary ("admin twin")
     that leaked in from a hunt running at the time, and asked for the catastrophes "in the program's
     own words" the agent quoted the store and called it the program's words. SPINE 2 wants the
     vendor's own words."""

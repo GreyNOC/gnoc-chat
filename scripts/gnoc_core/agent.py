@@ -3391,10 +3391,10 @@ class Agent:
                     prompt = self._probe_round(prog, prompt)
                 ans = self.turn(prompt)
                 rounds += 1
-                # STUCK DETECTOR (2026-10-23): the same NEXT: line 19 turns in a row on program-101. Three identical NEXT
+                # STUCK DETECTOR (2026-10-23): the same NEXT: line 19 turns in a row on program-102. Three identical NEXT
                 # lines = the plan is not being executed; the next directive carries that fact so the model either
                 # fires the request it keeps promising or changes hypothesis.
-                # THIN-TURN detector (2026-10-23): 17 of 25 ESCALATE turns on program-101 ran ONE tool (a hunt_edge add) and
+                # THIN-TURN detector (2026-10-23): 17 of 25 ESCALATE turns on program-102 ran ONE tool (a hunt_edge add) and
                 # ended; each cost a full prompt for zero probes. A hunting turn that fires fewer than two tools and
                 # no probe gets the next directive prefixed with the fact and the order to probe.
                 t_tools = int(self.s.get("_turn_tools_last") or 0)

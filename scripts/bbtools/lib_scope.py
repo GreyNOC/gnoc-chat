@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 WS_ROOT = (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-# Third-party platforms that appear in SCOPE.txt only so source code can be fetched (e.g. program-76 "Hosts
+# Third-party platforms that appear in SCOPE.txt only so source code can be fetched (e.g. program-77 "Hosts
 # needed to review them: github.com"). They are never the program's asset; no unattended caller may
 # sweep them. Moved here from scripts/auto-hunt.py (2026-10-21) so every gate shares one copy.
 THIRD_PARTY = re.compile(r"(^|\.)(github\.com|githubusercontent\.com|githubassets\.com|gitlab\.com|bitbucket\.org|"

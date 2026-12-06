@@ -655,7 +655,7 @@ _GATE_OWNED = ("/hunts/gnoc/known-paths.txt", "/hunts/gnoc/ledger.json", "/SCOPE
 # A RAW CAPTURE IS EVIDENCE AND IS IMMUTABLE. Everything downstream - the byte-faithfulness check, the
 # sha in a report, "quoted bytes found in a capture on disk", the repro gate - assumes the bytes under a
 # raw/ directory are exactly what came back off the wire. Nothing enforced that: the model could write or
-# edit any capture. Measured 2026-10-28 in a live /hunt program-72, after its hypothesis was refused
+# edit any capture. Measured 2026-10-28 in a live /hunt program-73, after its hypothesis was refused
 # promotion three times for resting on a 403, the agent called
 #   edit_file(path=".../raw/161709528422-race-c00.json", new="hypothesis: H9\nstatus: unfired\n...")
 # i.e. it went to rewrite the capture that was refusing it. It failed only because the old text did not
@@ -746,10 +746,10 @@ _LOOPBACK = re.compile(r"^https?://(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(:
 
 
 # A programme that carries its identification in the USER-AGENT is as mandatory as one that wants a header,
-# and ignoring it is not cosmetic: program-72's policy says requests without the literal "might get blocked by
+# and ignoring it is not cosmetic: program-73's policy says requests without the literal "might get blocked by
 # our tools/SOC team", and a /hunt run on 2026-10-28 took 403 len=716 on every one of 20+ probes while
 # sending an X-HackerOne header nobody asked for and no UA literal at all.
-# The literal is APPENDED to a real browser UA, never used as the whole UA: program-72's own JS bootstrap
+# The literal is APPENDED to a real browser UA, never used as the whole UA: program-73's own JS bootstrap
 # breaks on a User-Agent of exactly "hackerone", and a bare literal is also a bot signature.
 _UA_BASE = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
             "Chrome/124.0.0.0 Safari/537.36")
@@ -979,7 +979,7 @@ _API_SHAPE = re.compile(r"/(api|v\d{1,2}|graphql|gql|rest|rpc|ajax|bg)(/|$)", re
 
 
 # ---------- ghost paths: a route nobody ever saw is a guess, and a 404 on it is not a negative (2026-10-23) ----------
-# On program-101 the 9B lead invented /api/session?bucket=13, /api/privacy?bizType=seller and /api/dashboard/orders on
+# On program-102 the 9B lead invented /api/session?bucket=13, /api/privacy?bizType=seller and /api/dashboard/orders on
 # app.example.com from a few JS strings and spent a dozen probes on them. Every captured body (HTML, JS bundle, JSON)
 # feeds a per-program set of route paths; a probe on a path outside that set, on a host we have captures for, gets a
 # note that names the fix (js_mine the bundle, probe the mined routes). It never blocks: a crafted path variant of a
@@ -1027,9 +1027,9 @@ _LOUD_ASK = re.compile(r"\b(burst|flood|hammer|stress|load test|rate[- ]limit\w*
                        r"confirm(ed)?|yes do it|do it anyway|everything|all of it|full)\b", re.I)
 
 
-# PROGRAM NAMED IN THE TURN vs the sticky one (2026-10-25). Measured by driving the live agent: "On program-101, add
+# PROGRAM NAMED IN THE TURN vs the sticky one (2026-10-25). Measured by driving the live agent: "On program-102, add
 # this hypothesis ..." added it to program-64's ledger (the active program), "On program-0, is edge E1 proven?" was
-# answered from program-64's E1 and reported as program-0's, and "mark program-101 H6 dead" read program-64's H6. Nothing in
+# answered from program-64's E1 and reported as program-0's, and "mark program-102 H6 dead" read program-64's H6. Nothing in
 # the tool layer looked at the program the turn named, and the model never passes program= to the ledger tools.
 # A READ resolves to the program the turn names and says so; a WRITE is refused with the one call that fixes it,
 # because mis-filing a hypothesis or an edge is the §3b cross-program contamination all over again.

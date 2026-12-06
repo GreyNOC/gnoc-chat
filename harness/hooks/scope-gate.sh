@@ -481,7 +481,7 @@ EODENY
   # for the whole session, so a WebFetch read ABOUT a different program - a brand-new
   # pre-intake candidate's own policy page, a CVE advisory, an OSS source file - resolves
   # PROG to whatever is locked and then fails the OOS-host check below, even though the
-  # read has nothing to do with that locked program (observed live: cloudflare, program-90,
+  # read has nothing to do with that locked program (observed live: cloudflare, program-91,
   # program-39 policy reads blocked while the session was locked to program-60). WebFetch is
   # a passive GET + summarize - it cannot submit an exploit payload, run a scan, or mutate
   # target state - so it is not the kind of activity this gate exists to forbid; Bash and
