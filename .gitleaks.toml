@@ -9,6 +9,13 @@ useDefault = true
 
 [allowlist]
 description = "test inputs: fake keys that exist to be redacted"
+# The release's PUBLIC keys in the updater (Ed25519 and ML-DSA-65): published on purpose so an install can check
+# an update, and long enough to look like an API key. Matched on the whole line, so any commit that writes them is
+# covered (the ML-DSA key's first commit, 643f1b9 on 2026-12-04, failed the scan on every PR until this).
+regexTarget = "line"
+regexes = [
+  '''\bRELEASE_(PQ_)?KEY = "[0-9a-f]+"''',
+]
 paths = [
   '''(^|/)test_[^/]*\.(py|sh)$''',
   '''(^|/)fixtures/''',

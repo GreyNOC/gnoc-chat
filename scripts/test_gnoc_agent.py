@@ -10264,6 +10264,14 @@ class TheLeadsReasoningIsADisplaySettingNotAnEffortSetting(unittest.TestCase):
     a Qwen3.5, _think_opt returned effort()["qwen_think"], and that is False at the default medium effort -
     so Ollama was sent think=False and no reasoning ever reached the ticker or the thinking block."""
 
+    def setUp(self):
+        # These tests are about the GPU path. CPU mode reads THIS computer (nvidia-smi, /sys/class/drm), and a CI
+        # runner has no card, so it turned the lead's thinking down there and these failed on every Linux job from
+        # 2026-12-02 (release 2026.12.02.3) while passing on a desktop. The CPU path has tests of its own.
+        _cpu = unittest.mock.patch.dict(os.environ, {"GNOC_CPU_MODE": "off"})
+        _cpu.start()
+        self.addCleanup(_cpu.stop)
+
     def test_the_default_effort_still_does_not_ask_a_worker_for_reasoning(self):
         """The dial is unchanged for workers: their reasoning never reaches a screen."""
         G.EFFORT[0] = "medium"
@@ -10413,6 +10421,12 @@ class TheReasoningRequestIsCheckedOnTheWireNotInTheSource(unittest.TestCase):
     QWEN = "hf.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF:Q4_K_M"
 
     def setUp(self):
+        # These tests are about the GPU path. CPU mode reads THIS computer (nvidia-smi, /sys/class/drm), and a CI
+        # runner has no card, so it turned the lead's thinking down there and these failed on every Linux job from
+        # 2026-12-02 (release 2026.12.02.3) while passing on a desktop. The CPU path has tests of its own.
+        _cpu = unittest.mock.patch.dict(os.environ, {"GNOC_CPU_MODE": "off"})
+        _cpu.start()
+        self.addCleanup(_cpu.stop)
         self.sent = {}
         self.real_open = G.urllib.request.urlopen
         self.real_tick = G.MON.tick
