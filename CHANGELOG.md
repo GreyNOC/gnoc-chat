@@ -17,6 +17,13 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ### Fixed
 
+- `slop-gate.py --selfcheck` could print `ACCEPTANCE: PASS` while its known-good fixture was failing hard checks,
+  and it treated a missing fixture as an ordinary gate result. It now exits non-zero with `FIXTURE MISSING` when
+  the draft, evidence or attachment it needs is absent, and a known-good hard failure always fails the selfcheck.
+- The `N of N runs` check accepted one notes file that repeated the word "run" N times, and it treated any
+  repeated count ("128 of 128 slots") as a run claim. It now matches an actual run claim and requires N distinct
+  numbered run/leg/wire evidence files or run headings, plus the word markers; ordinary prose no longer backs a
+  repeated-run claim. Regression pins: `scripts/test_slop_gate.py` (12 tests).
 - `/hf clone`, `/hf search` and `/hf files` were refused with "offline mode" on any computer without the `claude`
   command installed, and `/offline off` could not clear it. They now check only the real network switch, and the
   refusal names the one that is on (`/offline`, `GNOC_OFFLINE` or `/privacy local-only`).
