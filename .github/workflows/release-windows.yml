@@ -1,5 +1,6 @@
 # The signed Windows release: gnoc-chat-<version>-setup.exe, gnoc-chat-<version>-portable.exe, the zip and
-# SHA256SUMS.txt, attached to the GitHub release of the tag.
+# SHA256SUMS-windows.txt, attached to the GitHub release of the tag. Its own name, because the release also
+# carries the signed packages' SHA256SUMS.txt, and an upload with --clobber replaced that one (v2026.12.06).
 #
 # Runs when a tag v* is pushed, or by hand (Actions > Release (Windows) > Run workflow), which builds and keeps the
 # files as an artifact without publishing anything. Signing switches on by itself once a certificate is configured;
@@ -81,5 +82,5 @@ jobs:
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
-          gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 || gh release create "$TAG" -R "$REPO" --draft --title "gnoc chat $TAG" --notes "Windows: download gnoc-chat-*-setup.exe (installer) or gnoc-chat-*-portable.exe (no install). Checksums in SHA256SUMS.txt. Unsigned builds: Windows SmartScreen asks once, choose More info > Run anyway."
+          gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 || gh release create "$TAG" -R "$REPO" --draft --title "gnoc chat $TAG" --notes "Windows: download gnoc-chat-*-setup.exe (installer) or gnoc-chat-*-portable.exe (no install). Checksums in SHA256SUMS-windows.txt. Unsigned builds: Windows SmartScreen asks once, choose More info > Run anyway."
           gh release upload "$TAG" -R "$REPO" --clobber dist/*

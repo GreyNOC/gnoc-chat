@@ -182,7 +182,7 @@ jobs:
           path: |
             dist/*.exe
             dist/*-windows.zip
-            dist/SHA256SUMS.txt
+            dist/SHA256SUMS-windows.txt
           retention-days: 14
 
   secrets:

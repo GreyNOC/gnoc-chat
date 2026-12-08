@@ -837,7 +837,8 @@ menu shortcut and the folder `%LOCALAPPDATA%\gnoc-chat`, and run the lines above
 
 ## Check your download
 
-Each release ships a `SHA256SUMS.txt`. Compare it with your file:
+Each release ships a `SHA256SUMS.txt` (and `SHA256SUMS-windows.txt` for the Windows installer and
+portable `.exe`). Compare it with your file:
 
 ```bash
 sha256sum gnoc-chat-*-linux.tar.gz          # Linux

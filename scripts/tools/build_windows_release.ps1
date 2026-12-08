@@ -7,7 +7,7 @@
 #   gnoc-chat-<version>-setup.exe      the installer: per-user, no admin, Start menu, `gnoc` command, uninstaller
 #   gnoc-chat-<version>-portable.exe   one file, nothing installed: double-click opens gnoc chat
 #   gnoc-chat-<version>-windows.zip    the source package (install-windows.cmd), which `gnoc update` uses
-#   SHA256SUMS.txt
+#   SHA256SUMS-windows.txt
 # Both .exe files carry their own Python with every package installed: the user needs nothing beforehand.
 # Every program of ours is signed by scripts/tools/sign_windows.ps1 when a certificate is configured
 # (-RequireSigned makes a missing certificate an error, for real releases).
@@ -152,8 +152,8 @@ if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)" }
 
 # --- 6. Checksums --------------------------------------------------------------------------------------------------
 Step "Checksums"
-$sums = Get-ChildItem $Out -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name | ForEach-Object {
+$sums = Get-ChildItem $Out -File | Where-Object { $_.Name -ne 'SHA256SUMS-windows.txt' } | Sort-Object Name | ForEach-Object {
     "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
-$sums | Set-Content (Join-Path $Out 'SHA256SUMS.txt') -Encoding ASCII
+$sums | Set-Content (Join-Path $Out 'SHA256SUMS-windows.txt') -Encoding ASCII
 $sums | ForEach-Object { Write-Host "  $_" }
 Get-ChildItem $Out -File | ForEach-Object { Write-Host ("  {0,-45} {1,8:N1} MB" -f $_.Name, ($_.Length / 1MB)) }
