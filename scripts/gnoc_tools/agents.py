@@ -746,17 +746,30 @@ def bot_events_since(session):
 
 
 def _bot_slots():
-    """The GPUs a fan-out can use: the laptop worker, plus the desktop's lead model when the desktop is up
-    (the lead is blocked waiting on the fan_out result anyway, so its GPU is free). Split mode is one slot pair."""
+    """The GPUs a fan-out can use: the laptop worker, the desktop's lead model when the desktop is up (the lead
+    is blocked waiting on the fan_out result anyway, so its GPU is free), and every enrolled compute node that
+    offers a chat model (gnoc nodes). Split mode is one slot pair."""
     (
         _slot_answers, dim, orange, resolve, say,
     ) = bind(
         "_slot_answers", "dim", "orange", "resolve", "say",
     )
-    slots = [resolve("worker")]
+    worker = resolve("worker")
+    slots = [worker]
     lead = resolve("lead")
     if lead[1] in ("desktop", "split") and lead not in slots:
         slots.append(lead)
+    # Inference-only offload: the child's model calls run on the node, while its tools still run here. Imported
+    # lazily because gnoc_nodes imports llm_endpoints/gnoc_engine, and a plain single-machine chat must not pay for
+    # that (or fail) when the mesh module is absent.
+    try:
+        import gnoc_nodes
+        for model, node in gnoc_nodes.worker_slots(worker[0]):
+            slot = (model, node)
+            if slot not in slots:
+                slots.append(slot)
+    except Exception:  # noqa: BLE001 - a mesh problem must never take the local fan-out down
+        pass
     live = [s for s in slots if _slot_answers(*s)]
     if live:
         return live

@@ -84,6 +84,20 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   server cannot run (for example a small drafter file saved under a big model's name) is reported with the server's
   own words, and setup exits 1 so you pick another with `gnoc setup --force`. `--no-check` skips the load.
 
+### Compute mesh
+
+- New `gnoc nodes`: an explicit, timeout-bounded probe of this computer's private IPv4 subnet for gnoc engines
+  and Ollama servers; a validated node registry; a one-paste, no-sudo bootstrap that installs the engine and the
+  right llama.cpp build on another Linux/macOS/WSL machine; and role/fan-out routing to the enrolled hardware.
+  Inference is offloaded; files, tools, approvals and scope checks stay on this computer.
+- Enrolled nodes join `llm_endpoints.HOSTS`, so `model@node`, `gnoc models --on node`, `gnoc nodes offload` and
+  the existing fallback behaviour work together. `fan_out`/`team` add one worker slot per answering node that
+  has a chat model.
+- Every active part (`discover`, `bootstrap`, `add`, `remove`, `test`, `offload`) asks for approval from the chat
+  even under `/auto` or `-s-p`; `status` and `slots` stay read-only. Public addresses, oversized scans, loopback
+  nodes and hand-edited records pointing at the internet are refused. Keys stay in the owner-only
+  `host-keys.json`, never in `nodes.json`.
+
 ### Privacy
 
 - `/privacy local-only` now also stops a running gateway (no replies, progress edits or approval prompts are

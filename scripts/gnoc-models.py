@@ -69,10 +69,13 @@ HOSTS = {"local": os.environ.get("GNOC_LOCAL_OLLAMA", "127.0.0.1:11434"),
          "desktop": os.environ.get("GNOC_DESKTOP_OLLAMA", "")}
 try:   # a phone on USB (gnoc phone setup) is a host too: --on phone
     import llm_endpoints as _hosts
-    if _hosts.HOSTS.get("phone"):
-        HOSTS["phone"] = _hosts.HOSTS["phone"]
-    if not HOSTS.get("desktop") and _hosts.HOSTS.get("desktop"):
-        HOSTS["desktop"] = _hosts.HOSTS["desktop"]     # a second computer saved by gnoc setup
+    for _name, _addr in _hosts.HOSTS.items():
+        if _name == "local":
+            continue
+        if _addr and (not HOSTS.get(_name) or _name not in ("desktop", "phone")):
+            # desktop/phone keep their explicit variables above; every enrolled compute node (gnoc nodes add)
+            # arrives from llm_endpoints.HOSTS, so --on <node> and model@<node> work here unchanged.
+            HOSTS[_name] = _addr
 except Exception:  # noqa: BLE001
     pass
 ON = "local"           # set by --on desktop in main()
@@ -474,14 +477,18 @@ def cmd_use(role, model):
     r[role] = model if ON == "local" else f"{model}@{ON}"
     save_roles(r)
     if role == "hunter" and os.path.isfile(HUNTER_MD):
-        pname = "ollamaoc" if ON == "local" else "ollamadesk"
+        # One provider per machine. `ollamadesk` was hard-coded for every remote, so a second node overwrote the
+        # desktop provider and OpenCode hunted with a stale baseURL.
+        pname = "ollamaoc" if ON == "local" else ("ollamadesk" if ON == "desktop" else "gnoc_" + ON.replace("-", "_"))
+        label = ("this computer" if ON == "local" else
+                 "Desktop Ollama (reverse SSH tunnel)" if ON == "desktop" else f"{ON} gnoc engine")
         md = open(HUNTER_MD).read()
         open(HUNTER_MD, "w").write(re.sub(r"(?m)^model: .*$", f"model: {pname}/{model}", md, count=1))
         cfg = json.load(open(OC_CFG))
         provs = cfg.setdefault("provider", {})
-        if pname not in provs:  # the desktop provider = a copy of the laptop one pointed at the tunnel
+        if pname not in provs:  # a remote provider = a copy of the laptop one pointed at that machine
             base = json.loads(json.dumps(provs.get("ollamaoc", {"npm": "@ai-sdk/openai-compatible", "options": {}})))
-            base["name"] = "Desktop Ollama (reverse SSH tunnel)"
+            base["name"] = label
             base.setdefault("options", {})["baseURL"] = "http://" + HOST + "/v1"
             base["models"] = {}
             provs[pname] = base
@@ -491,7 +498,7 @@ def cmd_use(role, model):
             json.dump(cfg, f, indent=2)
     _log_change("role", detail=f"{role} -> {r[role]}")
     print(f"{role} -> {r[role]}" + ("  (next orch-bot tick)" if role == "brain" else "")
-          + ("  (falls back to the laptop model while the desktop is off)" if ON != "local" else ""))
+          + ("  (falls back to this computer's model while that machine is off)" if ON != "local" else ""))
 
 
 LAB = os.path.join(WS, "scripts", "model-lab", "lab.py")

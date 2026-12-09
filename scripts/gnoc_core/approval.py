@@ -162,7 +162,11 @@ def _queue_approval(ctx, name, args):
 
 
 # a shell command that reaches the link key, the link/desktop modules or the input script: driving a machine by hand
+# `gnoc nodes discover|bootstrap|add|remove|test|offload` is the same kind of surface: an active LAN probe, an
+# enrollment, a key write or a role change. It asks every time, /auto and -s-p included. Read-only `status` and
+# `slots` stay unforced.
 _DRIVES_A_MACHINE = re.compile(r"gnoc_link|gnoc_desktop|gnoc_input|gnoc_kwin|gnoc_link_ed25519|gnoc_known_hosts|"
+                               r"gnoc_nodes|gnoc nodes\s+(?:discover|bootstrap|add|remove|test|offload)|"
                                r"orch/links\.json")
 
 

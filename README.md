@@ -681,6 +681,16 @@ once a day by itself. If that computer is off, gnoc falls back to a model on thi
 firewall accept the port (11434) from this computer only. An Ollama there still works: make it
 listen on the network and leave the key empty.
 
+**Use every computer on the LAN.** `gnoc nodes` finds the model servers on your private network, gives
+you one command to paste on a machine that does not have gnoc's engine yet (it installs the engine and the
+right llama.cpp build for that GPU, with no sudo), and remembers the result behind its share key. Then
+`gnoc models pull <owner/repo> --on <node>` puts a model there, `gnoc nodes offload worker <node>` makes it
+the worker, and `gnoc nodes slots` shows the extra fan-out slots. Discovery is an explicit, timeout-bounded
+probe of a private IPv4 subnet; it sends no credentials, never logs in, and never runs at startup. This is
+inference offload only: files, tools and approvals stay on this computer. Devices that cannot run Python
+3.10+ (a coffee maker, a fridge) can be seen but cannot be a node. Full reference:
+[docs/GNOC-NODES.md](docs/GNOC-NODES.md).
+
 **See and drive its desktop (Linux).** `gnoc link` shows a block to paste on the other Linux
 computer. That block installs an ssh server, trusts one key from your local network only, and gives
 the desktop user mouse and keyboard access. Then `gnoc link add <name> user@address` registers it.

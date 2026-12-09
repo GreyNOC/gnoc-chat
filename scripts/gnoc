@@ -213,6 +213,9 @@
                             unit tests over scripts/gnoc and scripts/gnoc_*.py; run after another session's edits
   gnoc link [add <name> <user@ip> | test | list | remove]   link another Linux machine on this LAN; bare
                             `gnoc link` prints the block to paste on that machine and walks you through it
+  gnoc nodes [status|discover|bootstrap|add|test|remove|offload|slots]   find and use local compute (GPU or
+                            CPU) on this LAN: discover private subnets, enroll a keyed gnoc engine, aggregate
+                            hardware/models, route roles with offload, and add fan-out worker slots
   gnoc chat --simple ["q"]  the old read-only status Q&A (one local model, no tools)
   gnoc split [status|up [model]|down|restart-remote]  ONE model across BOTH GPUs (laptop + desktop over llama.cpp RPC):
                             up loads Qwen3.6-35B split ~2:1 desktop:laptop; gnoc chat then runs lead AND worker
@@ -5394,6 +5397,7 @@ COMMANDS = ["setup", "privacy", "engine", "pair", "gateway", "split", "chair", "
             "econ",  # ECON: the proof market (scripts/gnoc_economy.py)
             "line",  # LINE: the nine-station production line (scripts/gnoc_line.py)
             "link", "agents",  # link another Linux machine on the LAN (gnoc chat can drive it after GreyNOC approves)
+            "nodes",  # compute mesh: private-LAN discovery, keyed inference offload, fan-out slots
             "video",  # VIDEO: course/marketing/evidence video front door (do_video)
             "export"]  # EXPORT: trajectories for training, redacted by default (scripts/gnoc_trajectories.py)
 
@@ -5589,6 +5593,8 @@ QUICK_HELP = """gnoc chat - a local AI agent for code, security and your own mac
                             runs models (<model>@phone): gnoc phone setup walks through it
   gnoc link [add|test|list|remove]   (Linux) let the chat see and drive another Linux computer's desktop,
                             only after you approve each time
+  gnoc nodes [status|discover|bootstrap|add|test|remove|offload|slots]   find local machines, install the
+                            engine on one with a one-paste block, and use their GPUs/CPUs for inference
   gnoc update [--check]     download, verify and install the newest release
   gnoc update --auto on     install each new release by itself when gnoc starts (off turns it off)
   gnoc doctor               check this install: Python, its environment, the model, updates, config files
@@ -5628,6 +5634,7 @@ def main(argv):
         "chair": lambda: os.execv(sys.executable, [sys.executable, os.path.join(WS, "scripts/gnoc-chair.py")] + args),
         "dash": lambda: os.execv(sys.executable, [sys.executable, os.path.join(WS, "scripts/gnoc-dashboard.py")] + args),
         "link": lambda: os.execv(sys.executable, [sys.executable, os.path.join(WS, "scripts/gnoc_link.py")] + args),
+        "nodes": lambda: os.execv(sys.executable, [sys.executable, os.path.join(WS, "scripts/gnoc_nodes.py")] + args),
         "agents": lambda: os.execv(sys.executable, [sys.executable, os.path.join(WS, "scripts/gnoc_agents_ui.py")] + args),
         "qaqc": lambda: os.execv(sys.executable, [sys.executable, os.path.join(WS, "scripts/gnoc-qaqc.py")] + args),
         "leads": lambda: os.execv(sys.executable, [sys.executable, os.path.join(WS, "scripts/gnoc-leads.py")] + args),

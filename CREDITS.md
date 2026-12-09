@@ -45,5 +45,9 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
   rules, helpers that keep what they found on a timeout, a task cap per `delegate`, one run for a call repeated in
   a step, and an empty web search that says why.
 
+- Compute nodes (`compute-nodes`, 2026-12-08): private-LAN discovery, validated node registry, one-paste
+  engine/GPU bootstrap, model-role offload and fan-out slots. See `docs/plans/compute-nodes.md` and
+  `docs/GNOC-NODES.md`.
+
 Design ideas for the Hermes-parity work were taken from the documentation and source of Nous Research's Hermes
 Agent (MIT). No Hermes code was copied.

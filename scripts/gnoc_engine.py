@@ -2756,15 +2756,23 @@ def version():
 
 def machine():
     """What this computer can hold and run, for a gnoc on another computer that is choosing where a model should
-    be downloaded (gnoc models pull, GET /api/machine). Sizes in bytes; 0 means not known."""
+    be downloaded (gnoc models pull, GET /api/machine). Sizes in bytes; 0 means not known. The extra fields are
+    the LAN compute-mesh inventory (`gnoc nodes`): CPU count, architecture, load, and the llama.cpp build, so a
+    controller can show what each machine is without a second round of calls."""
     kind, vram = gpu()
     free = 0
     with contextlib.suppress(OSError):
         os.makedirs(MODELS, exist_ok=True)
         free = shutil.disk_usage(MODELS).free
+    load1 = 0.0
+    with contextlib.suppress(OSError, AttributeError):
+        load1 = float(getattr(os, "getloadavg")()[0])
     return {"engine": "gnoc", "version": VERSION, "name": platform.node(), "os": sys.platform,
             "android": bool(on_android()), "gpu": kind, "vram": int(vram or 0), "ram": int(ram_bytes()),
-            "disk_free": int(free), "llama_cpp": bool(server_path()), "models": len(models())}
+            "disk_free": int(free), "llama_cpp": bool(server_path()), "models": len(models()),
+            "cpu_count": int(os.cpu_count() or 0), "arch": platform.machine(),
+            "load1": round(load1, 2), "variant": str(build_info().get("variant") or ""),
+            "release": _release_version()}
 
 
 # ------------------------------------------------------------------ HTTP

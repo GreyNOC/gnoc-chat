@@ -67,6 +67,41 @@ for _k, _v in _saved_hosts().items():
 ENGINE_BESIDE_OLLAMA = "127.0.0.1:11439"
 
 
+def _mesh_hosts():
+    """The compute nodes enrolled with `gnoc nodes add`, validated by gnoc_mesh before they get here. Imported
+    lazily because gnoc_mesh is the stdlib-only module this file can load at startup without a cycle."""
+    try:
+        import gnoc_mesh
+        return gnoc_mesh.node_hosts()
+    except Exception:  # noqa: BLE001 - an install without the module keeps its old two-machine behaviour
+        return {}
+
+
+for _k, _v in _mesh_hosts().items():
+    HOSTS.setdefault(_k, _v)   # an environment or saved host of the same name wins
+
+
+def reload_hosts():
+    """Re-read hosts.json and nodes.json into HOSTS. Called after `gnoc nodes add/remove` in the same process; a
+    long-lived chat picks the new list up on its next start."""
+    saved = _saved_hosts()
+    for key, env in (("local", "GNOC_LOCAL_OLLAMA"), ("desktop", "GNOC_DESKTOP_OLLAMA"),
+                     ("phone", "GNOC_PHONE_OLLAMA")):
+        if os.environ.get(env):
+            HOSTS[key] = _hostport(os.environ[env])
+        elif saved.get(key):
+            HOSTS[key] = saved[key]
+    for key in [k for k in HOSTS if k not in ("local", "desktop", "phone")]:
+        del HOSTS[key]
+    HOSTS.update(_mesh_hosts())
+    return HOSTS
+
+
+def mesh_hosts():
+    """The enrolled compute nodes, in name order. These are the hosts fan-out can add as worker slots."""
+    return {k: v for k, v in sorted(HOSTS.items()) if k not in ("local", "desktop", "phone") and v}
+
+
 # The keys of paired gnoc engines on other computers (gnoc pair <address> <key>), by host:port. Owner-only file.
 # GNOC_DESKTOP_KEY wins for the desktop's address. Every urllib request this process makes to one of those addresses
 # carries "Authorization: Bearer <key>" (a urllib handler below), so no call site has to remember it.
@@ -323,8 +358,8 @@ def roles():
 
 
 def multi_machine():
-    """True when a second machine is set up (the operator's linked desktop, or one saved by `gnoc setup`)."""
-    return bool(HOSTS.get("desktop"))
+    """True when another machine is set up (a linked desktop, `gnoc setup`, or an enrolled compute node)."""
+    return any(v for k, v in HOSTS.items() if k != "local")
 
 
 def host_label(host):
