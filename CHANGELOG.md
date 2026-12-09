@@ -84,6 +84,21 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   server cannot run (for example a small drafter file saved under a big model's name) is reported with the server's
   own words, and setup exits 1 so you pick another with `gnoc setup --force`. `--no-check` skips the load.
 
+### Scope legs (dev-IdP federation)
+
+- New operator-owned `targets/<program>/LEG-ALLOW.tsv`: an exact host, method list, expiry and purpose
+  row that only an explicit `leg=<id>` tool argument may use. The normal `program_allows` gate never
+  reads it; NOSCOPE, internal-IP and third-party refusals are never overridden, and the file is
+  write-denied and `_GATE_OWNED`, so a model cannot grant itself a host.
+- `http_request`/`_send` stop redirects by default: an in-scope 303 is captured with its `Location`
+  instead of being followed to an off-scope IdP. `browser` leg mode permits only the exact leg hosts
+  and methods, blocks every other off-scope request, and refuses to forward a saved program identity.
+- `HUNT_TARGET` now wins over a resumed programme in the chat context, the app's own scripts stay
+  ahead of a legacy workspace's copy on `sys.path`, and prose punctuation around a leg id is cleaned
+  before the exact-row lookup.
+- The dev-IdP runbook is corrected to the collector login endpoints and records the HCA/aptia/CBRE/
+  Galileo negatives plus the HISA registration-portal lead.
+
 ### Compute mesh
 
 - New `gnoc nodes`: an explicit, timeout-bounded probe of this computer's private IPv4 subnet for gnoc engines
