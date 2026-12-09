@@ -199,9 +199,9 @@ def _selfcheck():
     # an empty-body 200 is not a lead
     assert classify({"status": 200, "len": 0, "ctype": "application/json", "body": ""}, r404) == "PUBLIC-DATA"
     # nonsense sibling mutates only the last segment
-    assert nonsense_sibling("https://x.com/api/users/42").rsplit("/", 1)[0] == "https://x.com/api/users"
+    assert nonsense_sibling("https://example.com/api/users/42").rsplit("/", 1)[0] == "https://example.com/api/users"
     # bypass ladder generates path + header + method variants
-    v = bypass_variants("https://x.com/admin/panel")
+    v = bypass_variants("https://example.com/admin/panel")
     labels = [l for l, _, _, _ in v]
     assert any(l == "path:trailing-slash" for l in labels) and any(l == "method:PUT" for l in labels)
     xo = [h for l, m, u, h in v if l == "hdr:x-original-url"][0]

@@ -52,6 +52,9 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
   `LEG-ALLOW.tsv` read only by an explicit `leg=` argument, redirects off by default so an in-scope 303
   is captured instead of followed off programme, and a browser leg that blocks every other off-scope
   request and never forwards a program identity. See `docs/plans/devidp-scope-leg.md`.
+- Release gate (`main`, 2026-12-09): exact public xAI and X endpoint exemptions in the release builder's
+  leak gate, and generic host fixtures moved to `example.com`, so the 2026.12.09 public tree packages
+  without weakening the engagement-host check.
 
 Design ideas for the Hermes-parity work were taken from the documentation and source of Nous Research's Hermes
 Agent (MIT). No Hermes code was copied.

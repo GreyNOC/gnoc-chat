@@ -980,9 +980,9 @@ class Modes(Tmp):
 
     def test_prod_leg(self):
         chain = [{"id": "E1", "status": "proven", "evidence": "a"}]
-        ok, _ = MODES.prod_leg(chain, lambda p: ({"request": {"url": "https://uat.x.com/"}}, ""))
+        ok, _ = MODES.prod_leg(chain, lambda p: ({"request": {"url": "https://uat.example.com/"}}, ""))
         self.assertFalse(ok)
-        ok, _ = MODES.prod_leg(chain, lambda p: ({"request": {"url": "https://x.com/"}}, ""))
+        ok, _ = MODES.prod_leg(chain, lambda p: ({"request": {"url": "https://example.com/"}}, ""))
         self.assertTrue(ok)
 
     def test_env_of_sees_numbered_and_hyphenated_env_labels(self):
@@ -1160,7 +1160,7 @@ class Dedup(Tmp):
     def test_bad_terms_and_program(self):
         self.assertEqual(D.check("gatewayco", None)[0], 0)
         self.assertEqual(D.check("gatewayco", ["ab", None, 3])[0], 0)
-        self.assertEqual(D.check("", "x.com")[0], 0)
+        self.assertEqual(D.check("", "example.com")[0], 0)
         self.assertEqual(D.check("../..", "etc passwd")[0], 0)
         self.assertIn("not a program handle", D.program_summary("../x"))
 

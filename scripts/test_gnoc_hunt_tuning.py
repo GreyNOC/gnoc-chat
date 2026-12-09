@@ -257,7 +257,7 @@ class ProofIntegrity(_Ledger):
         return H.load(PROG)["edges"][-1]["status"]
 
     def test_a_crown_proof_without_a_terminal_byte_is_not_proven(self):
-        ev = self.capture("pos", "https://t/api/orders/2", 200, '{"id":2,"email":"b@x.com"}')
+        ev = self.capture("pos", "https://t/api/orders/2", 200, '{"id":2,"email":"b@example.com"}')
         out = self.proven(ev)
         self.assertNotIn("[proven]", out)
         # the proof gate drops it to lead, and the existing crown lead gate (a crown lead names its byte) one more
@@ -278,18 +278,18 @@ class ProofIntegrity(_Ledger):
         self.assertEqual(self.status(), "hypothesized")
 
     def test_a_control_that_answers_the_same_is_stored_as_lead(self):
-        body = '{"id":2,"email":"b@x.com","orders":[' + "1," * 200 + '1]}'
+        body = '{"id":2,"email":"b@example.com","orders":[' + "1," * 200 + '1]}'
         ev = self.capture("pos", "https://t/api/orders/2", 200, body)
-        ctl = self.capture("neg", "https://t/api/orders/2?as=anon", 200, body.replace("b@x.com", "c@x.com"))
-        out = self.proven(ev, mc='"email":"b@x.com"', ctl=ctl)
+        ctl = self.capture("neg", "https://t/api/orders/2?as=anon", 200, body.replace("b@example.com", "c@example.com"))
+        out = self.proven(ev, mc='"email":"b@example.com"', ctl=ctl)
         self.assertIn("stored as LEAD, not proven", out)
         self.assertIn("shows no boundary", out)
         self.assertEqual(self.status(), "lead")
 
     def test_a_real_proof_is_stored_proven(self):
-        ev = self.capture("pos", "https://t/api/orders/2", 200, '{"id":2,"email":"b@x.com","street":"B-street-42"}')
+        ev = self.capture("pos", "https://t/api/orders/2", 200, '{"id":2,"email":"b@example.com","street":"B-street-42"}')
         ctl = self.capture("neg", "https://t/api/orders/2", 403, '{"error":"forbidden"}')
-        out = self.proven(ev, mc='"email":"b@x.com"', ctl=ctl)
+        out = self.proven(ev, mc='"email":"b@example.com"', ctl=ctl)
         self.assertIn("[proven]", out)
         self.assertNotIn("no negative control", out)
         self.assertEqual(self.status(), "proven")
@@ -297,13 +297,13 @@ class ProofIntegrity(_Ledger):
         # in the 2026-11-22 bug-bounty drive; this used to pass on check_evidence alone)
         txt = os.path.join(self.tmp, "targets", PROG, "hunts", "lane", "raw", "notes.txt")
         with open(txt, "w") as f:
-            f.write("email b@x.com")
-        ok, why = H._proof_shape(txt, None, "b@x.com", "cross-user-read")
+            f.write("email b@example.com")
+        ok, why = H._proof_shape(txt, None, "b@example.com", "cross-user-read")
         self.assertFalse(ok)
         self.assertIn("not a raw JSON ca", why)
 
     def test_heal_proofs_demotes_a_planted_bogus_proof_and_keeps_a_good_one(self):
-        good = self.capture("pos", "https://t/api/orders/2", 200, '{"id":2,"email":"b@x.com"}')
+        good = self.capture("pos", "https://t/api/orders/2", 200, '{"id":2,"email":"b@example.com"}')
         gctl = self.capture("neg", "https://t/api/orders/2", 403, '{"error":"forbidden"}')
         shell = self.capture("shell", "https://t/oauth/callback", 200, self.SHELL)
         sctl = self.capture("shell2", "https://t/oauth/callback", 200, self.SHELL[:-20] + "</body></html>")
@@ -314,7 +314,7 @@ class ProofIntegrity(_Ledger):
             d["edges"] += [dict(base, id="E1", to="cross-user-read", status="proven", evidence=shell,
                                 must_contain="", control=sctl),
                            dict(base, id="E2", to="cross-user-read", status="proven", evidence=good,
-                                must_contain='"email":"b@x.com"', control=gctl),
+                                must_contain='"email":"b@example.com"', control=gctl),
                            dict(base, id="E3", to="ato", status="proven", evidence=r403, must_contain="",
                                 control=r403),
                            dict(base, id="E4", to="ws-access", status="proven", evidence=shell + ".gone",

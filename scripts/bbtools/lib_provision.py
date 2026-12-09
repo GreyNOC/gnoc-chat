@@ -614,17 +614,17 @@ def _selfcheck():
             return _FR()
 
     class _FakeInbox:
-        addr = "fake@x.com"
+        addr = "fake@example.com"
         token = "T"
 
         def wait_for(self, pred, timeout=0):
-            m = {"text": "confirm https://x.com/verify?token=abc123 your code 654321", "html": []}
+            m = {"text": "confirm https://example.com/verify?token=abc123 your code 654321", "html": []}
             return m if pred(m) else None
 
-    r = simple_register("https://x.com/register", session=_FakeSess(), inbox=_FakeInbox())
-    assert r["verify_link"] == "https://x.com/verify?token=abc123", r["verify_link"]
+    r = simple_register("https://example.com/register", session=_FakeSess(), inbox=_FakeInbox())
+    assert r["verify_link"] == "https://example.com/verify?token=abc123", r["verify_link"]
     assert r["verify_status"] == 200 and r["verify_code"] == "654321", r
-    assert _FakeSess.got == "https://x.com/verify?token=abc123", "verify link not followed"
+    assert _FakeSess.got == "https://example.com/verify?token=abc123", "verify link not followed"
 
     # browser_register field-planning heuristic (pure, the load-bearing logic)
     fs = [
@@ -717,7 +717,7 @@ def _selfcheck():
     _mod.save_account = _fake_save
     _orig_TI = _mod.TempInbox
     class _FTI:
-        addr = "role@x.com"; token = "T3"
+        addr = "role@example.com"; token = "T3"
         def __init__(self): pass
     _mod.TempInbox = _FTI
     try:
@@ -739,7 +739,7 @@ def _selfcheck():
 
     # provision_pair_browser roles length mismatch raises
     try:
-        provision_pair_browser("_h", "https://x.com/signup", roles=("a",))
+        provision_pair_browser("_h", "https://example.com/signup", roles=("a",))
         assert False, "should have raised ValueError"
     except ValueError:
         pass

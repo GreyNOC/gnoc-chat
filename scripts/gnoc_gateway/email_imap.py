@@ -65,7 +65,7 @@ class Email(Adapter):
 
     def authenticated(self, msg, addr):
         domain = addr.rsplit("@", 1)[-1].lower()
-        end = r"(?=[\s;)]|$)"     # x.com must not match header.from=x.com.attacker.example
+        end = r"(?=[\s;)]|$)"     # example.com must not match header.from=example.com.attacker.example
         for h in msg.get_all("Authentication-Results") or []:
             text = " ".join(str(h).split()).lower()
             sid = text.split(";", 1)[0].strip().split(" ")[0] if text else ""

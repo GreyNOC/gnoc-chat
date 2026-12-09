@@ -159,7 +159,7 @@ def _selfcheck():
     # storage_state cookie load
     import tempfile
     f = tempfile.NamedTemporaryFile(delete=False, suffix=".json").name
-    json.dump({"cookies": [{"name": "sid", "value": "V", "domain": "x.com", "path": "/"}]}, open(f, "w"))
+    json.dump({"cookies": [{"name": "sid", "value": "V", "domain": "example.com", "path": "/"}]}, open(f, "w"))
     try:
         s = session_from_state(f)
         assert s.cookies.get("sid") == "V", "state cookie load"

@@ -276,7 +276,7 @@ class UnfiredKnownRoutes(unittest.TestCase):
         self.assertEqual(hosts, ["api.acmeprog.com", "console.acmeprog.com", "claude.ai"])
 
     def test_parse_scope_rows_lose_their_equals_prefix(self):
-        with mock.patch("bbtools.lib_scope.parse_scope", return_value=["=api.acmeprog.com", "=claude.ai", "*.x.com"]):
+        with mock.patch("bbtools.lib_scope.parse_scope", return_value=["=api.acmeprog.com", "=claude.ai", "*.example.com"]):
             self.assertEqual(B.scope_hosts("acmeprog"), ["api.acmeprog.com", "claude.ai"])
 
     def test_scope_hosts_reads_the_url_row_shape_and_docs_sort_last(self):

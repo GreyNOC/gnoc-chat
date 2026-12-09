@@ -51,7 +51,7 @@ def t_recon(ctx, domain, crawl=None, program=None):
     program = program or ctx.program
     if not program:
         return "no active program: call set_program first, or pass program=<handle>"
-    # 'https://www.x.com/path' or 'x.com:443' meant the domain x.com / www.x.com
+    # 'https://www.example.com/path' or 'example.com:443' meant the domain example.com / www.example.com
     domain = re.sub(r"^[a-z]+://", "", str(domain or "").strip().lower()).split("/")[0].split(":")[0].rstrip(".")
     if not domain or "." not in domain:
         return "bad arguments: recon needs domain=<an in-scope domain like api.example.com>"
