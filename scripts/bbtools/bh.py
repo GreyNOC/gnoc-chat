@@ -129,6 +129,7 @@ def req(
     scope_file: str | None = None,
     via: str = "auto",
     waf_evade: bool = False,
+    allow_redirects: bool = True,
 ) -> dict:
     """Scope-gated HTTP request with automatic Burp routing.
 
@@ -142,6 +143,8 @@ def req(
         headers:    Extra request headers.
         scope_file: Path to SCOPE.txt; raises OutOfScope if host not in scope.
         via:        Routing: "auto" (default), "burp" (force), "direct" (JA3-walled).
+        allow_redirects: Follow 3xx responses. A caller with a scope_file should pass
+                    False unless every hop is checked: the gate sees only the first host.
         waf_evade:  When True, if the response is 403/406/429 or a WAF challenge page,
                     automatically call lib_wafmutate.spray() to find a passing mutation
                     and return the first PASSING variant's response instead. The returned
@@ -194,7 +197,7 @@ def req(
         if inner is not None:
             inner.proxies = {"http": sess.egress, "https": sess.egress}
 
-    kw: dict = {}
+    kw: dict = {"allow_redirects": bool(allow_redirects)}
     if headers:
         kw["headers"] = headers
     if body is not None:

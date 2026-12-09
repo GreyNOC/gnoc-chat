@@ -8449,7 +8449,9 @@ class DefendAndScanGate20261024(unittest.TestCase):
             # tool a reading turn does not use is pushed out. The pins above still hold.
             # 2026-11-26: the Hermes-parity port added load_skill and propose_skill (skills, phase 3), two more
             # genuine capabilities; a reading turn that names no skill loses one more tool it does not use.
-            self.assertLessEqual(len(dropped), 25, f"{query!r} dropped too many: {dropped}")
+            # 2026-12-09: http_request and browser gained the optional leg= field for the operator-authored
+            # exact-host scope exception; one more irrelevant tool is pushed out. The pins above still hold.
+            self.assertLessEqual(len(dropped), 26, f"{query!r} dropped too many: {dropped}")
 
     def test_core_tools_survive_any_budget(self):
         allt = G.turn_tools(False, False)

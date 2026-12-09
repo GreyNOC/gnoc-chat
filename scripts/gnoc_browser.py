@@ -250,6 +250,21 @@ def _in_scope(program):
     return f
 
 
+def _leg_check(program, leg):
+    """Exact-host leg check for the browser route. No leg -> nothing is allowed here."""
+    from bbtools import lib_scope
+
+    def f(url, method="GET"):
+        host = _urlparse.urlsplit(url).hostname or ""
+        if not host or not leg:
+            return False
+        try:
+            return bool(lib_scope.leg_allows(host, program, leg, method, _WS)[0])
+        except Exception:
+            return False
+    return f
+
+
 def _out_dir(program):
     d = os.path.join(_WS, "targets", program, "hunts", f"gnoc-agent-{_dt.now(_tz.utc):%Y%m%d}", "browser")
     os.makedirs(d, exist_ok=True)
@@ -257,15 +272,27 @@ def _out_dir(program):
 
 
 def visit(program, url, js=None, wait_ms=3000, identity_headers=None, selector=None, screenshot=True,
-          headless=True):
-    """Returns a dict (also saved as JSON next to the screenshot)."""
+          headless=True, leg=""):
+    """Returns a dict (also saved as JSON next to the screenshot).
+
+    leg names an operator-authored LEG-ALLOW.tsv row. Only that row's exact hosts and methods may be
+    opened or fetched; in leg mode every other off-scope request is blocked rather than loaded, so the
+    browser cannot become a general-purpose off-scope fetch. No leg -> the old in-scope-only behaviour.
+    """
     from bbtools import lib_browser
     in_scope = _in_scope(program)
-    if not in_scope(url):
-        return {"error": f"OUT_OF_SCOPE {url}: the browser only opens hosts in {program}'s scope"}
+    leg_ok = _leg_check(program, leg)
+    if not (in_scope(url) or leg_ok(url)):
+        return {"error": f"OUT_OF_SCOPE {url}: the browser only opens hosts in {program}'s scope"
+                         + (f" or an exact host of leg {leg}" if leg else "")}
     ident = dict(identity_headers or {})
     cookie = ident.pop("Cookie", None)
+    if cookie and not in_scope(url):
+        return {"error": "refused: a program Cookie is never attached to a leg host"}
     res = {"url": url, "dialogs": [], "console_errors": [], "blocked_navigations": [], "postmessages": []}
+    if leg:
+        res["leg"] = leg
+        res["leg_requests"] = []
     stamp = _dt.now(_tz.utc).strftime("%H%M%S%f")
     out = _out_dir(program)
     with lib_browser.browser(headless=headless) as ctx:
@@ -278,10 +305,19 @@ def visit(program, url, js=None, wait_ms=3000, identity_headers=None, selector=N
 
         def route(r):
             req = r.request
-            if req.is_navigation_request() and req.frame == page.main_frame and not in_scope(req.url):
+            here = in_scope(req.url)
+            leg_here = bool(leg) and leg_ok(req.url, req.method)
+            if req.is_navigation_request() and req.frame == page.main_frame and not (here or leg_here):
                 res["blocked_navigations"].append(req.url[:200])
                 return r.abort()
-            if ident and in_scope(req.url):
+            if leg and not (here or leg_here):
+                # A leg visit is an exception, not a second scope: no off-scope subresource or
+                # script fetch rides along with the IdP page. The exact leg host is the only door.
+                res.setdefault("blocked_requests", []).append(f"{req.method} {req.url[:180]}")
+                return r.abort()
+            if leg_here and len(res.get("leg_requests") or []) < 40:
+                res["leg_requests"].append(f"{req.method} {req.url[:180]}")
+            if ident and here:
                 return r.continue_(headers=dict(req.headers, **ident))
             return r.continue_()
         page.route("**/*", route)
@@ -334,6 +370,8 @@ def summary(res):
     if res.get("error"):
         return res["error"]
     lines = [f"status {res.get('status')}  final {res.get('final_url')}  title {res.get('title')!r}"]
+    if res.get("leg"):
+        lines.append(f"leg {res['leg']}  exact-host requests: {len(res.get('leg_requests') or [])}")
     if res.get("goto_error"):
         lines.append(f"goto error: {res['goto_error']}")
     if res["dialogs"]:
@@ -348,6 +386,8 @@ def summary(res):
         lines.append("postMessages: " + json.dumps(res["postmessages"])[:800])
     if res["blocked_navigations"]:
         lines.append("blocked out-of-scope navigations: " + ", ".join(res["blocked_navigations"][:5]))
+    if res.get("blocked_requests"):
+        lines.append("blocked off-scope requests: " + ", ".join(res["blocked_requests"][:5]))
     if res["console_errors"]:
         lines.append("console errors: " + " | ".join(res["console_errors"][:5]))
     lines.append(f"screenshot {res.get('screenshot', '-')}  record {res.get('record')}")

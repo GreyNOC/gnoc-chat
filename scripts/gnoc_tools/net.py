@@ -82,7 +82,7 @@ def _host_header_refusal(program, url, headers):
     return None if ok else f"OUT_OF_SCOPE Host header {hh!r} for {program}: {why}"
 
 
-def _program_gate(program, url):
+def _program_gate(program, url, leg=None, method="GET"):
     (
         WS, _LOOPBACK, gnoc_hunt, os, re, valid_handle,
     ) = bind(
@@ -104,8 +104,19 @@ def _program_gate(program, url):
         return None, (f"bad arguments: url must be a full http(s) URL like https://host/path, got {str(url)[:80]!r}; "
                       f"the in-scope hosts are {hosts}")
     ok, why = lib_scope.program_allows(url, program, WS)
+    leg_used = ""
     if not ok:
-        return None, f"OUT_OF_SCOPE {url} for {program}: {why}"
+        # A named leg is the ONLY exception, and only for the refusal reason "not-in-scope". NOSCOPE,
+        # internal-IP and third-party refusals never reach it: a leg can leave the programme's scope, not
+        # the safety floor under it. The general gate above is untouched, so every caller that does not
+        # pass leg= stays exactly as closed as before.
+        if leg and why == "not-in-scope":
+            lok, lwhy = lib_scope.leg_allows(url, program, leg, method, WS)
+            if not lok:
+                return None, f"OUT_OF_SCOPE {url} for {program}: {why} (leg {leg}: {lwhy})"
+            leg_used = lwhy
+        else:
+            return None, f"OUT_OF_SCOPE {url} for {program}: {why}"
     from gnoc_core import provenance as _prov   # an in-scope HOST with another programme's PATH (initech replay)
     moved = _prov.transplant(program, url)
     if moved:
@@ -119,7 +130,7 @@ def _program_gate(program, url):
     pol = lib_policy.policy(program, WS)
     if not pol.get("network_ok"):
         return None, f"refused: {program} policy {pol.get('status')}: {pol.get('evidence', '')[:200]}"
-    return pol, None
+    return ({**pol, "leg": leg_used} if leg_used else pol), None
 
 
 def _destructive_gate(program, method, url):
@@ -360,8 +371,14 @@ def _host_down_note(url):
             "meant to be public.")
 
 
-def _send(program, pol, url, method="GET", headers=None, body=None, hypothesis=None):
-    """One gated, rate-limited request with its raw capture saved. Returns (response dict, raw path rel to WS)."""
+def _send(program, pol, url, method="GET", headers=None, body=None, hypothesis=None, leg=None,
+          allow_redirects=False):
+    """One gated, rate-limited request with its raw capture saved. Returns (response dict, raw path rel to WS).
+
+    Redirects are OFF by default: an in-scope URL that answers 302 to an off-scope host must be captured as
+    that 302, not silently followed off programme. A leg request is the one exception the operator can grant,
+    and even then the leg host was checked by _program_gate before this call.
+    """
     (
         HTTP_DEADLINE_S, HostUnreachable, WS, _apply_carrier, _capture, _deadline,
         _destructive_gate, _econ_budget, _graph_db, _host_down_note, _last_http,
@@ -412,22 +429,28 @@ def _send(program, pol, url, method="GET", headers=None, body=None, hypothesis=N
     if wait > 0:
         time.sleep(wait)
     _last_http[program] = time.time()
-    scope_file = os.path.join(WS, "targets", program, "SCOPE.txt")
+    scope_file = None if leg else os.path.join(WS, "targets", program, "SCOPE.txt")
     t0 = time.monotonic()  # ORACLE: elapsed is recorded by code, so sqli-time can be judged from captures
     with contextlib.redirect_stderr(io.StringIO()):
-        r = _deadline(lambda: bh.req(url, method=method.upper(), body=body, headers=hdrs, scope_file=scope_file),
+        r = _deadline(lambda: bh.req(url, method=method.upper(), body=body, headers=hdrs, scope_file=scope_file,
+                                     allow_redirects=allow_redirects),
                       HTTP_DEADLINE_S, f"{method.upper()} {url[:80]}")
-    rel = _capture(program, method, url, hdrs, body, r, extra={"elapsed": round(time.monotonic() - t0, 3)})
+    extra = {"elapsed": round(time.monotonic() - t0, 3), "allow_redirects": bool(allow_redirects)}
+    if leg:
+        extra["leg"] = leg
+    rel = _capture(program, method, url, hdrs, body, r, extra=extra)
     try:  # ECON: every gated probe debits 1 RC from the acting bot
         import gnoc_economy
         gnoc_economy.debit_probe(program, gnoc_economy.current_bot("lead"))  # ECON: workers set acting_as; else lead
     except Exception:
         pass
     # DUAL GRAPH: every gated request is a trace, and its host/endpoint become assets. Never let graph
-    # state fail a probe that already happened.
-    with contextlib.suppress(Exception):
-        gnoc_graph.record_probe(program, url, method, r.get("status"), rel, hypothesis or "",
-                                db_path=_graph_db())
+    # state fail a probe that already happened. A leg host is NOT a programme asset, so its exchange is
+    # captured as evidence but never imported into the programme's asset graph.
+    if not leg:
+        with contextlib.suppress(Exception):
+            gnoc_graph.record_probe(program, url, method, r.get("status"), rel, hypothesis or "",
+                                    db_path=_graph_db())
     return r, rel
 
 
@@ -1264,7 +1287,7 @@ def t_repro_check(ctx, draft_dir):
     return f"{verdict} ({nbad} failing)\n" + _read(os.path.join(p, "GATE-local-format.md"))
 
 
-def t_browser(ctx, url, js=None, wait_ms=3000, as_identity=None, selector=None, program=None):
+def t_browser(ctx, url, js=None, wait_ms=3000, as_identity=None, selector=None, program=None, leg=None):
     (
         BROWSER_DEADLINE_S, _deadline, _first_touch, _leak_check, _net_fail,
         _program_gate, gnoc_ident, target_bytes, _LOOPBACK,
@@ -1287,12 +1310,22 @@ def t_browser(ctx, url, js=None, wait_ms=3000, as_identity=None, selector=None, 
     if not program:
         __import__("gnoc_agent")._turn_off_tool(ctx, "browser")
         return "no active program. " + _off
-    _, why = _program_gate(program, url)  # same scope AND policy gate as http_request (a banned program passed
-    if why:                               # the browser's own host check once)
+    if leg and as_identity:
+        # A program identity (Cookie/Authorization) belongs to the program's own hosts. Attaching it to the
+        # operator's leg host would hand the target's session to a third party; the leg exists for the login
+        # page only, so no identity is ever forwarded across it.
+        return "refused: a leg host never receives a program identity; remove as_identity"
+    if leg:
+        pol, why = _program_gate(program, url, leg=leg, method="GET")  # same scope AND policy gate as http_request
+    else:
+        pol, why = _program_gate(program, url)   # unchanged call shape: old callers/mocks stay valid
+    if why:                               # (a banned program passed the browser's own host check once)
         if __import__("re").search(r"no targets/|not been intaken|no active program", str(why)):
             __import__("gnoc_agent")._turn_off_tool(ctx, "browser")
             return str(why) + ". " + _off
         return why
+    leg_used = (pol or {}).get("leg") or ""
+    leg_id = leg_used[4:] if leg_used.startswith("leg ") else ""
     try:
         _leak_check(url, None, js)
         ident = gnoc_ident.headers_for(program, [as_identity])[as_identity] if as_identity else None
@@ -1303,10 +1336,12 @@ def t_browser(ctx, url, js=None, wait_ms=3000, as_identity=None, selector=None, 
     wait = max(0, min(int(wait_ms or 3000), 20000))
     try:  # goto is capped at 45s inside gnoc_browser; the whole visit (launch, load, wait, js, shot) at this
         res = _deadline(lambda: gnoc_browser.visit(program, url, js=js, wait_ms=wait, identity_headers=ident,
-                                                   selector=selector), BROWSER_DEADLINE_S, f"browser {url[:80]}")
+                                                   selector=selector, leg=leg_id),
+                        BROWSER_DEADLINE_S, f"browser {url[:80]}")
     except Exception as e:
         return _net_fail("browser", e)
-    return _first_touch(ctx, program, url) + target_bytes(url, gnoc_browser.summary(res), ctx)
+    touch = "" if leg_used else _first_touch(ctx, program, url)
+    return touch + target_bytes(url, gnoc_browser.summary(res), ctx)
 
 
 def desktop_grants(ctx):

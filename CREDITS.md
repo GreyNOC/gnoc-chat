@@ -48,6 +48,10 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
 - Compute nodes (`compute-nodes`, 2026-12-08): private-LAN discovery, validated node registry, one-paste
   engine/GPU bootstrap, model-role offload and fan-out slots. See `docs/plans/compute-nodes.md` and
   `docs/GNOC-NODES.md`.
+- Dev-IdP scope leg (`devidp-scope-leg`, 2026-12-09): an operator-authored exact-host/method/expiry
+  `LEG-ALLOW.tsv` read only by an explicit `leg=` argument, redirects off by default so an in-scope 303
+  is captured instead of followed off programme, and a browser leg that blocks every other off-scope
+  request and never forwards a program identity. See `docs/plans/devidp-scope-leg.md`.
 
 Design ideas for the Hermes-parity work were taken from the documentation and source of Nous Research's Hermes
 Agent (MIT). No Hermes code was copied.

@@ -79,7 +79,7 @@ def _local_page(url, method="GET", headers=None):
 
 
 def t_http_request(ctx, url, program=None, method="GET", headers=None, body=None, hypothesis=None,
-                   as_identity=None, thin=False):
+                   as_identity=None, thin=False, leg=None):
     (
         _ANON_IDENTITY, _BadArg, _coerce, _count_ghost, _env_tag, _first_touch,
         _ghost_gate, _ghost_path_note, _ghost_strict, _identity_premise_refusal,
@@ -96,18 +96,27 @@ def t_http_request(ctx, url, program=None, method="GET", headers=None, body=None
     program = program or ctx.program
     if not program and _LOOPBACK.match(str(url or "")):
         return _local_page(url, method, headers)
-    pol, err = _program_gate(program, url)
-    if err:
-        return err
     method = str(method or "GET").strip().upper()
     if not re.fullmatch(r"[A-Z]{3,10}", method):
         return f"bad arguments: method must be an HTTP verb like GET, POST, PUT, PATCH, DELETE; got {method[:20]!r}"
+    if leg:
+        pol, err = _program_gate(program, url, leg=leg, method=method)
+    else:
+        pol, err = _program_gate(program, url)   # unchanged call shape: old callers/mocks stay valid
+    if err:
+        return err
+    leg_used = (pol or {}).get("leg") or ""
+    leg_id = leg_used[4:] if leg_used.startswith("leg ") else ""
     if isinstance(headers, str):
         try:
             headers = _coerce("headers", headers, {"type": "object"})
         except _BadArg as e:
             return f"bad arguments: http_request: {e}"
     anon = str(as_identity or "").strip().lower() in _ANON_IDENTITY   # F4: a deliberate unauthenticated arm
+    if leg_used and as_identity and not anon:
+        # The leg exists to reach the IdP, not to hand it a programme session. Same rule as the browser:
+        # a Cookie/Authorization minted for the programme's hosts never crosses to the operator's leg host.
+        return "refused: a leg host never receives a program identity; remove as_identity"
     try:
         headers = _with_identity(program, headers, None if anon else as_identity, url)
     except KeyError as e:
@@ -123,32 +132,36 @@ def t_http_request(ctx, url, program=None, method="GET", headers=None, body=None
             return (f"not sent: the GraphQL query in the body is malformed ({bad}), so the server would answer a "
                     "syntax error and the probe would test nothing. Use the graphql tool (field=, args=, select=, "
                     "wrap=) and the harness writes a valid query, or fix the text.")
-    gate = _ghost_gate(ctx, program, url)
-    if gate:
-        return gate
-    hypothesis = gnoc_hunt.canonical_hyp_id(program, hypothesis)  # "H16-mutated" is H16: one budget, one count (D39)
-    needs_id = "" if anon else _identity_premise_refusal(program, hypothesis, headers, as_identity)   # F4
-    if needs_id:
-        return needs_id
-    closed = gnoc_hunt.closed_hypothesis(program, hypothesis)  # D56: dead/unfired takes no probe until reopened
-    if closed:
-        return closed
-    owed = gnoc_hunt.verdict_owed(program, hypothesis)  # D43: a verdict turn decides, it does not probe
-    if owed:
-        return owed
-    if hypothesis and _ghost_strict(ctx, program, url):   # D44: an unmined route, after three guesses, is refused
-        spent = gnoc_hunt.ghost_guesses_spent(program, hypothesis)
-        if spent:
-            parked = gnoc_hunt.note_ghost_refusal(program, hypothesis)   # D49: the third refusal parks it
-            return spent + ("\n" + parked if parked else "")
-    thin_note, lead_cap = _lead_probe_gate(ctx, program, hypothesis, 1, thin)   # T1.4, before any send
-    if lead_cap:
-        return lead_cap
-    invented = thin_note
-    with contextlib.suppress(Exception):   # F4 advisory, computed BEFORE this request's own capture lands on disk
-        invented += _invented_id_note(program, url)
+    invented = ""
+    if not leg_used:
+        gate = _ghost_gate(ctx, program, url)
+        if gate:
+            return gate
+        hypothesis = gnoc_hunt.canonical_hyp_id(program, hypothesis)  # "H16-mutated" is H16: one budget, one count (D39)
+        needs_id = "" if anon else _identity_premise_refusal(program, hypothesis, headers, as_identity)   # F4
+        if needs_id:
+            return needs_id
+        closed = gnoc_hunt.closed_hypothesis(program, hypothesis)  # D56: dead/unfired takes no probe until reopened
+        if closed:
+            return closed
+        owed = gnoc_hunt.verdict_owed(program, hypothesis)  # D43: a verdict turn decides, it does not probe
+        if owed:
+            return owed
+        if hypothesis and _ghost_strict(ctx, program, url):   # D44: an unmined route, after three guesses, is refused
+            spent = gnoc_hunt.ghost_guesses_spent(program, hypothesis)
+            if spent:
+                parked = gnoc_hunt.note_ghost_refusal(program, hypothesis)   # D49: the third refusal parks it
+                return spent + ("\n" + parked if parked else "")
+        thin_note, lead_cap = _lead_probe_gate(ctx, program, hypothesis, 1, thin)   # T1.4, before any send
+        if lead_cap:
+            return lead_cap
+        invented = thin_note
+        with contextlib.suppress(Exception):   # F4 advisory, computed BEFORE this request's own capture lands on disk
+            invented += _invented_id_note(program, url)
+    else:
+        hypothesis = ""   # a leg request is not a programme hypothesis and takes no probe budget
     try:
-        r, rel = _send(program, pol, url, method, headers, body, hypothesis=hypothesis)  # ECON: probe budget
+        r, rel = _send(program, pol, url, method, headers, body, hypothesis=hypothesis, leg=leg_id)  # ECON: probe budget
     except PermissionError:   # RULE 4: destructive method, refused before the wire; say why, do not retry it
         raise
     except Exception as e:
@@ -160,23 +173,28 @@ def t_http_request(ctx, url, program=None, method="GET", headers=None, body=None
             return str(e)
         _mark_host_down(url, e)
         return _net_fail("request", e)
-    gnoc_hunt.log_probe(program, hypothesis, rel)
-    with contextlib.suppress(Exception):
-        invented += _lead_probe_note(ctx, program, hypothesis)   # F5
+    if not leg_used:
+        gnoc_hunt.log_probe(program, hypothesis, rel)
+        with contextlib.suppress(Exception):
+            invented += _lead_probe_note(ctx, program, hypothesis)   # F5
     hdr_lines = "\n".join(f"{k}: {v}" for k, v in list((r.get("headers") or {}).items())[:30])
     body_txt = r.get("body") or ""
-    ghost = _ghost_path_note(program, url, r, body_txt)
-    if ghost:
-        _count_ghost(ctx, url)
-    ghost += _soft200_note(ctx, url, r, body_txt)
+    ghost = ""
+    if not leg_used:
+        ghost = _ghost_path_note(program, url, r, body_txt)
+        if ghost:
+            _count_ghost(ctx, url)
+        ghost += _soft200_note(ctx, url, r, body_txt)
     if gq is not None:
         with contextlib.suppress(Exception):
             from gnoc_core import gqlbuild
             taught = gqlbuild.learn(__import__("gnoc_agent").WS, program, body_txt)
             if taught:
                 ghost += "GRAPHQL (the server's errors, kept for this programme): " + "; ".join(taught) + "\n"
-    return _first_touch(ctx, program, url) + _env_tag(url) + ghost + invented + (
-        f"HTTP {r.get('status')}  len={r.get('len')}  via={r.get('via_used')}  raw={rel}\n"
+    leg_line = f"leg={leg_used}  " if leg_used else ""
+    touch = "" if leg_used else _first_touch(ctx, program, url)
+    return touch + _env_tag(url) + ghost + invented + (
+        f"HTTP {r.get('status')}  len={r.get('len')}  via={r.get('via_used')}  {leg_line}raw={rel}\n"
         + target_bytes(url, f"{hdr_lines}\n\n{body_txt[:3000]}"
                        + (f"\n[... {len(body_txt) - 3000} more body chars in raw file]" if len(body_txt) > 3000
                           else ""), ctx))

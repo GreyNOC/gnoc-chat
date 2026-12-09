@@ -78,7 +78,7 @@ def safe_text(value: Any, limit: int = 120) -> str:
 
 
 def node_name(raw: Any) -> str:
-    """A hostname turned into a valid node name: 'GreyNOC-Desk.local' -> 'greynoc-desk-local'."""
+    """A hostname turned into a valid node name: 'Example-Desk.local' -> 'example-desk-local'."""
     text = safe_text(raw, 64).lower()
     text = re.sub(r"[^a-z0-9-]+", "-", text).strip("-")
     text = re.sub(r"-{2,}", "-", text)

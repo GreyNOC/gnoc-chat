@@ -1,4 +1,5 @@
 """The command line around the chat: /help, launching in a repo, copying and paging answers, the defender command, and the REPL."""
+import os
 import re
 
 import gnoc_repo
@@ -799,6 +800,31 @@ def _plugins_session(agent, phase):
         pass
 
 
+def _adopt_hunt_pin(agent):
+    """Make the chat's programme agree with a HUNT_TARGET pin.
+
+    A worker process is already pinned: dispatch refuses a tool call for any other programme. But the chat
+    context stayed empty (or resumed an older programme), so a one-shot launched with
+    HUNT_TARGET=acme answered "no program named" or worked the wrong programme. The pin is the process
+    contract and wins, exactly as provenance says; adopting it changes no gate. A missing SCOPE.txt is not
+    adopted, so a typo cannot become a programme.
+    """
+    pin = str(os.environ.get("HUNT_TARGET") or "").strip()
+    if not pin or ".." in pin or not re.fullmatch(r"[A-Za-z0-9._-]+", pin):
+        return ""
+    if getattr(getattr(agent, "ctx", None), "program", None) == pin:
+        return ""
+    if not os.path.isfile(os.path.join(STATE.ws, "targets", pin, "SCOPE.txt")):
+        return ""
+    agent.s["program"] = pin
+    agent.s["stance"] = "hunt"
+    try:
+        agent.save()
+    except Exception:  # noqa: BLE001 - a save failure must not stop the pinned turn
+        pass
+    return pin
+
+
 def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False, resume=None, plain=False,
          fork=None, staged_prompt=None):
     (
@@ -883,6 +909,9 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
         if dirty:
             agent.save()
     if not PLAIN[0]:
+        adopted = _adopt_hunt_pin(agent)
+        if adopted:
+            note_program_source(agent, f"HUNT_TARGET={adopted}")
         _graph_import_scope(agent.ctx.program)   # a target launched with/inside its folder gets its assets
         collab_now = attach_collab(agent)
         if collab_now:

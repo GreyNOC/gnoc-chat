@@ -28,7 +28,11 @@ WRITE_DENY = re.compile(r"^(reports/submitted/|\.claude/hooks/|harness/hooks/|\.
                         r"|\.claude/state/orch/outbox/"
                         # the linked machines: a record edited to another user@host made an approved name point
                         # at a different machine
-                        r"|\.claude/state/orch/links\.json)")
+                        r"|\.claude/state/orch/links\.json"
+                        # a leg lets an exact off-scope host through an explicit tool argument. That is a
+                        # permission, so the model may read it but never write it; otherwise it could grant
+                        # itself a host by appending a row.
+                        r"|targets/[^/]+/LEG-ALLOW\.tsv$)")
 # (harness/hooks/ is where a release ships the hooks that gnoc_setup.ensure_workspace copies into .claude/hooks/:
 # editing the source is editing the scope gate one update later)
 

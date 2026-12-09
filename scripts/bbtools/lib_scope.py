@@ -16,6 +16,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 WS_ROOT = (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -236,6 +237,94 @@ def program_allows(host_or_url: str, program: str, root: str = WS_ROOT) -> tuple
     if not host_in_scope(host, scope_f):
         return False, "not-in-scope"
     return True, "ok"
+
+
+_LEG_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+_LEG_DECOR = " \t\r\n'\",;:()[]{}<>“”‘’"
+
+
+def normalize_leg(value: str) -> str:
+    """The leg id without the punctuation a model wraps around it.
+
+    Measured 2026-12-09: the lead sent leg='devidp-hca”, ' (a smart quote and comma copied from prose),
+    which is not a row id and refused every retry. Stripping decoration cannot widen the gate: the
+    cleaned id still has to match an exact row, host and method in LEG-ALLOW.tsv. A path-like value keeps
+    its dots and slashes and still fails the id regex.
+    """
+    return str(value or "").strip().strip(_LEG_DECOR)
+
+
+def _leg_path(program: str, root: str) -> str:
+    return os.path.join(root, "targets", program, "LEG-ALLOW.tsv")
+
+
+def leg_allows(host_or_url: str, program: str, leg: str, method: str = "GET",
+               root: str = WS_ROOT) -> tuple[bool, str]:
+    """One exact host, one named leg, one method, one expiry: the only way an authorized
+    federation leg can leave the program's scope.
+
+    The normal program_allows() gate never reads this file, so a leg cannot widen any other
+    tool, host or programme. The file is operator-owned (WRITE_DENY and _GATE_OWNED), which
+    is what keeps a model from granting itself a leg. Rows are tab separated:
+
+        leg_id  host  GET,POST,OPTIONS  2026-12-10T23:59:59Z  purpose
+
+    Only exact hosts are accepted: no wildcard, no subdomain, no IP, no third-party platform.
+    A malformed row refuses rather than guesses, and an expired row refuses every method.
+    """
+    host = extract_host(host_or_url or "").lower().rstrip(".")
+    if not host:
+        return False, "no-host"
+    lid = normalize_leg(leg)
+    if not _LEG_ID.fullmatch(lid):
+        return False, "bad-leg-id"
+    path = _leg_path(program, root)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False, "no-leg-file"
+    if st.st_mode & 0o022:
+        return False, "leg-file-writable-by-group-or-other"
+    if THIRD_PARTY.search(host):
+        return False, "third-party"
+    try:
+        ipaddress.ip_address(host)
+        return False, "ip-not-allowed"
+    except ValueError:
+        pass
+    if "." not in host:
+        return False, "not-a-host"
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            rows = fh.read().splitlines()
+    except OSError:
+        return False, "no-leg-file"
+    want_method = str(method or "GET").upper()
+    now = datetime.now(timezone.utc)
+    for raw in rows:
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        cols = [c.strip() for c in raw.split("\t")]
+        if len(cols) < 5:
+            continue
+        row_leg, row_host, row_methods, row_exp, row_purpose = cols[:5]
+        if row_leg != lid or row_host.lower().rstrip(".") != host:
+            continue
+        if not row_purpose:
+            return False, "leg-row-without-purpose"
+        methods = {x.strip().upper() for x in row_methods.split(",") if x.strip()}
+        if want_method not in methods:
+            return False, "method-not-in-leg"
+        try:
+            expires = datetime.fromisoformat(row_exp.replace("Z", "+00:00"))
+        except ValueError:
+            return False, "bad-leg-expiry"
+        if expires.tzinfo is None:
+            return False, "leg-expiry-without-zone"
+        if expires <= now:
+            return False, "leg-expired"
+        return True, f"leg {lid}"
+    return False, "host-not-in-leg"
 
 
 def wildcard_apexes(program: str, root: str = WS_ROOT) -> list[str]:

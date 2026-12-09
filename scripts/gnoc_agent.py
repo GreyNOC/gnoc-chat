@@ -54,7 +54,20 @@ _WS_DEFAULT = (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirna
 WS = os.environ.get("GNOC_WORKSPACE") or os.environ.get("GNOC_WS") or _WS_DEFAULT
 os.environ.setdefault("GNOC_WORKSPACE", WS)
 os.environ.setdefault("GNOC_WS", WS)
-sys.path.insert(0, os.path.join(WS, "scripts"))
+# THE APP'S OWN MODULES MUST WIN. GNOC_WORKSPACE may point at a legacy workspace whose
+# scripts/ holds an older bbtools/lib_scope. Inserting WS/scripts at position 0 shadowed the running app's
+# own gate, and the live 2026-12-09 leg died with "lib_scope has no attribute leg_allows" for exactly that
+# reason. Keep the app scripts first; leave the workspace scripts last for workspace-only helpers.
+# The worker wrapper exec()s this file into __main__ with no __file__ (test_gnoc_agent_core, 2026-12-09);
+# fall back to argv[0] so the path setup still finds the running scripts directory.
+_APP_SCRIPTS = os.path.dirname(os.path.abspath(globals().get("__file__") or sys.argv[0] or "gnoc_agent.py"))
+_APP_REAL = os.path.realpath(_APP_SCRIPTS)
+sys.path[:] = [p for p in sys.path if not p or os.path.realpath(p) != _APP_REAL]
+sys.path.insert(0, _APP_SCRIPTS)
+_WS_SCRIPTS = os.path.join(WS, "scripts")
+_WS_REAL = os.path.realpath(_WS_SCRIPTS)
+if _WS_REAL != _APP_REAL and _WS_REAL not in {os.path.realpath(p) for p in sys.path if p}:
+    sys.path.append(_WS_SCRIPTS)
 if __name__ == "__main__":
     # run as a script (the worker wrapper's `gnoc_agent.py --job-health`): the extracted packages reach the
     # facade through sys.modules["gnoc_agent"], so without this alias their first bind() imported a SECOND
@@ -649,7 +662,10 @@ DIFF_MAX = 60
 # to ADD an invented admin route, which would have walked it past the mined-route gate; it failed only because the
 # anchor text did not match. The files the gates read are written by code (js_mine, the ledger), never by the model.
 _GATE_OWNED = ("/hunts/gnoc/known-paths.txt", "/hunts/gnoc/ledger.json", "/SCOPE.txt", "/NOSCOPE.txt",
-               "/hunts/gnoc/mined-hosts.txt")
+               "/hunts/gnoc/mined-hosts.txt",
+               # a leg is an operator permission: a model that could write this row could grant itself an
+               # off-scope host. The normal scope gate never reads it; only an explicit leg= call does.
+               "/LEG-ALLOW.tsv")
 
 
 # A RAW CAPTURE IS EVIDENCE AND IS IMMUTABLE. Everything downstream - the byte-faithfulness check, the
@@ -1304,7 +1320,8 @@ TOOLS = {
                         "advisories (web_fetch); for a variant sweep of one seam use probe_matrix.",
         {"program": S, "url": S, "method": S, "headers": {"type": "object"}, "body": S,
          "hypothesis": {"type": "string", "description": "the H# this probe tests (counts toward its floor)"},
-         "as_identity": {"type": "string", "description": "send as a saved identity (identities tool), e.g. A"}},
+         "as_identity": {"type": "string", "description": "send as a saved identity (identities tool), e.g. A"},
+         "leg": S},
         ["url"]),
         lambda a: (a.get("method") or "GET").upper() not in ("GET", "HEAD", "OPTIONS")),
     "graphql": (t_graphql, _fn(
@@ -1557,8 +1574,10 @@ TOOLS = {
         "state. js = an expression evaluated after load (e.g. \"() => document.cookie\"), selector = text to "
         "read, as_identity = a saved account. Out-of-scope top-level navigations are blocked; a screenshot and a "
         "JSON record are saved; the whole visit is capped at 120s. Not for plain request/response checks "
-        "(http_request is faster and captured). Passing js asks the user first (it can send requests).",
-        {"url": S, "js": S, "wait_ms": I, "as_identity": S, "selector": S, "program": S}, ("url",)),
+        "(http_request is faster and captured). Passing js asks the user first (it can send requests). "
+        "leg = an operator-authored exact-host row; other off-scope requests and all program identities are blocked.",
+        {"url": S, "js": S, "wait_ms": I, "as_identity": S, "selector": S, "program": S,
+         "leg": S}, ("url",)),
         lambda a: bool(str(a.get("js") or "").strip())),  # js runs in the target's origin: it can POST as the account
     "oast": (t_oast, _fn(
         "oast", "Out-of-band callbacks for blind SSRF / XXE / RCE / SSTI / DNS: action=new gives a unique callback "
