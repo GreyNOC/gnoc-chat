@@ -274,6 +274,28 @@ class Enrollment(Tmp):
         self.assertEqual(rc, 2)
         self.assertIn("--force", text)
 
+    def test_force_move_forgets_the_old_address_key(self):
+        self.node()
+        with mock.patch.object(M, "probe", return_value={"kind": "gnoc", "error": ""}), \
+                mock.patch.object(N, "_models_on", return_value=[]), \
+                mock.patch.object(L, "save_host_key") as key, mock.patch.object(L, "reload_hosts"):
+            rc, _text = self._add(addr="192.168.1.21:11434", key="newkey123", force=True)
+        self.assertEqual(rc, 0)
+        self.assertIn(mock.call("192.168.1.21:11434", "newkey123"), key.call_args_list)
+        self.assertIn(mock.call("192.168.1.20:11434", ""), key.call_args_list)
+
+    def test_force_replacing_an_address_removes_the_old_name(self):
+        self.node("old", "192.168.1.20:11434")
+        self.node("lab", "192.168.1.21:11434")
+        with mock.patch.object(M, "probe", return_value={"kind": "gnoc", "error": ""}), \
+                mock.patch.object(N, "_models_on", return_value=[]), \
+                mock.patch.object(L, "save_host_key"), mock.patch.object(L, "reload_hosts"):
+            rc, text = self._add(addr="192.168.1.20:11434", force=True)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("old", M.load_nodes())
+        self.assertEqual(M.load_nodes()["lab"]["addr"], "192.168.1.20:11434")
+        self.assertIn("replaced old", text)
+
     def test_remove_forgets_the_key_only_when_no_other_node_uses_the_address(self):
         self.node()
         with mock.patch.object(L, "save_host_key") as key, mock.patch.object(L, "reload_hosts"):

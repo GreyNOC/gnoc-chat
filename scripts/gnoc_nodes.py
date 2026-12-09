@@ -350,12 +350,24 @@ def cmd_add(args: argparse.Namespace) -> int:
         why = row.get("error") or "no model server answered"
         print(f"gnoc nodes add: {addr}: {why}")
         return 1
+    # --force is "replace", not "add a second name for the same machine": drop the old name that
+    # held this address, or status would count one machine twice and two names would share a key.
+    replaced = ""
+    if clash and clash != name:
+        gnoc_mesh.remove_node(clash)
+        replaced = f" (replaced {clash})"
+    old_addr = str(old.get("addr")) if old else ""
     if key and row.get("kind") == "gnoc":
         llm_endpoints.save_host_key(addr, key)
     rec = gnoc_mesh.save_node(name, addr, str(row["kind"]), row.get("machine"), source="gnoc nodes add")
     llm_endpoints.reload_hosts()
+    if old_addr and old_addr != addr and not any(
+            str(other.get("addr")) == old_addr for other in gnoc_mesh.load_nodes().values()):
+        # The key was scoped to the old host:port. Forget it once no node uses that address, so a
+        # later unrelated machine at the same address never receives it.
+        llm_endpoints.save_host_key(old_addr, "")
     machine = rec.get("machine") or {}
-    print(f"node {name} -> {addr}  ({rec['kind']} {row.get('version') or ''}; {_hw(machine)})")
+    print(f"node {name} -> {addr}  ({rec['kind']} {row.get('version') or ''}; {_hw(machine)}){replaced}")
     models = _models_on(addr)
     if models:
         print(f"  models: {', '.join(models[:8])}")
