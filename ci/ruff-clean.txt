@@ -94,8 +94,10 @@ scripts/gnoc_line.py
 scripts/gnoc_lsp.py
 scripts/gnoc_malware.py
 scripts/gnoc_mcp.py
+scripts/gnoc_mesh.py
 scripts/gnoc_missing.py
 scripts/gnoc_modes.py
+scripts/gnoc_nodes.py
 scripts/gnoc_notebook.py
 scripts/gnoc_notify.py
 scripts/gnoc_oast.py
@@ -195,6 +197,7 @@ scripts/test_gnoc_line.py
 scripts/test_gnoc_longhorizon.py
 scripts/test_gnoc_mcp.py
 scripts/test_gnoc_models_machines.py
+scripts/test_gnoc_nodes.py
 scripts/test_gnoc_one_edition.py
 scripts/test_gnoc_oracle.py
 scripts/test_gnoc_pay_venue.py
