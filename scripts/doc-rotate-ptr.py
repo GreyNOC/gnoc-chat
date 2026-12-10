@@ -12,7 +12,7 @@ def repoint(stem, ext, newpath):
         if not p.exists():
             continue
         t = p.read_text()
-        new = pat.sub('`' + newpath + '` (active)', t)
+        new = pat.sub(lambda _m: '`' + newpath + '` (active)', t)   # a path is text, not a replacement template
         if new != t:
             p.write_text(new)
             changed.append(f)

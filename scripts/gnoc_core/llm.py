@@ -1516,6 +1516,8 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
     out = {"role": "assistant", "content": text}
     if think_loop:
         out["_think_loop"] = True
+    if degenerate:
+        out["_degenerate"] = True   # the agent asks once more for the answer alone; popped before the history
     if leaked:
         out["_reasoning"] = leaked   # for stalled_call; popped before the message joins the history
     if calls:

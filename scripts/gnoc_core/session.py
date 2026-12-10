@@ -38,7 +38,9 @@ INJECTED = (NOTES_TAG, "[HUNT ", "BOT EVENTS", "BOT FINDINGS", "Now answer me di
             "An independent review of your diff", "That is the same answer as your last turn",
             "3 tool steps left", "Plan set and shown", "STEP LIMIT reached",
             # the end-of-turn request receipts (gnoc_core/receipts.py TAG), a harness note, never his words
-            "[RECEIPTS (harness)")
+            "[RECEIPTS (harness)",
+            # every later nudge of a turn carries agent.NOTICE in front (gnoc_core/agent.py _mark_notices)
+            "[notice from gnoc")
 # preambles gnoc puts IN FRONT of GreyNOC's own words; the words after the first blank line are still his
 _PREAMBLES = ("BOT EVENTS since my last message:", "[I interrupted my previous request on purpose")
 

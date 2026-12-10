@@ -110,12 +110,21 @@ def _clean(raw):
     return _ANSI.sub("", raw.decode("utf-8", "replace")).replace("\r\n", "\n")
 
 
+def _no_such(name):
+    """The answer for a name this chat never started. With nothing started, say so plainly: a start that was refused
+    or failed started nothing, and asking for its output three more times only repeats this (2026-12-10)."""
+    if _PROCS:
+        return f"no background process named {name!r}; started in this chat: {', '.join(_PROCS)}"
+    return (f"no background process named {name!r}: nothing was started in the background in this chat (a start "
+            "that was refused or failed starts nothing). Start it again, or run the command in the foreground.")
+
+
 def output(name, tail=60, new=True, wait=0.0):
     """(ok, text): the output since the last look (new=True) or the last `tail` lines. wait= seconds to let a
     just-started server print its ready line first (max 30)."""
     p = _PROCS.get(str(name or ""))
     if not p:
-        return False, f"no background process named {name!r}" + (f"; running: {', '.join(_PROCS)}" if _PROCS else "")
+        return False, _no_such(name)
     wait = max(0.0, min(float(wait or 0), 30.0))
     if wait:
         deadline = time.time() + wait
@@ -154,7 +163,7 @@ def output(name, tail=60, new=True, wait=0.0):
 def send(name, text):
     p = _PROCS.get(str(name or ""))
     if not p:
-        return False, f"no background process named {name!r}"
+        return False, _no_such(name)
     if p["proc"].poll() is not None:
         return False, f"{name} has {_state(p)}; nothing is reading its input"
     data = str(text if text is not None else "")
@@ -206,7 +215,7 @@ def _kill(p, grace=3.0):
 def stop(name):
     p = _PROCS.get(str(name or ""))
     if not p:
-        return False, f"no background process named {name!r}"
+        return False, _no_such(name)
     was = _state(p)
     _kill(p)
     ok, tail = output(name, tail=15, new=True)
