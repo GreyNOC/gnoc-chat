@@ -55,6 +55,9 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
 - Release gate (`main`, 2026-12-09): exact public xAI and X endpoint exemptions in the release builder's
   leak gate, and generic host fixtures moved to `example.com`, so the 2026.12.09 public tree packages
   without weakening the engagement-host check.
+- Drive QA (`main`, 2026-12-10): drove gnoc chat through 600 turns (slash commands, `/effort`, chat, SWE and a
+  loopback lab hunt) and fixed the 48 defects it found, each with a test that fails on the old code. See
+  `docs/plans/drive-20261210.md`.
 
 Design ideas for the Hermes-parity work were taken from the documentation and source of Nous Research's Hermes
 Agent (MIT). No Hermes code was copied.

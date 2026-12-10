@@ -84,6 +84,32 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   server cannot run (for example a small drafter file saved under a big model's name) is reported with the server's
   own words, and setup exits 1 so you pick another with `gnoc setup --force`. `--no-check` skips the load.
 
+### Drive fixes (600 driven turns, 2026-12-10)
+
+Found by driving gnoc chat through 600 turns of slash commands, chat, SWE and a loopback lab hunt.
+
+- Safety: a bare "plan (do not do) ..." / "don't run." / "don't implement." holds every acting tool for the
+  turn, as "plan only" does. A model can no longer set or override who a commit is attributed to
+  (`git config user.*`, `--author`, `GIT_AUTHOR_*`) unless the user's own message gives those values.
+- Honesty notes: a declined call counts as "not checked"; a `<tool_call>` written as text (well-formed or
+  malformed) says it did not run; an answer the engine cut at its output limit says so; test names the answer
+  invents are named; a review finding its own check refuted is not sent back as work; a test defined twice in one
+  file is named on the write; a test edited to pass a planted bug and a just-now edit claim with no edit are flagged.
+- Done gate: the latest test run per runner decides, `pytest | tail` collection errors count as failures, and the
+  gate reads paths and commands from the journal's start rows.
+- Loop and context: the end-of-turn notes summary can no longer spin forever on a 306-character part (100% CPU
+  after Ctrl-C); the closing call after the step limit is length-capped; context overflow repair counts
+  per-message framing.
+- Commands: `/help <cmd>` works on a colour terminal and finds `/todo`; `/todo done 1`, `/todo rm` and
+  `/effort steps 1 2` behave; `/deep off`, `/plain` and `/compact` on a short chat say what they did; `/undo` tells
+  the next turn what it reverted; `/sessions` shows local times and titles without gnoc's appended notes, slash
+  commands or turn-loop nudges.
+- Chat: the model is told its current `/effort`; "say ready" and other one-word replies run no tools; a "table of
+  ..." is answered, not filed; a "todo app" is not unfinished work; a style checklist is not a picture question.
+- Plumbing: loopback lab requests reach the receipt count; `gnoc_bg` and `gnoc_worktree` honour `GNOC_HOME`;
+  `/init` recognises loose Python files; `/privacy` names the real update host; Ctrl-C at the `/model` picker no
+  longer breaks the next `/model`; typing over a pre-filled suggestion replaces it.
+
 ### Scope legs (dev-IdP federation)
 
 - New operator-owned `targets/<program>/LEG-ALLOW.tsv`: an exact host, method list, expiry and purpose
