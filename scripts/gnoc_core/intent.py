@@ -397,6 +397,15 @@ _GO_ON = re.compile(r"\b(go\s+ahead|proceed|continue|carry\s+on|keep\s+going|imp
                     r"open|close|finish|next|approve|yes\s+do)\b", re.I)
 
 
+# An explicit "no tools" in the user's own words (drive 2026-12-10, effort ultra): "without using any tools, reply
+# with only a markdown table of Mars, Jupiter and Saturn" was 22 words, so worth_both_gpus() let it through and the
+# turn pre-planned 6 bots that read repo files. Only the imperative forms count: "why does the worker have no
+# tools?" is a question about the work and keeps its tools.
+_NO_TOOLS = re.compile(r"\bwithout (?:using |calling |running |any )*tools?\b|\b(?:don'?t|do not|never) (?:use|call|run|"
+                       r"touch) (?:any )?tools?\b|\b(?:use|call|run) no tools?\b|^\s*no tools?\b|\bno tools?(?:,| please| "
+                       r"needed| required|\s*[:.!]|$)", re.I)
+
+
 def is_conversation(text):
     """A social or self-referential message: answer it, with NO tools and no second model.
 
@@ -410,6 +419,8 @@ def is_conversation(text):
         "_GO_ON", "_CONVERSATIONAL", "_STATUS_Q", "_WORK_NOUN", "hints_work",
     )
     t = (text or "").rsplit("\n\n", 1)[-1].strip()
+    if t and _NO_TOOLS.search(t):
+        return True
     if not t or not _CONVERSATIONAL.match(t):
         return False
     rest = _CONVERSATIONAL.sub(" ", t, count=1).strip(" ,.")   # the opener only: the rest must be free of work

@@ -3050,6 +3050,32 @@ class TerminalLayout(unittest.TestCase):
         self.assertEqual(T.prose_line(""), "")
         self.assertIn("Title", self._plain(T.prose_line("## Title")))
 
+    def test_a_streamed_table_is_drawn_aligned_and_fits_the_window(self):
+        # 2026-12-10 /effort ultra drive: each row was rendered by itself, so a 7-row table had no aligned column
+        # and its separator matched none of them
+        T = G.T
+        saved = T.TTY
+        T.TTY = True
+        self.addCleanup(setattr, T, "TTY", saved)
+        self._width(60)
+        out = []
+        md = T.MarkdownStream(out.append)
+        text = ("| File | Purpose |\n|---|---|\n| a.ps1 | short |\n| link-desktop.ps1 | " + "word " * 30
+                + "|\n\nafter\n")
+        for i in range(0, len(text), 3):
+            md.feed(text[i:i + 3])
+        md.close()
+        rows = [self._plain(r) for r in "".join(out).split("\n")
+                if self._plain(r).startswith(("│", "├"))]
+        self.assertGreater(len(rows), 4, "the long cell wraps onto more rows")
+        bars = {tuple(i for i, ch in enumerate(r) if ch in "│┼├┤") for r in rows}
+        self.assertEqual(len(bars), 1, f"every row has its borders in the same columns: {rows}")
+        for r in rows:
+            self.assertLessEqual(T.vis_len(r), 59, r)
+        self.assertIn("after", self._plain("".join(out)))
+        self.assertEqual(T.render_table(["| x |"], cols=200), ["\x1b[94m│\x1b[0m x \x1b[94m│\x1b[0m"]
+                         if T.TTY else ["│ x │"])
+
     def test_status_lines_use_the_short_model_name(self):
         import gnoc_monitor as M
         self.assertEqual(M.short_model("hf.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF:Q4_K_M@local"),

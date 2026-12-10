@@ -243,6 +243,96 @@ def wrap_prose(text, first="", rest="", cols=None):
 
 
 FENCE = re.compile(r"^\s*(```|~~~)\s*([\w+#.-]*)\s*$")
+TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+TABLE_SEP = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
+
+
+def _table_cells(line):
+    s = line.strip()[1:-1]
+    return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", s)]
+
+
+def _wrap_cell(text, w):
+    """A cell's Markdown wrapped to w visible columns (measured after inline styling); a word wider than w is cut."""
+    out, cur = [], ""
+    for word in text.split():
+        while vis_len(inline(word)) > w:
+            if cur:
+                out.append(cur)
+                cur = ""
+            out.append(word[:w])
+            word = word[w:]
+        if not word:
+            continue
+        if not cur:
+            cur = word
+        elif vis_len(inline(cur + " " + word)) <= w:
+            cur += " " + word
+        else:
+            out.append(cur)
+            cur = word
+    if cur or not out:
+        out.append(cur)
+    return out
+
+
+def render_table(lines, cols=None):
+    """A whole Markdown table, columns aligned and fitted to the window. Streaming used to render each row by
+    itself, so no two rows lined up and the separator matched no column (seen 2026-12-10 in a 7-row answer).
+    Cells wrap inside their column when the table is wider than the window; a table too wide even at 3 columns
+    per cell falls back to the old row-by-row form. Returns the rendered lines."""
+    rows, aligns, head = [], None, 0
+    for ln in lines:
+        if TABLE_SEP.match(ln) and aligns is None and rows:
+            aligns = [("r" if c.endswith(":") and not c.startswith(":") else "c" if c.startswith(":") and
+                       c.endswith(":") and len(c) > 1 else "l") for c in _table_cells(ln)]
+            head = len(rows)
+            continue
+        rows.append(_table_cells(ln))
+    if not rows:
+        return []
+    n = max(len(r) for r in rows)
+    rows = [r + [""] * (n - len(r)) for r in rows]
+    aligns = (aligns or []) + ["l"] * n
+    natural = [max(1, max(vis_len(inline(r[i])) for r in rows)) for i in range(n)]
+    room = (cols or width()) - 1 - (3 * n + 1)
+    if room < 3 * n:
+        return [prose_line(ln) for ln in lines]
+    widths = list(natural)
+    if sum(widths) > room:
+        # water-fill: columns narrower than an equal share keep their width, the rest split what is left
+        left, todo = room, sorted(range(n), key=lambda i: natural[i])
+        while todo:
+            share = left // len(todo)
+            i = todo[0]
+            if natural[i] <= share:
+                widths[i] = natural[i]
+                left -= natural[i]
+                todo.pop(0)
+            else:
+                for j in todo:
+                    widths[j] = max(3, share)
+                break
+    bar = blue("│")
+    out = []
+    for k, r in enumerate(rows):
+        if k == head and head:
+            out.append(blue("├" + "┼".join("─" * (w + 2) for w in widths) + "┤"))
+        cells = [_wrap_cell(r[i], widths[i]) for i in range(n)]
+        for line_no in range(max(len(c) for c in cells)):
+            parts = []
+            for i in range(n):
+                txt = inline(cells[i][line_no]) if line_no < len(cells[i]) else ""
+                pad = widths[i] - vis_len(txt)
+                if aligns[i] == "r":
+                    txt = " " * pad + txt
+                elif aligns[i] == "c":
+                    txt = " " * (pad // 2) + txt + " " * (pad - pad // 2)
+                else:
+                    txt = txt + " " * pad
+                parts.append(" " + (bold(txt) if k < head and TTY else txt) + " ")
+            out.append(bar + bar.join(parts) + bar)
+    return out
 
 
 # A code line carries ONLY the code: no gutter or side border, so a mouse selection of the code lines pastes
@@ -333,6 +423,7 @@ class MarkdownStream:
         self.buf = ""
         self.shown = ""        # raw partial text already on screen for the current line
         self.code = None       # None, or [lang, [lines]]
+        self.table = []        # Markdown table rows held until the table ends, then drawn aligned
 
     def _erase_partial(self):
         if not self.shown or not TTY:
@@ -343,7 +434,17 @@ class MarkdownStream:
         self.write("\r" + (f"\x1b[{rows - 1}A" if rows > 1 else "") + "\x1b[J")
         self.shown = ""
 
+    def _flush_table(self):
+        if self.table:
+            rows, self.table = self.table, []
+            for row in render_table(rows):
+                self.write(row + "\n")
+
     def _emit_line(self, line):
+        if self.code is None and TABLE_ROW.match(line):
+            self.table.append(line)
+            return
+        self._flush_table()
         m = FENCE.match(line)
         if self.code is None and m:
             self.code = [m.group(2), []]
@@ -379,6 +480,8 @@ class MarkdownStream:
             self._erase_partial()
             self._emit_line(self.buf)
         self.buf = ""
+        if TTY:
+            self._flush_table()
         if TTY and self.code is not None:
             self.write(_code_bottom() + "\n")
             self.code = None

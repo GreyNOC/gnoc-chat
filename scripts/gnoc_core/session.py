@@ -10,7 +10,7 @@ from .state import STATE
 from .util import _now, _read, _sha
 
 
-PER_CHAT = ("history", "briefed", "auto", "_calls", "sid", "title", "_dedup_hosts", "_whole_files", "_desktop", "_tainted", "_untrusted_text", "_turn_off", "_refusals", "_ghost", "_turn_tools", "_turn_probes", "_receipts_from", "_briefed_for", "collab",
+PER_CHAT = ("history", "briefed", "auto", "_calls", "sid", "title", "_dedup_hosts", "_whole_files", "_desktop", "_tainted", "_untrusted_text", "_turn_off", "_refusals", "_ghost", "_turn_tools", "_turn_refused", "_turn_probes", "_receipts_from", "_briefed_for", "collab",
             # set for the length of ONE /plan turn. A /plan turn that was killed never cleared it, session.json kept
             # it, and every later chat inherited plan mode: the first plan(action=set) ended the turn on the spot,
             # no answer, plan at 0/6 (SWE marathon 2026-11-21, turn 10)

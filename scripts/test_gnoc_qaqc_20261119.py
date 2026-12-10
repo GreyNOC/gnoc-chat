@@ -379,6 +379,16 @@ class OrdersAfterAnOpenerGetTools(unittest.TestCase):
         for t in ["hello", "how are you today?", "thanks!", "ok cool"]:
             self.assertTrue(G.is_small_talk(t), t)
 
+    def test_an_explicit_no_tools_request_gets_no_tools_and_no_fan_out(self):
+        # drive 2026-12-10 at effort ultra: this request pre-planned 6 bots that read repo files
+        for t in ["without using any tools, reply with only a markdown table of Mars, Jupiter and Saturn",
+                  "no tools, just explain what a mutex is in a few paragraphs please",
+                  "do not use any tools and explain TCP slow start"]:
+            self.assertTrue(G.is_conversation(t), t)
+            self.assertFalse(G.worth_both_gpus(t), t)
+        for t in ["why does the worker have no tools?", "fix the failing tests in scripts/ and run them"]:
+            self.assertFalse(G.is_conversation(t), t)
+
 
 class PromptLine(Repo):
     def test_ctrl_o_keeps_what_was_typed(self):

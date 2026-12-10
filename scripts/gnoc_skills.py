@@ -630,15 +630,18 @@ def remove(name, h=None):
 
 # ------------------------------------------------------------------ the end-of-turn hint
 def hint(calls, interrupted=False, tests_failing=False, unverified_edit=False, tainted=False, hunting=False,
-         proposed=()):
+         proposed=(), refused=0, looped=False):
     """One line for the end of a turn, or ''. A waiting proposal is always named; otherwise a long task that
     finished clean (HINT_MIN_CALLS+ tool calls, not interrupted, the last test run passing, no untested edit,
-    no outside text read, not a hunt) gets the suggestion. It never blocks and never proposes by itself."""
+    no outside text read, not a hunt, at most one refused call, no reasoning loop) gets the suggestion. It never
+    blocks and never proposes by itself. Drive 2026-12-10: a turn with six refused repeat calls and a cut-off
+    reasoning loop was called "finished clean" and offered as a skill."""
     if proposed:
         n = len(proposed)
         return (f"{n} skill proposal{'s' if n > 1 else ''} waiting: /skills review shows the diff; nothing is "
                 "saved until you approve it")
-    if calls >= HINT_MIN_CALLS and not (interrupted or tests_failing or unverified_edit or tainted or hunting):
+    if calls >= HINT_MIN_CALLS and not (interrupted or tests_failing or unverified_edit or tainted or hunting
+                                        or refused >= 2 or looped):
         return (f"that took {calls} steps and finished clean; if you will do it again, say \"save that as a "
                 "skill\" and approve it with /skills review")
     return ""

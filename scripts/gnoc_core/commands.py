@@ -655,10 +655,11 @@ def handle_slash(agent, line, legacy):
         elif rest.strip():
             say(red("  reasoning: low | med | high | ultra"))
         e = effort()
-        say(green("● ") + white("reasoning ") + yellow({"medium": "med"}.get(EFFORT[0], EFFORT[0])) + dim(
+        from .terms import hang as _hang   # the status line wrapped at column 0 at 160 columns (drive 2026-12-10)
+        say(_hang(green("● ") + white("reasoning ") + yellow({"medium": "med"}.get(EFFORT[0], EFFORT[0])) + dim(
             f"  ·  model thinking {e['think']}  ·  {steps_label(e)} steps a turn  ·  up to {e['fanout']} parallel bot(s)"
             + ("  ·  both GPUs on every message" if e["deep"] else "")
-            + ("  ·  the lead fans big work out to bots on both GPUs" if EFFORT[0] == "ultra" else "")))
+            + ("  ·  the lead fans big work out to bots on both GPUs" if EFFORT[0] == "ultra" else "")), indent=2))
     elif cmd == "effort":
         w = rest.split()
         if w and w[0].lower() in ("steps", "step"):
@@ -682,13 +683,14 @@ def handle_slash(agent, line, legacy):
             elif lvl:
                 say(red(f"  effort: {' | '.join(EFFORTS)}   (or /effort steps <n>)"))
         e = effort()
-        say(green("● ") + white("effort ") + yellow(EFFORT[0]) + dim(
+        from .terms import hang as _hang
+        say(_hang(green("● ") + white("effort ") + yellow(EFFORT[0]) + dim(
             f"  ·  reasoning {e['think']} (qwen thinking {'on' if e['qwen_think'] else 'off'})  ·  "
             f"{steps_label(e)} lead / {e['worker_steps']} worker steps per turn"
             + (f" (preset {EFFORTS[EFFORT[0]]['steps']}, overridden)" if STEPS_OVERRIDE[0] is not None else "")
             + (f"  ·  per-tool loop guard {_turn_call_cap('http_request') or 'off'}"
                if STEPS_OVERRIDE[0] is not None else "")
-            + ("  ·  both GPUs on every message" if e["deep"] else "")))
+            + ("  ·  both GPUs on every message" if e["deep"] else "")), indent=2))
     elif cmd in ("cd", "dir"):  # /dir is the same command: GreyNOC types either
         if not rest:
             say(f"  working directory: {_rel_home(root())}")

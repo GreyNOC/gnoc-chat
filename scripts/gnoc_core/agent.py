@@ -3269,6 +3269,8 @@ class Agent:
                                           tests_failing=bool(state.get("tests_failing")),
                                           unverified_edit=bool(state.get("unverified_edit")),
                                           tainted=bool(self.s.get("_tainted")),
+                                          refused=int(self.s.get("_turn_refused") or 0),
+                                          looped=bool(state.get("think_loops")),
                                           hunting=bool(is_directive or self.s.get("hunting")),
                                           proposed=self.s.get("_skill_proposed") or ())
         self.s.pop("_skill_proposed", None)
@@ -3294,6 +3296,7 @@ class Agent:
         self.s["_turn_tools_last"] = int(self.s.get("_turn_tools") or 0)
         self.s["_turn_probes_last"] = int(self.s.get("_turn_probes") or 0)
         self.s.pop("_turn_tools", None)
+        self.s.pop("_turn_refused", None)
         self.s.pop("_turn_probes", None)
         with contextlib.suppress(Exception):
             announce_goal_change()  # a goal the agent set itself must not appear silently

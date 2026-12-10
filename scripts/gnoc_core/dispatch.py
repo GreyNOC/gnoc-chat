@@ -1252,6 +1252,7 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
             if re.match(r"\s*(refused|not run|bad arguments|budget exhausted|no raw capture|no saved identity|no such (file|identity|folder|directory)|unknown or unavailable|route wall|route closed|GHOST-PATH)\b", txt, re.I) \
                     or re.search(r"\bis a directory, not a file\b|\bwas already shown in full\b", txt[:200]):
                 streak[name] = streak.get(name, 0) + 1
+                ctx.s["_turn_refused"] = int(ctx.s.get("_turn_refused") or 0) + 1   # the skill hint reads it
                 # D50 (drive cycle 19, 2026-10-26 05:48Z): the decision tools are never switched off. hunt_hypothesis
                 # refused three LEAD claims on refusals (404, shell, 403) and the breaker then switched it off for the
                 # turn, which is the only tool that can record the dead/unfired verdict the phase was waiting for.

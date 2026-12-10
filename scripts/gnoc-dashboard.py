@@ -187,6 +187,10 @@ class Scrubber:
         for p in (os.listdir(tdir) if os.path.isdir(tdir) else []):
             if not os.path.isdir(os.path.join(tdir, p)):
                 continue
+            # a one- or two-letter folder (an empty targets/x appeared 2026-12-09) is no brand, and as a program
+            # it turned every "x" in an answer into a pseudonym: "10.0.0.x" came out "10.0.0.cyberdyne"
+            if len(p) < 3:
+                continue
             self.programs.add(p.lower())
             self.deny.update(x for x in re.split(r"[-_.]", p.lower()) if x and x not in GENERIC_PARTS and len(x) > 2)
             hunts = os.path.join(tdir, p, "hunts")
@@ -202,6 +206,8 @@ class Scrubber:
         for stage in ("drafts", "submitted", "archive", "leads"):
             root = os.path.join(self.ws, "reports", stage)
             for p in (os.listdir(root) if os.path.isdir(root) else []):
+                if len(p) < 3:
+                    continue
                 self.programs.add(p.lower())
                 sub = os.path.join(root, p)
                 if os.path.isdir(sub):

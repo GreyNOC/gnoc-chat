@@ -547,9 +547,11 @@ class TurnEndHint(unittest.TestCase):
 
     def test_no_hint_when_not_earned(self):
         for kw in ({"interrupted": True}, {"tests_failing": True}, {"unverified_edit": True}, {"tainted": True},
-                   {"hunting": True}):
+                   {"hunting": True}, {"refused": 2}, {"looped": True}):
             self.assertEqual(K.hint(20, **kw), "", kw)
         self.assertEqual(K.hint(K.HINT_MIN_CALLS - 1), "")
+        # one refused call (a declined prompt, a policy no) does not spoil an otherwise clean turn
+        self.assertIn("save that as a skill", K.hint(20, refused=1))
 
     def test_a_waiting_proposal_is_always_named(self):
         self.assertIn("/skills review", K.hint(0, proposed=["S12345678"]))
