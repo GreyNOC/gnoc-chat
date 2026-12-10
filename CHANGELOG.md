@@ -96,8 +96,7 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 - `HUNT_TARGET` now wins over a resumed programme in the chat context, the app's own scripts stay
   ahead of a legacy workspace's copy on `sys.path`, and prose punctuation around a leg id is cleaned
   before the exact-row lookup.
-- The dev-IdP runbook is corrected to the collector login endpoints and records the HCA/aptia/CBRE/
-  Galileo negatives plus the HISA registration-portal lead.
+- The dev-IdP runbook is corrected to the collector login endpoints.
 
 ### Compute mesh
 

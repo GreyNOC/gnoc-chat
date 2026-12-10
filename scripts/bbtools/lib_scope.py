@@ -246,7 +246,7 @@ _LEG_DECOR = " \t\r\n'\",;:()[]{}<>“”‘’"
 def normalize_leg(value: str) -> str:
     """The leg id without the punctuation a model wraps around it.
 
-    Measured 2026-12-09: the lead sent leg='devidp-hca”, ' (a smart quote and comma copied from prose),
+    Measured 2026-12-09: the lead sent leg='devidp-x”, ' (a smart quote and comma copied from prose),
     which is not a row id and refused every retry. Stripping decoration cannot widen the gate: the
     cleaned id still has to match an exact row, host and method in LEG-ALLOW.tsv. A path-like value keeps
     its dots and slashes and still fails the id regex.
