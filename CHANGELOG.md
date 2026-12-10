@@ -5,6 +5,17 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Files that are not models are refused, not downloaded
+
+- `gnoc engine pull` (and every pull through the engine's API) refuses a LoRA adapter, a vision projector, a draft
+  model or an importance matrix: by its file name before anything downloads, by a ranged read of its GGUF header
+  before the download, and by the header again after it. The message names what the file is and the repo's real
+  model quants. Before, a repo's `-LoRA.gguf` downloaded and then failed to load as a model.
+- Those files are no longer listed as quants of a Hugging Face repo.
+- An adapter or projector stored by an earlier pull is left out of `/api/tags`, so no model picker offers it, and
+  asking for it says what it is and how to remove it (`gnoc engine rm`). `/api/tags?all=1` still lists it, with
+  `details.kind`.
+
 ### Security checks of this computer, and fewer wasted tool calls
 
 - Native Windows has a machine security check again: `defend` reads this computer's Windows Security, read-only.
