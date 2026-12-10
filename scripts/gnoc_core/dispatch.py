@@ -1,4 +1,5 @@
 """Running tool calls: planning a batch (refusals, approval), _exec with the operator's hooks and builder isolation, output caps, the office activity log, and run_tools."""
+import json
 import os
 import re
 from .runtime import bind
@@ -1182,6 +1183,23 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
         except Exception as e:  # a policy check that raised on odd arguments: refuse this call, keep the turn
             plan.append((name, args, f"not run: checking {name} failed ({type(e).__name__}: {e})"))
     results = [None] * len(plan)
+    # The same call twice in one step (a local model that emits its tool call twice, natively and again in the
+    # text, or simply repeats it) ran twice side by side and showed twice: two identical web searches for one
+    # question. The copy is not run; it gets the first one's result.
+    same = {}
+    seen_calls = {}
+    for i, (n, a, pre) in enumerate(plan):
+        if pre is not None:
+            continue
+        try:
+            key = (n, json.dumps(a, sort_keys=True, default=str))
+        except (TypeError, ValueError):
+            continue
+        if key in seen_calls:
+            same[i] = seen_calls[key]
+            plan[i] = (n, a, "")
+        else:
+            seen_calls[key] = i
     n_run = sum(1 for _, _, pre in plan if pre is None)
     for i, (n, a, pre) in enumerate(plan):
         if pre is not None:
@@ -1197,7 +1215,7 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
             say(green("● ") + T.bblue(nm) + dim(f"({_brief(a)})"))
         SPIN.start("Running " + (plan[run_idx[0]][0] if n_run == 1 else f"{n_run} tools in parallel"))
     for i, (n, a, pre) in enumerate(plan):
-        if pre is not None:  # declined at the prompt or refused by policy: the office says so too
+        if pre is not None and i not in same:  # declined at the prompt or refused by policy: the office says so too
             _activity({"ev": "tool", "phase": "blocked", "name": n, "arg": _act_arg(a, n), "why": str(pre)[:120]})
     try:
         got = _parallel([_act_run(plan[i][0], plan[i][1], ctx) for i in run_idx], max_workers=4,
@@ -1248,6 +1266,8 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
                 streak[name] = 0
     except Exception:  # noqa: BLE001 - a bookkeeping failure must never cost the turn
         pass
+    for i, j in same.items():
+        results[i] = f"(the same call as the one before it in this step; it was run once)\n{results[j]}"
     for i, (name, args, pre) in enumerate(plan):   # T1.1: the A-B-A-B nudge rides on the call that completed it
         note = _take_osc_note(args)
         if note and pre is None:
@@ -1256,7 +1276,8 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
     for i, ((name, args, pre), res) in enumerate(zip(plan, results)):
         if rewrites[i]:   # the model reads that its call was changed, and into what
             res = f"{rewrites[i]}\n{res}"
-        show_result(prefix, name, args, res, announced=(pre is None and len(prefix) <= 2))
+        if i not in same:   # a copy that was not run is not shown as a second action
+            show_result(prefix, name, args, res, announced=(pre is None and len(prefix) <= 2))
         msgs.append({"role": "tool", "tool_name": asked[i] if rewrites[i] else name, "content": res})
     return _cap_turn_tools(msgs, ctx)
 

@@ -39,6 +39,9 @@ DEFAULT_CHILD_TOKENS = 150_000   # a 9B worker's typical 20-step run is ~60-90k 
 MIN_CHILD_TOKENS = 2_000
 DEFAULT_CHILD_SECONDS = 210      # GNOC_WORKER_WALL's default: the wall a single delegate worker always had
 SUMMARY_KEYS = ("result", "evidence", "files", "open_questions")
+# Tasks in one delegate call. Each task gets a thread that waits for a pool slot, so a model that emitted a list of
+# hundreds started hundreds of threads and queued them all on one turn; past this the call is refused whole.
+MAX_TASKS = 16
 
 # The read-only default. WORKER_TOOLS also carries tools that WRITE harness state (node/asset upserts, identities
 # save, oracle commits, phase release) or send bursts (race, sweep, oast registrations); a delegated child gets

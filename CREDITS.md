@@ -42,3 +42,6 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
 
 Design ideas for the Hermes-parity work were taken from the documentation and source of Nous Research's Hermes
 Agent (MIT). No Hermes code was copied.
+- Helper agents and long tasks QA (`claude/subagent-longtask-fixes`, 2026-12-10): `team` members under the child
+  rules, helpers that keep what they found on a timeout, a task cap per `delegate`, one run for a call repeated in
+  a step, and an empty web search that says why.
