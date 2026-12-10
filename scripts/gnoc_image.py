@@ -300,6 +300,17 @@ def _engine_hosts():
     return out
 
 
+def progress_text(row):
+    """One progress row as a line: 'pulling sdxl.gguf: 42% of 6.9 GB' while a file downloads, else its status.
+    The first picture downloads the image model (several GB) and only the step's name was shown, so a long download
+    looked like a stuck tool call."""
+    status = str(row.get("status") or "")
+    total, done = row.get("total") or 0, row.get("completed") or 0
+    if status and isinstance(total, (int, float)) and isinstance(done, (int, float)) and total > 0:
+        return f"{status}: {100 * min(done, total) / total:.0f}% of {total / 1e9:.1f} GB"
+    return status
+
+
 def _engine_image(addr, body, timeout, say):
     """POST /api/gnoc/image to the engine at addr; -> (png bytes, info) or raises."""
     import base64
@@ -316,7 +327,7 @@ def _engine_image(addr, body, timeout, say):
             if row.get("image"):
                 last = row
             elif row.get("status") and row["status"] != "success":
-                say(str(row["status"]))
+                say(progress_text(row))
     if not last:
         raise RuntimeError("the engine sent no image")
     return base64.b64decode(last.pop("image")), last
@@ -352,7 +363,7 @@ def engine_generate(prompt, negative="", width=None, height=None, steps=None, se
     if png is None:
         import gnoc_engine
         png, info = gnoc_engine.make_image(prompt, body["negative"], width, height, steps, body["seed"],
-                                           progress=lambda row: row.get("status") and say(str(row["status"])))
+                                           progress=lambda row: row.get("status") and say(progress_text(row)))
         info["where"] = "this computer"
     d = out_dir or DELIVER
     os.makedirs(d, exist_ok=True)
@@ -367,6 +378,22 @@ def engine_generate(prompt, negative="", width=None, height=None, steps=None, se
 LAST_ENGINE_INFO = [{}]
 
 
+def _printed(every=2.0, out=print, clock=time.monotonic):
+    """A say() that prints progress lines for whoever watches the tool (the terminal, gnoc code's window): a new step
+    at once, the same step's percentage at most every `every` seconds."""
+    last = {"step": None, "at": 0.0}
+
+    def say(text):
+        text = str(text or "").strip()
+        step = text.split(":", 1)[0]
+        now = clock()
+        if not text or (step == last["step"] and now - last["at"] < every):
+            return
+        last["step"], last["at"] = step, now
+        out(f"  {text}", flush=True)
+    return say
+
+
 def generate(prompt, negative="", width=1024, height=1024, steps=28, cfg=6.5, seed=None, out_dir=None,
              timeout=600, lead=None):
     """lead: the chat model's name on the desktop, if it lives there - unloaded before the render, loaded
@@ -374,7 +401,7 @@ def generate(prompt, negative="", width=1024, height=1024, steps=28, cfg=6.5, se
     reachable, gnoc's own engine draws it (engine_generate)."""
     LAST_ENGINE_INFO[0] = {}
     if not comfy_configured() or not up():
-        return engine_generate(prompt, negative, width, height, None, seed, out_dir)
+        return engine_generate(prompt, negative, width, height, None, seed, out_dir, say=_printed())
     width, height = clamp_dims(width, height)
     steps = max(4, min(int(steps), 60))
     seed = int(seed) if seed is not None else random.randint(1, 2**31 - 1)

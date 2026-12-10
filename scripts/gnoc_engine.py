@@ -611,6 +611,68 @@ def ram_bytes():
     return 0
 
 
+def avail_ram_bytes():
+    """System memory free for a model now, in bytes (Linux MemAvailable, Windows ullAvailPhys, else the total)."""
+    with contextlib.suppress(OSError, ValueError):
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    if os.name == "nt":
+        with contextlib.suppress(Exception):
+            import ctypes
+
+            class _M(ctypes.Structure):
+                _fields_ = [("n", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+                    (k, ctypes.c_ulonglong) for k in ("total", "avail", "tp", "ap", "tv", "av", "ext")]
+            m = _M()
+            m.n = ctypes.sizeof(_M)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+                return int(m.avail)
+    return ram_bytes()
+
+
+# A model is placed GPU first, then system memory, by llama.cpp's own fit (on by default): the window is shrunk to
+# --fit-ctx, the dense layers go to the GPU with a MoE model's expert tensors in RAM, and what still does not fit
+# runs from RAM on the CPU. What no tier can hold is refused before llama-server starts, in plain words, instead of
+# a load that pages the file from disk for many minutes. GNOC_ENGINE_ALLOW_OVERCOMMIT=1 lets it try anyway.
+LOAD_HEADROOM = 1 << 30       # what the window, the compute buffers and the rest of the computer need beside it
+
+
+def memory_refusal(name, need, free_vram, avail_ram):
+    """'' when a model of `need` bytes fits the free GPU memory plus the free RAM, else why not."""
+    if os.environ.get("GNOC_ENGINE_ALLOW_OVERCOMMIT") == "1" or not need or not avail_ram:
+        return ""
+    have = max(0, free_vram) + avail_ram
+    if need + LOAD_HEADROOM <= have:
+        return ""
+    gib = 1 << 30
+    return (f"{name} needs about {need / gib:.1f} GB, and this computer has {free_vram / gib:.1f} GB free on the GPU "
+            f"and {avail_ram / gib:.1f} GB of free RAM. Close other programs that use memory, or pick a smaller "
+            "quantisation of the model (GNOC_ENGINE_ALLOW_OVERCOMMIT=1 tries anyway, very slowly).")
+
+
+_BUFFER = re.compile(r"(\S+) model buffer size =\s*([\d.]+) MiB")
+
+
+def placement(log_text):
+    """(bytes on GPUs, bytes in system memory) from the model buffers llama-server logged, or None when it logged
+    none. CPU, CPU_Mapped, CPU_REPACK and *_Host buffers are system memory; CUDA0, Vulkan0, ROCm0 and Metal are the
+    GPU. The layer count alone ('offloaded 49/49 layers') says nothing about a MoE model whose experts the fit left
+    in RAM: every layer counts as offloaded."""
+    found = _BUFFER.findall(log_text or "")
+    if not found:
+        return None
+    gpu_b = ram_b = 0
+    for buf, mib in found:
+        n = int(float(mib) * (1 << 20))
+        if buf.upper().startswith("CPU") or buf.endswith("_Host"):
+            ram_b += n
+        else:
+            gpu_b += n
+    return gpu_b, ram_b
+
+
 def budget_for(kind, vram, ram):
     """fit_budget() for any machine whose GPU and memory are known: this one, or another one that told us
     (GET /api/machine)."""
@@ -1766,15 +1828,19 @@ class Runner:
         return need if free < need and (not total or need < total - 512) else 0
 
     def size_vram(self):
-        """Bytes of the model on the GPU, from the layer split llama-server logged ('offloaded 29/29 layers').
-        llvmpipe and --device none are the CPU: 0, whatever the layer count says."""
+        """Bytes of the model on the GPU: the model buffers llama-server logged, else the layer split
+        ('offloaded 29/29 layers'). llvmpipe and --device none are the CPU: 0, whatever the log says."""
         if self.on_cpu():
             return 0
         try:
             with open(self.log, errors="replace") as f:
-                m = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", f.read(200000))
+                head = f.read(400000)
         except OSError:
-            m = []
+            head = ""
+        got = placement(head)
+        if got is not None:
+            return got[0]
+        m = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", head)
         if not m or not int(m[-1][1]):
             return 0
         return int(self.man.get("size", 0) * int(m[-1][0]) / int(m[-1][1]))
@@ -1921,6 +1987,11 @@ class Pool:
         fixed for this GPU, else auto (fitted to the GPU), else DEFAULT_CTX; never under what the request asked."""
         def cap(n):
             return min(n, trained) if trained else n
+        free = free_vram_mib()
+        why = memory_refusal(shown(man["name"]), int(man.get("size") or 0),
+                             (free << 20) if free is not None else gpu()[1], avail_ram_bytes())
+        if why:
+            raise EngineError(why, 507)
         fixed = int((man.get("params") or {}).get("num_ctx") or 0)
         choice = ctx_choice()
         if not fixed and isinstance(choice, int):
@@ -3032,6 +3103,13 @@ def run_chat(model, prompt=None, ask=input, out=sys.stdout):
 
 
 # ------------------------------------------------------------------ command line
+def _where(m):
+    """'9.1 GB on the GPU, 4.2 GB in RAM' for a loaded model row of /api/ps."""
+    on, size = int(m.get("size_vram") or 0), int(m.get("size") or 0)
+    ram = max(0, size - on)
+    return f"{_gb(on)} on the GPU" + (f", {_gb(ram)} in RAM (runs on the CPU)" if ram > size * 0.02 else "")
+
+
 def _gb(n):
     return f"{(n or 0) / 1e9:.1f} GB"
 
@@ -3064,8 +3142,7 @@ def _status():
     print(f"  store       {MODELS}  ({len(models())} models)")
     if kind == "gnoc":
         for m in api(at, "/api/ps", timeout=5).get("models") or []:
-            print(f"  loaded      {m['name']}  ctx {m.get('context_length')}  {_gb(m.get('size_vram'))} on the GPU "
-                  f"of {_gb(m.get('size'))}")
+            print(f"  loaded      {m['name']}  ctx {m.get('context_length')}  {_where(m)}")
     return 0
 
 
@@ -3130,8 +3207,7 @@ def _cmd_ps(rest, opt):
         return 1
     rows = api(_at(), "/api/ps", timeout=5).get("models") or []
     for m in rows:
-        print(f"  {m['name']:<60} ctx {m.get('context_length')}  {_gb(m.get('size_vram'))} on the GPU of "
-              f"{_gb(m.get('size'))}  until {str(m.get('expires_at'))[11:19]}")
+        print(f"  {m['name']:<60} ctx {m.get('context_length')}  {_where(m)}  until {str(m.get('expires_at'))[11:19]}")
         if m.get("gpu_note"):
             print(f"    {m['gpu_note']}")
     if not rows:

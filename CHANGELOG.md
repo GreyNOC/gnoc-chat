@@ -5,6 +5,15 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Big models: GPU first, then RAM, said plainly
+
+- The engine now reports where a loaded model really is: `gnoc engine ps` and status show "9.0 GB on the GPU,
+  12.7 GB in RAM (runs on the CPU)" from the buffers llama.cpp allocated. Before, a MoE model whose expert weights
+  llama.cpp's fit had left in RAM showed as entirely on the GPU, because every layer counts as offloaded.
+- A model too big for the free GPU memory plus the free RAM is refused before it loads, with both figures and what
+  to do, instead of a load that pages the file from disk. `GNOC_ENGINE_ALLOW_OVERCOMMIT=1` tries anyway.
+- The first picture's image-model download shows its percentage while it runs.
+
 ### Setup checks that the model runs
 
 - `gnoc setup` now loads the lead model on this computer once before it says ready. A downloaded model the model

@@ -98,6 +98,27 @@ class RestoreGpu(unittest.TestCase):
         self.assertEqual(seen, [1], "the finally must still hand the card back")
 
 
+
+class DownloadProgress(unittest.TestCase):
+    """The image model's first download shows how far it got, not only the step's name."""
+
+    def test_rows_with_a_size_read_as_a_percentage(self):
+        self.assertEqual(I.progress_text({"status": "pulling m.gguf", "total": 6_900_000_000,
+                                          "completed": 2_898_000_000}), "pulling m.gguf: 42% of 6.9 GB")
+        self.assertEqual(I.progress_text({"status": "drawing 512x512"}), "drawing 512x512")
+        self.assertEqual(I.progress_text({"status": "x", "total": "?", "completed": 1}), "x")
+
+    def test_printed_progress_is_spaced_out(self):
+        t, out = [0.0], []
+        say = I._printed(out=lambda s, **_: out.append(s), clock=lambda: t[0])
+        say("pulling a: 1% of 6.9 GB")
+        say("pulling a: 2% of 6.9 GB")
+        t[0] = 3.0
+        say("pulling a: 40% of 6.9 GB")
+        say("drawing 1024x1024")
+        say("")
+        self.assertEqual(out, ["  pulling a: 1% of 6.9 GB", "  pulling a: 40% of 6.9 GB", "  drawing 1024x1024"])
+
 if __name__ == "__main__":
     unittest.main()
 

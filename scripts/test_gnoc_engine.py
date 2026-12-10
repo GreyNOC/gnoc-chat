@@ -1131,6 +1131,56 @@ class SharedWithAnotherComputer(unittest.TestCase):
         self.assertIn(("POST", "/api/gnoc/update"), E.ROUTES)
 
 
+
+class Placement(unittest.TestCase):
+    """Where a loaded model's weights are (GPU or RAM), and a model that no tier can hold refused in words."""
+
+    MOE_LOG = ("load_tensors: offloaded 41/41 layers to GPU\n"
+               "load_tensors:   CPU_Mapped model buffer size = 12417.30 MiB\n"
+               "load_tensors:        CUDA0 model buffer size =  8161.75 MiB\n"
+               "load_tensors:    CUDA_Host model buffer size =   100.00 MiB\n")
+
+    def test_buffers_say_what_is_on_the_gpu_and_what_is_in_ram(self):
+        on, ram = E.placement(self.MOE_LOG)
+        self.assertEqual(on, int(8161.75 * (1 << 20)))
+        self.assertEqual(ram, int(12417.30 * (1 << 20)) + int(100.0 * (1 << 20)))
+        self.assertEqual(E.placement("Vulkan0 model buffer size = 10.00 MiB")[0], 10 << 20)
+        self.assertIsNone(E.placement("load_tensors: offloaded 41/41 layers to GPU"))
+
+    def test_size_vram_reads_the_buffers_not_the_layer_count(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        r = E.Runner.__new__(E.Runner)
+        r.man, r.log, r.cpu_only = {"size": 21 << 30}, os.path.join(d, "r.log"), False
+        with open(r.log, "w") as f:
+            f.write("using device CUDA0 (NVIDIA card)\n" + self.MOE_LOG)
+        self.assertEqual(r.size_vram(), int(8161.75 * (1 << 20)))
+
+    def test_a_model_bigger_than_free_gpu_and_ram_is_refused_in_words(self):
+        gib = 1 << 30
+        self.assertEqual(E.memory_refusal("m", 20 * gib, 15 * gib, 10 * gib), "")
+        why = E.memory_refusal("big", 30 * gib, 15 * gib, 10 * gib)
+        self.assertIn("big needs about 30.0 GB", why)
+        self.assertIn("15.0 GB free on the GPU and 10.0 GB of free RAM", why)
+        self.assertEqual(E.memory_refusal("m", 30 * gib, 0, 0), "", "unknown memory is never a refusal")
+        with unittest.mock.patch.dict(os.environ, {"GNOC_ENGINE_ALLOW_OVERCOMMIT": "1"}):
+            self.assertEqual(E.memory_refusal("big", 30 * gib, 15 * gib, 10 * gib), "")
+
+    def test_load_refuses_before_llama_server_starts(self):
+        man = {"name": "big", "size": 40 << 30, "model": "sha256-x"}
+        with unittest.mock.patch.object(E, "free_vram_mib", return_value=8000), \
+                unittest.mock.patch.object(E, "avail_ram_bytes", return_value=8 << 30), \
+                unittest.mock.patch.object(E.Runner, "start") as start:
+            with self.assertRaises(E.EngineError) as cm:
+                E.Pool._load(man, 0, 0, False)
+        self.assertEqual(cm.exception.status, 507)
+        start.assert_not_called()
+
+    def test_status_line_says_how_much_is_in_ram(self):
+        self.assertEqual(E._where({"size": 21_700_000_000, "size_vram": 9_000_000_000}),
+                         "9.0 GB on the GPU, 12.7 GB in RAM (runs on the CPU)")
+        self.assertEqual(E._where({"size": 9_000_000_000, "size_vram": 9_000_000_000}), "9.0 GB on the GPU")
+
 if __name__ == "__main__":
     unittest.main()
 
