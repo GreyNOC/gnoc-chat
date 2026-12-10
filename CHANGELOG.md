@@ -13,6 +13,9 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 - A model too big for the free GPU memory plus the free RAM is refused before it loads, with both figures and what
   to do, instead of a load that pages the file from disk. `GNOC_ENGINE_ALLOW_OVERCOMMIT=1` tries anyway.
 - The first picture's image-model download shows its percentage while it runs.
+- A model larger than the GPU's free memory now gets a q8_0 KV cache (with flash attention), half the size of the
+  default one, so llama.cpp's fit puts more of the model's weights on the GPU and less runs from RAM.
+  `GNOC_ENGINE_KV` sets it (auto, f16, q8_0, q4_0); `GNOC_ENGINE_FIT_MARGIN` sets how much GPU memory is left free.
 
 ### Setup checks that the model runs
 

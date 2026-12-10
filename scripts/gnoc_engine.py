@@ -49,6 +49,7 @@ Settings (environment):
     GNOC_ENGINE_HOME         llama.cpp builds, logs, pid file (default ~/.local/share/gnoc-chat/engine)
     GNOC_LLAMA_SERVER        use this llama-server binary instead of an installed build
     GNOC_ENGINE_ARGS         extra llama-server arguments, e.g. "-ngl 99 -ctk q8_0 -ctv q8_0"
+    GNOC_ENGINE_KV           KV cache type: auto (q8_0 when the model overflows the GPU), f16, q8_0, q4_0
     GNOC_ENGINE_CTX          context window for every GPU: a number, or auto (default: what `gnoc engine context`
                              set for this GPU, else auto; 16384 on the CPU)
     GNOC_ENGINE_FIT_MARGIN   MiB of GPU memory auto leaves free for the desktop and other programs (default 1024)
@@ -653,6 +654,30 @@ def memory_refusal(name, need, free_vram, avail_ram):
 
 
 _BUFFER = re.compile(r"(\S+) model buffer size =\s*([\d.]+) MiB")
+
+
+# KV CACHE WHEN A MODEL OVERFLOWS THE GPU. Weights the card cannot hold run from RAM on the CPU, and while they do the
+# GPU mostly waits on them. A q8_0 cache takes half the GPU memory of the default f16 one with a quality loss too
+# small to measure in practice, so llama.cpp's fit puts that much more of the model on the card. Used only when the
+# model file alone is larger than the card's free memory (a model that fits keeps the full-precision cache).
+# GNOC_ENGINE_KV: "auto" (default), "f16" never quantise, "q8_0"/"q4_0" always.
+KV_MODE = (os.environ.get("GNOC_ENGINE_KV", "auto") or "auto").strip().lower()
+
+
+def overflow_args(exe, size, free_vram_bytes, mode=None):
+    """llama-server arguments that give an overflowing model more room on the GPU: a quantised KV cache (which
+    needs flash attention). [] when the model fits, the GPU is unknown, or this build lacks the flags."""
+    mode = (mode or KV_MODE)
+    if mode in ("f16", "off", "none", "0"):
+        return []
+    if mode == "auto":
+        if not size or not free_vram_bytes or size <= free_vram_bytes - FIT_MARGIN * (1 << 20):
+            return []
+        mode = "q8_0"
+    if mode not in ("q8_0", "q4_0") or not (server_supports(exe, "-ctk") and server_supports(exe, "-ctv")):
+        return []
+    fa = ["-fa", "on"] if server_supports(exe, "-fa") else []
+    return fa + ["-ctk", mode, "-ctv", mode]
 
 
 def placement(log_text):
@@ -1665,6 +1690,10 @@ class Runner:
                "-b", os.environ.get("GNOC_ENGINE_BATCH", "512")]
         if self.man.get("mmproj"):
             cmd += ["--mmproj", blob_path(self.man["mmproj"])]
+        if not getattr(self, "embed", False) and not getattr(self, "cpu_only", False):
+            free = free_vram_mib()
+            cmd += overflow_args(exe, int(self.man.get("size") or 0),
+                                 (free << 20) if free is not None else gpu()[1])
         if SPEC.lower() not in ("", "none", "off", "0") and not getattr(self, "embed", False) \
                 and server_supports(exe, "--spec-type") and server_supports(exe, SPEC):
             cmd += ["--spec-type", SPEC]

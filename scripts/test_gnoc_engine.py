@@ -1181,6 +1181,27 @@ class Placement(unittest.TestCase):
                          "9.0 GB on the GPU, 12.7 GB in RAM (runs on the CPU)")
         self.assertEqual(E._where({"size": 9_000_000_000, "size_vram": 9_000_000_000}), "9.0 GB on the GPU")
 
+
+class OverflowKvCache(unittest.TestCase):
+    """A model bigger than the card's free memory gets a q8_0 KV cache, so more of its weights fit on the GPU."""
+
+    def args(self, size, free, mode="auto", knows=True):
+        with unittest.mock.patch.object(E, "server_supports", return_value=knows):
+            return E.overflow_args("llama-server", size, free, mode)
+
+    def test_only_a_model_that_overflows_the_gpu_gets_a_quantised_cache(self):
+        gib = 1 << 30
+        self.assertEqual(self.args(20 * gib, 16 * gib), ["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"])
+        self.assertEqual(self.args(8 * gib, 16 * gib), [])
+        self.assertEqual(self.args(20 * gib, 0), [], "an unknown GPU is never guessed at")
+
+    def test_the_setting_wins_and_an_old_build_gets_nothing(self):
+        gib = 1 << 30
+        self.assertEqual(self.args(20 * gib, 16 * gib, "f16"), [])
+        self.assertEqual(self.args(2 * gib, 16 * gib, "q4_0")[-2:], ["-ctv", "q4_0"])
+        self.assertEqual(self.args(20 * gib, 16 * gib, "bogus"), [])
+        self.assertEqual(self.args(20 * gib, 16 * gib, knows=False), [])
+
 if __name__ == "__main__":
     unittest.main()
 
