@@ -35,6 +35,15 @@ precheck_hook("code_review", _review_needs_scope)
 
 
 
+def _local_receipt(method, url, status, length, error=""):
+    """Put a loopback request on the turn's receipt list. It went on the wire, so the end-of-turn block must count
+    it: three 200s from the local lab printed "0 captured requests this turn (a browser or js_mine fetch is not a
+    captured request)" under an answer quoting their bodies (drive 2026-12-10, turn 150). No raw file is saved
+    (there is no programme dir), so the row shows raw=-."""
+    from gnoc_core import receipts
+    receipts.record(method, url, status, length, "", error=error)
+
+
 def _local_page(url, method="GET", headers=None):
     """GET/HEAD of a page on THIS machine (a coding chat's own dev server): no program, no scope, no hunt
     bookkeeping. Without it http_request raised TypeError on a None program, and the browser said "call
@@ -71,7 +80,9 @@ def _local_page(url, method="GET", headers=None):
     except urllib.error.HTTPError as e:
         status, reason, head, raw = e.code, e.reason, e.headers, e.read(200_000)
     except (urllib.error.URLError, OSError, ValueError) as e:
+        _local_receipt(method, url, None, None, f"{type(e).__name__}: {getattr(e, 'reason', e)}")
         return f"request failed: {type(e).__name__}: {getattr(e, 'reason', e)} ({url})"
+    _local_receipt(method, url, status, len(raw))
     ctype = (head.get("Content-Type") if head else "") or ""
     body = raw.decode("utf-8", "replace")
     return (f"HTTP {status} {reason}  {url}\ncontent-type: {ctype}  ·  {len(raw)} bytes\n\n"
@@ -1938,7 +1949,11 @@ def t_code_review(ctx, scope="diff", paths=None, focus=""):
     with open(fp, "w") as f:
         f.write(report + "\n\nRAW SUSPICIONS:\n" + json.dumps(findings, indent=1)[:40000]
                 + "\n\nRAW MODEL OUTPUT:\n" + "\n---- retry ----\n".join(x[:20000] for x in raw) + "\n")
-    ctx.s["_last_review"] = {"confirmed": sum(1 for k in kept if k["verdict"] == "CONFIRMED"), "kept": len(kept)}
+    # "open": kept findings that their own check did not contradict. A PLAUSIBLE one whose check RAN CLEAN was sent
+    # back to the lead as work: the lead had already made parse_line strip its fields and tested it, then spent nine
+    # more minutes on a finding its own check refuted (drive 2026-12-10, turn 514)
+    ctx.s["_last_review"] = {"confirmed": sum(1 for k in kept if k["verdict"] == "CONFIRMED"), "kept": len(kept),
+                             "open": sum(1 for k in kept if not str(k.get("note") or "").startswith("check RAN CLEAN"))}
     return _spill(report + f"\nfull review: {os.path.relpath(fp, WS)}", "review")
 
 

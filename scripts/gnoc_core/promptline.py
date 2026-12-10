@@ -22,10 +22,22 @@ def _prefilled_input(prompt_text):
     with contextlib.suppress(Exception):
         readline.set_pre_input_hook(_hook)
     try:
-        return input(prompt_text)
+        line = input(prompt_text)
     finally:
         with contextlib.suppress(Exception):
             readline.set_pre_input_hook(None)
+    return typed_over(sug, line)
+
+
+def typed_over(sug, line):
+    """The line the user meant when a suggestion was pre-filled. readline inserts the suggestion as real text, so
+    typing APPENDS to it: after a step-limit turn offered "continue", typing /effort steps off sent
+    "continue/effort steps off", which ran as a chat message and never changed the budget (drive 2026-12-10).
+    Text glued straight onto the suggestion was typed over it; a space first means they extended it. Only a word
+    suggestion: the Ctrl-O picker pre-fills "@" to be typed onto ("@calc.py")."""
+    if sug[:1].isalpha() and line.startswith(sug) and len(line) > len(sug) and not line[len(sug)].isspace():
+        return line[len(sug):]
+    return line
 
 
 # ---------------------------------------------------------------- the prompt line: @mentions, tab completion

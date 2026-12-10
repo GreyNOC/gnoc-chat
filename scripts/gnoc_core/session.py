@@ -37,12 +37,23 @@ INJECTED = (NOTES_TAG, "[HUNT ", "BOT EVENTS", "BOT FINDINGS", "Now answer me di
             "Your last test run FAILED", "You changed code and have not run", "You changed a file the browser",
             "An independent review of your diff", "That is the same answer as your last turn",
             "3 tool steps left", "Plan set and shown", "STEP LIMIT reached",
+            # more turn-loop nudges: a resumed chat was titled "Your last test run has failures (test_add_accumulates,"
+            # (drive 2026-12-10, turn 590). Prefixes long enough that his own words do not start with them.
+            "Your last test run has failures (", "Your last test run still fails (",
+            "I asked for a change that keeps behaviour as it was. ",
+            "I asked only to run that. Do not change anything and do not ", "Stop calling tools: ",
+            "Stop there: do not call any tool and do not announce another",
+            "You answered about this code without reading any of ", "You now have your tools for files, commands and this",
+            "You stated what is on this machine without running ",
+            # the repetition cut's nudge (agent.py, Windows defend loop fix)
+            "Your last reply started repeating itself and was cut",
             # the end-of-turn request receipts (gnoc_core/receipts.py TAG), a harness note, never his words
             "[RECEIPTS (harness)",
             # every later nudge of a turn carries agent.NOTICE in front (gnoc_core/agent.py _mark_notices)
             "[notice from gnoc")
 # preambles gnoc puts IN FRONT of GreyNOC's own words; the words after the first blank line are still his
-_PREAMBLES = ("BOT EVENTS since my last message:", "[I interrupted my previous request on purpose")
+_PREAMBLES = ("BOT EVENTS since my last message:", "[I interrupted my previous request on purpose",
+              "[the user ran /undo since my last message")
 
 
 _SID_N = [0]
@@ -218,22 +229,33 @@ def _own_text(content):
     c = str(content or "").strip()
     while c.startswith(_PREAMBLES):
         c = c.split("\n\n", 1)[1].strip() if "\n\n" in c else ""
+    # ... and the notes gnoc appends AFTER them: /sessions listed a chat as "do you remember what we found in the
+    # lab? [gnoc: this asks about an EA" (drive 2026-12-10, turn 549)
+    c = c.split("\n\n[gnoc:", 1)[0]
     c = " ".join(c.split())
     return "" if not c or c.startswith(INJECTED) else c
 
 
 def _title_of(history):
+    """The first thing the user said, skipping slash commands: two chats were listed as "/changes" (drive 2026-12-10,
+    turn 549). A chat that holds nothing but commands is still named by its first one."""
+    first_cmd = ""
     for m in history:
         c = _own_text(m.get("content")) if m.get("role") == "user" else ""
-        if c:
+        if c and c.startswith("/"):
+            first_cmd = first_cmd or c[:70]
+        elif c:
             return c[:70]
-    return "(no message)"
+    return first_cmd or "(no message)"
 
 
 def _stored_title(d):
     """A saved chat's title: the stored one unless it was taken from an injected message before
     _own_text existed, in which case it is worked out again from the history."""
     t = d.get("title") or ""
+    # a title saved before 2026-12-10 can carry an appended gnoc note or be a bare slash command: work it out again
+    if t and (t.startswith("/") or "[gnoc:" in t):
+        return _title_of(d.get("history") or [])
     return t if t and _own_text(t) and t != "(no message)" else _title_of(d.get("history") or [])
 
 

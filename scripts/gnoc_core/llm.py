@@ -728,6 +728,7 @@ def _role_set(role, spec):
         say(red(f"  the {host} Ollama is not reachable") + dim(
             "  (is it on, and is Ollama there listening on the network? gnoc gpus shows every host)"))
     have = {n for h, n, _ in model_rows() if h == host}
+    unchecked = not have and host in bind("MODEL_ROWS_MISSING")[0]
     if have and name not in have and name + ":latest" not in have:
         # a typo used to become the role and break every later turn; only an unreachable host is trusted
         say(red(f"  {name} is not installed on {__import__('llm_endpoints').host_label(host)}'s Ollama: "
@@ -737,7 +738,9 @@ def _role_set(role, spec):
     if err:
         say(red("  " + err))
         return False
-    say(green(f"  {role} -> {spec}"))
+    say(green(f"  {role} -> {spec}") + (yellow(
+        f"   (not checked: {__import__('llm_endpoints').host_label(host)}'s model list did not answer, so a typo "
+        "would only show on the next message)") if unchecked else ""))
     if os.path.exists(SPLIT_FLAG):
         say(yellow("  note: split mode is enabled, and it overrides both roles while it is up")
             + dim("  (gnoc split status; gnoc split down to clear)"))
@@ -1440,6 +1443,7 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
             raise RuntimeError(f"{model}@{host}: HTTP {e.code} {detail}")
     content, calls, thinking, thought = [], [], False, []
     degenerate = False
+    cut_short = False   # the server stopped it at the output-token limit (done_reason "length")
     think_tail, think_n, think_loop = "", 0, False
     _think_loop = __import__("gnoc_core.llmwire", fromlist=["_think_loop"])._think_loop
     t0, tin, tout = time.time(), 0, 0
@@ -1458,6 +1462,7 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
             cpumode.first_byte()
             if chunk.get("done"):
                 tin, tout = chunk.get("prompt_eval_count") or 0, chunk.get("eval_count") or 0
+                cut_short = chunk.get("done_reason") == "length"
                 cpumode.note_rates(host, model, chunk)
                 try:
                     if int(chunk.get("context_length") or 0) >= 2048:   # gnoc's engine: the window it loaded with
@@ -1513,6 +1518,15 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
                 + "\n\n[cut: the model started repeating itself and was not going to stop. Everything after "
                   "the cut was that repetition. If a long literal belongs here - a hash, a key, a digest - "
                   "read it from the file or the tool output instead of retyping it.]")
+    if cut_short and text and not calls and not degenerate and on_text:
+        # gnoc's engine reports a length stop and it was dropped: an answer ending "- `/tmp/claude-1000/s/860553415"
+        # read as complete (drive 2026-12-10, turn 533). Say where it was cut, the way the repetition cut does.
+        # Only on an answer someone reads (on_text): a title, a JSON extract or a num_predict=8 probe is cut by design
+        # and its caller parses the text.
+        note = "\n\n[cut: the model hit its output limit here, so this ends mid-way. Say 'continue' for the rest.]"
+        if on_text:
+            on_text(note)
+        text = text.rstrip() + note
     out = {"role": "assistant", "content": text}
     if think_loop:
         out["_think_loop"] = True

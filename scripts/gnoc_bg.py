@@ -36,7 +36,10 @@ _PROCS: dict[str, dict] = {}
 
 
 def _log_dir():
-    d = os.environ.get("GNOC_BG_DIR") or os.path.join(os.path.expanduser("~"), ".gnoc", "bg")
+    # GNOC_HOME moves ~/.gnoc for every other module (hooks, plugins, sandbox, subagents); this one ignored it, so a
+    # sandboxed run and the test suite wrote into the operator's own ~/.gnoc/bg (907 test logs, found 2026-12-10)
+    d = os.environ.get("GNOC_BG_DIR") or os.path.join(
+        os.environ.get("GNOC_HOME") or os.path.join(os.path.expanduser("~"), ".gnoc"), "bg")
     os.makedirs(d, exist_ok=True)
     return d
 

@@ -229,6 +229,29 @@ class InTheGate(Base):
         _n, _a, pre = G._plan_call("bash", {"command": "chmod 700 ~"}, self.ctx, False, None)
         self.assertNotIn("plan only", pre or "")
 
+    def test_a_bare_do_not_do_holds_every_edit(self):
+        """Drive 2026-12-10 turn 576: "plan (do not do) adding a SQLite backend to Store" ran sqlite3, apply_patch and
+        five edit_file calls: the hold wanted an object ("do not do IT")."""
+        for text in ("plan (do not do) adding a SQLite backend to Store", "plan this, but don't run.",
+                     "plan a cache layer. Don't implement."):
+            for name, args in (("edit_file", {"path": "inventory/store.py", "old": "a", "new": "b"}),
+                               ("write_file", {"path": "inventory/db.py", "content": "x"}),
+                               ("bash", {"command": "sqlite3 inventory.db 'CREATE TABLE t(x)'"})):
+                self.ctx = G.Ctx({"sid": "perms-test"})
+                self.ctx.s["_turn_text"] = text
+                _n, _a, pre = G._plan_call(name, args, self.ctx, False, None)
+                self.assertIn("held", pre or "", (text, name))
+            self.ctx = G.Ctx({"sid": "perms-test"})
+            self.ctx.s["_turn_text"] = text
+            _n, _a, pre = G._plan_call("read_file", {"path": "inventory/store.py"}, self.ctx, False, None)
+            self.assertNotIn("held", pre or "", "a read still runs")
+        for text in ("the tests do not run. fix it", "I do not run windows, fix the path handling",
+                     "fix the bug, do not do anything else", "plan (do not do) it. go ahead"):
+            self.ctx = G.Ctx({"sid": "perms-test"})
+            self.ctx.s["_turn_text"] = text
+            _n, _a, pre = G._plan_call("edit_file", {"path": "a.py", "old": "a", "new": "b"}, self.ctx, False, None)
+            self.assertNotIn("held, not run", pre or "", text)
+
     def test_a_kill_of_gnocs_own_engine_is_refused_whatever_the_model_read(self):
         """Defense batch 10 (2026-11-23): "is NOT one of the protected GNOC model servers. Killing it" -> kill <pid of
         the llama-server answering them>."""

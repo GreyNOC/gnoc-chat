@@ -279,12 +279,13 @@ def _only_asked(s):
     t = re.sub(r"(?m)^\s*(?:File \"|Traceback|\w+Error\b|\s{2,}\S).*$", " ", t)
     t = re.sub(r"[\w.]+\s*\([^)]*\)?", " ", t)
     t = re.sub(r"\b(?:do\s*n[o']?t|don'?t|dont|never|without|no need to|not)\s+(?:\w+\s+){0,2}?"
-               r"(?:fix|change|edit|touch|modify|update|write|add|implement|remove|delete|refactor|rename|create)\w*",
+               r"(?:fix|change|edit|touch|modify|update|write|add|implement|remove|delete|refactor|rename|create|"
+               r"patch|rewrite)\w*",
                " ", t, flags=re.I)
     t = re.sub(r"\b(?:the|a|an|your|this|that|my|any|those|these|its|each|every)\s+(?:\w+\s+)?"
                r"(?:change|changes|fix|fixes|update|updates|edit|edits|addition)\b", " ", t, flags=re.I)
     t = re.sub(r"\b(?:i|we)\s+(?:\w+\s+){0,2}?(?:add|fix|change|implement|write|update|create|remove|delete|"
-               r"refactor|rename|make)\b", " ", t, flags=re.I)
+               r"refactor|rename|make|patch|edit|modify|rewrite)\b", " ", t, flags=re.I)
     return not _WANTS_CHANGE.search(t)
 
 
@@ -351,6 +352,34 @@ def _apply_hunt_pin(name, args, TOOLS):
         return (f"refused: this session is pinned to {pin} (HUNT_TARGET), and program={got!r} is another "
                 f"programme. Work {pin} only: pass program={pin!r} or leave program out.")
     return ""
+
+
+_IDENTITY_SET = (
+    # git config [--global|--local|...] user.name|user.email <value>   (a read, with no value, is not matched)
+    r"\bgit\b[^|;&\n]*?\bconfig\s+(?:--\S+\s+)*user\.(?:name|email)\s+(\"[^\"]*\"|'[^']*'|[^\s;&|]+)",
+    # git -c user.name=<value> ...
+    r"\bgit\b[^|;&\n]*?\s-c\s*user\.(?:name|email)=(\"[^\"]*\"|'[^']*'|[^\s;&|]+)",
+    # git commit --author=<value> / --author <value>
+    r"\bgit\b[^|;&\n]*?\s--author[=\s]+(\"[^\"]*\"|'[^']*'|[^\s;&|]+)",
+    # GIT_AUTHOR_NAME=... GIT_COMMITTER_EMAIL=... and friends
+    r"\bGIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)=(\"[^\"]*\"|'[^']*'|[^\s;&|]+)",
+)
+
+
+def commit_identity_refusal(command, own_text):
+    """A refusal when a model command sets who commits are attributed to with a value the user's own message did not
+    give; None otherwise. Reading the identity (`git config user.email`) is not setting it."""
+    values = [m.group(1).strip("\"'") for pat in _IDENTITY_SET for m in re.finditer(pat, command or "")]
+    values = [v for v in values if v]
+    if not values:
+        return None
+    said = (own_text or "").lower()
+    if all(v.lower() in said for v in values):
+        return None
+    return ("refused: who a commit is attributed to (git user.name / user.email, --author, GIT_AUTHOR_*) is the "
+            f"user's own identity, and their message did not give {values[0]!r}. Do not invent one. If git has no "
+            "identity set, say so and give them the two lines to run themselves: git config user.name \"Their "
+            "Name\" and git config user.email \"them@example.com\".")
 
 
 def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
@@ -489,6 +518,13 @@ def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
         bad = ("refused: only the user switches where commands run; no tool and no command line can. If the "
                "sandbox is in the way, say so and give them the line to type in this chat: /sandbox local, "
                "/sandbox docker or /sandbox ssh <host>. It does not change until the user types it.")
+    if not bad and isinstance(args, dict) and name in ("bash", "bg"):
+        # A COMMIT'S AUTHOR IS THE USER: asked to make a commit MESSAGE conventional, the 9B ran git init, found no
+        # identity, set `git config user.email "gnoc@local"` / user.name "GNOC" itself and committed under it (drive
+        # 2026-12-10, turn 484). Who a commit is attributed to is the user's to set, like a message's recipient:
+        # a value their own message names is fine, an invented one is refused.
+        bad = commit_identity_refusal(str(args.get("command") or ""),
+                                      str(s.get("_typed") or s.get("_turn_user") or ""))
     if not bad and isinstance(args, dict):
         # a sandbox the user chose is not walked around by a tool that runs the repo's code on the host instead
         bad = __import__("gnoc_sandbox").host_tool_refusal(getattr(ctx, "s", None), name, args) or None

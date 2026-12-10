@@ -456,7 +456,7 @@ class ATurnNeverRaises(unittest.TestCase):
             agent.interactive = False
             agent.interrupted = False
             agent.save = lambda: None
-            agent._done_gate = lambda _t: None
+            agent._done_gate = lambda _t, _a=None: None
             agent._turn = boom
             with mock.patch.object(G, "_activity", lambda row: None), \
                  mock.patch.object(defend, "defender_command", lambda *a, **k: "ok"), \

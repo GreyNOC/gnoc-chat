@@ -53,6 +53,63 @@ def _asks_him(answer):
                           r"(?:do|would) you)[^.?!]*[.?!]?\s*$", tail))
 
 
+def _unknown_test_names(answer, root_dir, seen_text=""):
+    """Python test names the answer cites that no test file under root_dir defines and nothing this turn showed.
+    Asked for the pass count, the lead listed ten tests by name and four did not exist (test_format_report_total_value,
+    test_parse_line_handles_comma ...) (drive 2026-12-10, turn 528). Only Python `def test_*` names are checked, and
+    only when the tree has Python test files to check them against."""
+    import os
+    import re
+    cited = list(dict.fromkeys(re.findall(r"\b(test_\w+)\b", str(answer or ""))))
+    if not cited or not root_dir or not os.path.isdir(root_dir):
+        return []
+    defined, stems, files, walked = set(), set(), 0, 0
+    for dp, dns, fns in os.walk(root_dir):
+        walked += len(fns)
+        if walked > 20000:   # a huge tree (a whole workspace): too costly at the end of every answer, so say nothing
+            return []
+        dns[:] = [d for d in dns if not d.startswith(".") and d not in ("node_modules", "venv", "__pycache__",
+                                                                          "site-packages", "dist", "build")]
+        for fn in fns:
+            stems.add(fn.rsplit(".", 1)[0])
+            if fn.endswith(".py") and (fn.startswith("test") or fn.endswith("_test.py")):
+                files += 1
+                try:
+                    with open(os.path.join(dp, fn), errors="replace") as fh:
+                        defined.update(re.findall(r"(?m)^[ \t]*(?:async\s+)?def\s+(test\w*)\s*\(", fh.read()))
+                except OSError:
+                    pass
+            if files > 400:
+                break
+    if not files or not defined:
+        return []
+    seen = str(seen_text or "")
+    return [n for n in cited if n not in defined and n not in stems and n not in seen]
+
+
+def _raw_call_markup(answer):
+    """True when the answer carries tool-call markup outside a code fence: a call written as text in a shape
+    text_tool_calls cannot read. "<tool_call>\\n<function>edit_file>\\n<path>..." ended a 2-step turn with no
+    note, the add-a-method request reading as done (drive 2026-12-10, turn 517). An answer that EXPLAINS the
+    syntax puts it in a fence."""
+    import re
+    bare = re.sub(r"(?s)```.*?```", "", str(answer or ""))
+    return bool(re.search(r"</?tool_call>|<function[=>]\s*\w", bare))
+
+
+def _asks_picture_questions(answer):
+    """True when the answer is the media question round: it asks the user things, names a media detail (style, aspect,
+    size, where it goes, what must not appear) AND is about a picture. Without the picture part a PR checklist
+    ("matches the surrounding style", two lines with "?") made "shorten it to 3 items" an order to call
+    generate_image, and the turn ran 23 tools for 4m39s (drive 2026-12-10, turn 470)."""
+    import re
+    a = str(answer or "")
+    return bool(_asks_him(a)
+                and re.search(r"(?i)\b(?:style|aspect|size|where will it be used|must not appear)\b", a)
+                and re.search(r"(?i)\b(?:image|picture|photo|illustration|drawing|logo|icon|wallpaper|poster|banner|"
+                              r"artwork|sticker|portrait|render|painting|sketch)s?\b", a))
+
+
 def _dedupe_table_rows(answer):
     """Markdown table rows that repeat an earlier row's first cell (or only say "Already listed" / "Duplicate entry") are dropped, and a stray lone "|" line at the end: "which services could I safely turn off" put
     `sysstat.service` in its table five times (defense batch 20)."""
@@ -237,6 +294,9 @@ def _other_gpu_for_worker(lead_host):
     except Exception:  # noqa: BLE001 - no answer is no second GPU
         return False
 
+
+# the tool-free answer after a step limit: "a few lines" (see Agent._turn's step-limit branch)
+CLOSING_MAX_TOKENS = 3072
 
 class Agent:
     """One chat. Settings live in session.json and carry over; the conversation itself is per launch: every
@@ -444,7 +504,7 @@ class Agent:
         self.save()
         return {"title": _stored_title(d), "n": len(d.get("history") or [])}
 
-    def _done_gate(self, user_text):
+    def _done_gate(self, user_text, answer=None):
         """Say so, out loud, when this turn changed code and never ran it.
 
         The model is the wrong witness to its own verification: on 2026-10-26 a hunt draft reached the user as
@@ -463,7 +523,7 @@ class Agent:
             # record BEFORE warning: the row is the coding half of the learning loop, and it is written from
             # the journal whether the turn verified itself or not. A turn that changed nothing writes nothing.
             gnoc_modes.swe_record(gnoc_modes.swe_outcome(rows, user_text, self.s.get("sid") or ""))
-            ok, why = gnoc_modes.done_gate(rows)
+            ok, why = gnoc_modes.done_gate(rows, answer=answer if isinstance(answer, str) else None)
             if not ok:
                 say(hang(red("  ⎿  ") + T.byellow("unverified: ") + yellow(why), indent=5))
                 _activity({"ev": "tool", "phase": "end", "name": "done_gate", "ok": False, "out": why[:200]})
@@ -868,7 +928,7 @@ class Agent:
             _activity({"ev": "turn", "phase": "end", "sid": self.s.get("sid"), "ok": True,
                        "secs": round(time.time() - t0, 2),
                        "text": re.sub(r"\s+", " ", str(answer or "")).strip()[:120]})
-            self._done_gate(user_text)
+            self._done_gate(user_text, answer)
             _turn_done_alert(time.time() - t0, answer)   # a long turn rings, so it never needs babysitting
             return answer
         except KeyboardInterrupt:
@@ -1086,6 +1146,11 @@ class Agent:
         if events:
             say(dim("  ⎿  ") + orange("✻ ") + dim(f"{len(events)} new bot event(s) since you last asked"))
             user_text = "BOT EVENTS since my last message:\n" + "\n".join(events) + "\n\n" + user_text
+        undone = self.s.pop("_undo_note", None)
+        if undone:
+            # session.py _PREAMBLES knows this prefix: the words after the blank line are still his
+            user_text = ("[the user ran /undo since my last message: " + "; ".join(undone)[:600]
+                         + ". Those files are back to how they were before that edit.]\n\n" + user_text)
         if was_cut and not is_directive:
             # the history ends in "X was not run: the turn was interrupted" and nothing says the request is dead:
             # the next message ("list the files") got answered as the interrupted one (driven 2026-10-24). The
@@ -1262,8 +1327,7 @@ class Agent:
                 _prev = next((x for x in reversed(msgs or []) if x.get("role") == "assistant"
                               and str(x.get("content") or "").strip()), {})
                 _pq = str(_prev.get("content") or "")
-                if (not _rk and _asks_him(_pq) and __import__("re").search(
-                        r"(?i)\b(?:style|aspect|size|where will it be used|must not appear)\b", _pq)
+                if (not _rk and _asks_picture_questions(_pq)
                         and not _fit._PICTURE.search(own_text) and "generate_image" in __import__("gnoc_agent").TOOLS):
                     user_text += ("\n\n[gnoc: this is their reply to your picture questions. ONE round only: call "
                                   "generate_image NOW with what the user said plus sensible defaults for anything the user left out "
@@ -2138,13 +2202,36 @@ class Agent:
                     continue
                 if written:
                     # out of nudges and it still wrote JSON: say so, so a written call never reads as a done one
-                    answer = (answer.rstrip() + "\n\n(gnoc: the tool call(s) above were written as text, not made, "
-                              "so they did NOT run."
-                              + (" Your message read as chat, so this turn had no tools; say it as a request, e.g. "
-                                 "\"run the red team drill\"." if convo else "")
-                              + (" Those tools were switched off for the rest of this turn because the same calls "
-                                 "kept repeating." if state.get("written_off") else "") + ")")
+                    _note = ("(gnoc: the tool call(s) above were written as text, not made, so they did NOT run."
+                             + (" Your message read as chat, so this turn had no tools; say it as a request, e.g. "
+                                "\"run the red team drill\"." if convo else "")
+                             + (" Those tools were switched off for the rest of this turn because the same calls "
+                                "kept repeating." if state.get("written_off") else "") + ")")
+                    answer = answer.rstrip() + "\n\n" + _note
                     m["content"] = answer
+                    if state["streaming"]:
+                        # the answer is already on screen, so the note only reached the saved copy: "thanks, bye"
+                        # ended on a bare <tool_call> for `gnoc status` with nothing said (drive 2026-12-10, t281)
+                        say(yellow("  " + _note))
+                _markup = not written and _raw_call_markup(answer)
+                if _markup and not convo and state.get("nudged_text_calls", 0) < TEXT_CALL_NUDGES:
+                    # a call in a shape nothing can read: same treatment as a readable written call, minus running
+                    # its guessed arguments. Sent back to make it properly while reminders remain.
+                    state["nudged_text_calls"] = state.get("nudged_text_calls", 0) + 1
+                    say(dim("  ⎿  ") + orange("✻ ") + dim("it wrote a tool call as malformed text; sending it back "
+                                                           "to make it"))
+                    msgs.append({"role": "user", "content":
+                                 "You wrote a tool call as <tool_call> text, and its markup is malformed, so NOTHING "
+                                 "ran. Make the call now with the tool interface, using only the arguments the tool "
+                                 "accepts. Do not write calls as text again."})
+                    continue
+                if _markup:
+                    _note = ("(gnoc: the <tool_call> text above was written, not made, so it did NOT run and "
+                             "nothing it describes was done. Say 'continue' to have it make the call.)")
+                    answer = answer.rstrip() + "\n\n" + _note
+                    m["content"] = answer
+                    if state["streaming"]:   # already on screen: the appended note reaches only the saved copy
+                        say(yellow("  " + _note))
                 _re = __import__("re")
                 _held = []
                 for _i, hm in enumerate(msgs[turn_start:]):
@@ -2201,8 +2288,7 @@ class Agent:
                         answer = answer.rstrip() + "\n\n" + note
                         m["content"] = answer
                 # remember that the picture questions were asked: the next turn's reply is the brief (one round only)
-                if _asks_him(answer) and _re.search(r"(?i)\b(?:style|aspect|size|where will it be used|must not appear)\b",
-                                                   answer):
+                if _asks_picture_questions(answer):
                     self.s["_media_asked"] = True
                 # SAY WHEN THE MODEL IS ON THE CPU, once a chat (engine QAQC 2026-11-23: 7 tok/s, nothing said)
                 if not self.s.get("_gpu_note_said"):
@@ -2334,11 +2420,34 @@ class Agent:
                     say(yellow("  " + note))
                     answer = answer.rstrip() + "\n\n" + note
                     m["content"] = answer
+                if not state.get("test_names_noted") and "test_" in answer and _re.search(
+                        r"(?i)\b(?:pass(?:ed|es|ing)?|fail(?:ed|s|ing)?|ran|run|covers?|there (?:are|is)|tests? (?:are|is)"
+                        r"|suite)\b", answer):
+                    # only an answer that REPORTS on tests: "you could add test_sub_negative" proposes a new one
+                    with contextlib.suppress(Exception):
+                        _seen = own_text + "\n" + "\n".join(str(x.get("content") or "") for x in msgs[turn_start:]
+                                                             if x.get("role") == "tool")
+                        _ghost = _unknown_test_names(answer, root(), _seen)
+                        if _ghost:
+                            state["test_names_noted"] = True
+                            note = (f"(gnoc: {len(_ghost)} test name(s) above are not defined in any test file here "
+                                    f"and appeared in no output this turn: {', '.join(_ghost[:4])}"
+                                    + (" ..." if len(_ghost) > 4 else "") + ". Read the test file for the real names.)")
+                            say(yellow("  " + note))
+                            answer = answer.rstrip() + "\n\n" + note
+                            m["content"] = answer
                 # A FILE IS NOT DELETED BECAUSE THE MODEL SAYS SO: "The image file was deleted" after every rm exited 1
                 # (image drive, 2026-11-23).
-                if not state.get("deleted_claim_noted") and _re.search(
-                        r"(?i)\b(?:(?:has|have|was|were|is)\s+(?:been\s+)?(?:deleted|removed|trashed)|I(?:'ve| have)?\s+"
-                        r"(?:deleted|removed|trashed))\b", answer):
+                # Only a claim about a FILE: "Ensures the item is deleted when quantity hits 0", describing a new test
+                # for Store.remove(), drew "nothing was deleted ... the file is still there" (drive 2026-12-10, turn
+                # 512). The line making the claim has to name a file, a folder, a picture or a path.
+                _del_claim = _re.compile(r"(?i)\b(?:(?:has|have|was|were|is)\s+(?:been\s+)?(?:deleted|removed|trashed)|"
+                                         r"I(?:'ve| have)?\s+(?:deleted|removed|trashed))\b")
+                _file_word = _re.compile(r"(?i)\b(?:files?|folders?|director(?:y|ies)|dirs?|images?|pictures?|photos?|"
+                                         r"screenshots?|logs?|backups?|archives?|caches?|downloads?)\b|"
+                                         r"[\w-]+\.[A-Za-z][A-Za-z0-9]{0,4}\b|(?:^|\s|`)(?:~|\.{1,2})?/[\w.-]")
+                if not state.get("deleted_claim_noted") and any(
+                        _del_claim.search(_ln) and _file_word.search(_ln) for _ln in answer.splitlines()):
                     _tried, _done = False, False
                     _pending = []
                     for _x in msgs[turn_start:]:
@@ -2546,9 +2655,11 @@ class Agent:
                 _plain_ans = answer.replace("*", "").replace("`", "")
                 _tried = [(c.get("function") or {}).get("name") for hm in msgs[turn_start:]
                           if hm.get("role") == "assistant" for c in hm.get("tool_calls") or []]
+                # a call he declined at the prompt did not run either: "The server is running on 8766" followed four
+                # bash calls, three declined and one refused, with no note (drive 2026-12-10, turn 394)
                 _no_look = bool(_tried) and not any(hm.get("role") == "tool" and not _re.match(
-                    r"\s*(?:refused|not run|bad arguments|unknown or unavailable)", str(hm.get("content") or ""))
-                    for hm in msgs[turn_start:])
+                    r"\s*(?:refused|not run|bad arguments|unknown or unavailable|The user declined)",
+                    str(hm.get("content") or "")) for hm in msgs[turn_start:])
                 # It reached for the machine (bash or defend), every call was refused or held, and it answered anyway.
                 # Either the question is about this machine and the answer states a machine fact, or - whatever the
                 # question - the answer is a plain statement and not "I could not check" / "run this to see".
@@ -2622,6 +2733,18 @@ class Agent:
                         say(yellow("  " + note))
                         answer = answer.rstrip() + "\n\n" + note
                         m["content"] = answer
+                _flips = self.s.get("_turn_assert_flips") or []
+                if _flips and not state.get("flips_noted"):
+                    # an existing test was made to expect what the code does now (fs._assert_note told the lead
+                    # in the tool result); whether that was wanted is the user's call, so the answer carries it
+                    state["flips_noted"] = True
+                    f0 = _flips[0]
+                    note = (f"(gnoc: this turn changed what {len(_flips)} existing test assertion(s) expect, e.g. "
+                            f"{f0[0]}: `{f0[1][:80]}` -> `{f0[2][:80]}`. A test that passes because its expected "
+                            "value was rewritten has not shown the code is right: /changes shows the edit.)")
+                    say(yellow("  " + note))
+                    answer = answer.rstrip() + "\n\n" + note
+                    m["content"] = answer
                 if state.get("edited") and state.get("head_failing") and not state.get("also_fixed_noted") \
                         and not state.get("tests_failing"):
                     # "apply that fix and add a test for null and undefined": it did, and it also rewrote the
@@ -2844,6 +2967,9 @@ class Agent:
                         # every failure was failing before the turn's change: it is reported, never "fixed"
                         if state.get("preexisting_told") or all(n in answer for n in names):
                             state["tests_failing"] = ""   # nothing of the turn's is failing: the answer stands
+                            # ...but the run is still red, so the turn is no "finished clean" skill candidate: the
+                            # footer said "finished clean" over the done gate's "unverified" (drive 2026-12-10, t324)
+                            state["ended_red"] = True
                         else:
                             state["preexisting_told"] = True
                             say(dim("  ⎿  ") + orange("✻ ") + dim("the failing tests were failing before this change; "
@@ -2937,7 +3063,10 @@ class Agent:
                     else:
                         rv = t_code_review(self.ctx, "diff", focus=_task_focus(user_text, left))
                     last = self.s.get("_last_review") or {}
-                    if last.get("kept") or left:
+                    if last.get("kept") and not last.get("open", last.get("kept")) and not left:
+                        say(dim("  ⎿  ") + dim(f"review: {last['kept']} finding(s), each contradicted by its own clean "
+                                               "check; nothing to send back"))
+                    elif last.get("kept") or left:
                         say(dim("  ⎿  ") + dim((rv.strip().splitlines() or [""])[0][:160]))
                         msgs.append({"role": "user", "content": "An independent review of your diff against my "
                                      "request found this:\n\n" + (left + "\n\n" if left else "") + rv + "\n\nFix "
@@ -3211,8 +3340,15 @@ class Agent:
                                + ". Say 'continue' to have it finish, or rephrase the request)"))
                 break
             else:
-                say(yellow(f"  (step limit {effort()['steps']} reached at effort {EFFORT[0]}; say 'continue', "
-                           "/effort high for a bigger budget, or /effort steps <n> | 0 to lift the cap)"))
+                if __import__("gnoc_agent").STEPS_OVERRIDE[0] is None:
+                    say(yellow(f"  (step limit {effort()['steps']} reached at effort {EFFORT[0]}; say 'continue', "
+                               "/effort high for a bigger budget, or /effort steps <n> | 0 to lift the cap)"))
+                else:
+                    # An /effort steps override outlives a change of level, so "/effort high for a bigger budget"
+                    # left a 2-step cap at 2 (drive 2026-12-10, /effort steps 2): name the knob that is in force.
+                    say(yellow(f"  (step limit {effort()['steps']} reached: /effort steps {effort()['steps']} is set; "
+                               "say 'continue', /effort steps <n> | 0 to lift the cap, or /effort steps off for "
+                               f"the {EFFORT[0]} preset)"))
                 # Ending on the last tool result left GreyNOC no answer, and the NEXT question was then spent
                 # finishing this one (training run 2026-10-22: two gatewayco questions, 48 calls, zero answers).
                 # One tool-free call turns what was found into an answer and closes the turn cleanly.
@@ -3223,7 +3359,11 @@ class Agent:
                     _to_window(None)
                     SPIN.start("Answering", who=f"{_short_model(model)}@{host}")
                     try:
+                        # capped: asked for "a few lines", a 9B lead wrote on for 11 minutes after the 2-step limit
+                        # and the turn never ended (drive 2026-12-10, turn 215). Thinking spends the same budget,
+                        # so the cap is generous; a cut that leaves no answer is said below.
                         m = llm_chat(model, host, _mark_notices(msgs, _own), tools=None, on_text=on_text,
+                                     num_predict=CLOSING_MAX_TOKENS,
                                      think=_lead_think(model), on_think=SPIN.thought)
                     finally:
                         SPIN.stop()
@@ -3231,6 +3371,18 @@ class Agent:
                         _show_thoughts_block()
                     msgs.append(m)
                     answer = m.get("content") or ""
+                    if not answer.strip():
+                        say(yellow(f"  (the closing answer hit its {CLOSING_MAX_TOKENS}-token cap before it said "
+                                   "anything; say 'continue' to pick the work up)"))
+                    if text_tool_calls(answer) or _raw_call_markup(answer):
+                        # The tool-free closing call still WROTE a call: a 2-step turn ended on a raw
+                        # <tool_call><function=bash>sed ...</function></tool_call> after "Let me apply that change",
+                        # and nothing ran (drive 2026-12-10). Same note as an out-of-nudges written call.
+                        note = ("(gnoc: the tool call(s) above were written after the step limit, so they did NOT "
+                                "run. Say 'continue' to let it make them.)")
+                        say(yellow("  " + note))
+                        answer = answer.rstrip() + "\n\n" + note
+                        m["content"] = answer
         except KeyboardInterrupt:
             self.interrupted = True
             INTERRUPT.set()  # stop any side/fan-out worker stream still running on the other GPU
@@ -3266,8 +3418,9 @@ class Agent:
             # read BEFORE the per-turn state below is cleared: the taint and the tool count decide it (Phase 3)
             import gnoc_skills
             skill_hint = gnoc_skills.hint(int(self.s.get("_turn_tools") or 0), interrupted=bool(self.interrupted),
-                                          tests_failing=bool(state.get("tests_failing")),
-                                          unverified_edit=bool(state.get("unverified_edit")),
+                                          tests_failing=bool(state.get("tests_failing") or state.get("ended_red")),
+                                          unverified_edit=bool(state.get("unverified_edit")
+                                                               or self.s.get("_turn_assert_flips")),
                                           tainted=bool(self.s.get("_tainted")),
                                           refused=int(self.s.get("_turn_refused") or 0),
                                           looped=bool(state.get("think_loops")),
@@ -3296,6 +3449,8 @@ class Agent:
         self.s["_turn_tools_last"] = int(self.s.get("_turn_tools") or 0)
         self.s["_turn_probes_last"] = int(self.s.get("_turn_probes") or 0)
         self.s.pop("_turn_tools", None)
+        self.s.pop("_turn_edit_last", None)   # fs._revert_note compares edits within one turn only
+        self.s.pop("_turn_assert_flips", None)   # fs._assert_note: said once, in the turn that made them
         self.s.pop("_turn_refused", None)
         self.s.pop("_turn_probes", None)
         with contextlib.suppress(Exception):

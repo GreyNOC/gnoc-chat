@@ -61,7 +61,7 @@ class AgentCoreTestCase(unittest.TestCase):
         agent = self.fake_agent()
         seen, alerts = [], []
         agent._turn = lambda text, deep=False: "hello back"
-        agent._done_gate = lambda text: None
+        agent._done_gate = lambda text, answer=None: None
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(self.G, "_activity", seen.append))
             stack.enter_context(mock.patch.object(self.G, "_turn_done_alert",

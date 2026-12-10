@@ -50,6 +50,10 @@ def sniff(path):
             if any(m in files or (m.startswith("*.") and any(f.endswith(m[1:]) for f in files)) for m in marks):
                 stack = name
                 break
+        if stack == "unknown" and any(f.endswith(".py") for f in files):
+            # loose .py files and no manifest: calc.py + test_calc.py was written up as "a unknown project" with
+            # no test command, so the agent was never told pytest verifies it (drive 2026-12-10, turn 349)
+            stack = "python"
     run = build = test = lint = ""
     if stack == "gnoc-harness":
         run, test, lint = "./scripts/gnoc chat", "python3 scripts/gnoc qaqc", "python3 -m pyflakes scripts"

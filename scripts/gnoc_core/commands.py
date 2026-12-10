@@ -90,6 +90,43 @@ def builtin_command_names(legacy=()):
     return _BUILTIN_CMDS[0] | set(legacy or ())
 
 
+def _local_stamp(iso):
+    """A saved chat's time on the user's clock. They are stored in UTC and were shown as stored, so a chat from a
+    minute ago read 14:06 at 09:06 in New York (drive 2026-12-10, turn 549)."""
+    import datetime as _dt
+    try:
+        t = _dt.datetime.fromisoformat(str(iso))
+        return (t.astimezone() if t.tzinfo else t).strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return str(iso or "")[:16].replace("T", " ")
+
+
+def help_for(text, word):
+    """The /help entries that name /<word>, each with its continuation lines; a pointer back to /help when none."""
+    import re as _re
+    tok = _re.compile(r"(?<![\w/])/" + _re.escape(word) + r"(?![\w-])")
+    ansi = _re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+    entries, cur = [], None
+    for ln in text.split("\n"):
+        # matched on the text without its colours: on a terminal every entry starts with an escape code, so no line
+        # "started with /" and "/help effort" said no entry names /effort (drive 2026-12-10, turns 440-444)
+        bare = ansi.sub("", ln)
+        if _re.match(r"\s{0,4}/", bare):          # an entry starts
+            cur = [(ln, bare)]
+            entries.append(cur)
+        elif cur is not None and bare.startswith("     "):
+            cur.append((ln, bare))
+        else:                                      # a section rule, a heading or a blank line ends the entry
+            cur = None
+    hits = [e for e in entries if tok.search(e[0][1])]
+    if not hits:   # an alias named only inside another entry: /todo lives in the /tasks entry as "(/todo too)"
+        hits = [e for e in entries if any(tok.search(b) for _, b in e)]
+    out = [ln for e in hits for ln, _ in e]
+    if not out:
+        return f"  no /help entry names /{word}  ·  /help lists every command, /commands your own"
+    return "\n".join(out)
+
+
 def handle_slash(agent, line, legacy):
     (
         BAR, DEFENDER_WATCH, _turn_core, EFFORT, EFFORTS, MON, OFFLINE, PLAIN, REASONING_NAMES, SKIP_PERMS, SPIN,
@@ -125,9 +162,17 @@ def handle_slash(agent, line, legacy):
     parts = line[1:].split(maxsplit=1)
     cmd, rest = (parts[0].lower(), parts[1] if len(parts) > 1 else "") if parts else ("help", "")
     if cmd in ("help", "?"):
-        say(help_text())
+        word = rest.strip().lstrip("/").split()[0].lower() if rest.strip() else ""
+        # "/help effort" printed all ~250 lines of help with the effort entry somewhere in the middle (drive
+        # 2026-12-10): a word shows just the entries that name that command
+        say(help_for(help_text(), word) if word else help_text())
     elif cmd == "deep":
-        if rest:
+        if rest.strip().lower() in ("on", "off", "status", "toggle"):
+            # /deep is one request, not a switch: "/deep off" ran a two-GPU turn on the word "off" for 90 s
+            # (drive 2026-12-10, turn 191). The standing version of deep is an effort level.
+            say(yellow("  /deep is one request, not a mode: /deep <request>.") + dim(
+                "  For every turn, /effort max or /effort ultra works the request deep; /effort medium turns it off."))
+        elif rest:
             agent.s["_typed"] = rest
             agent.turn(rest, deep=True)
         else:
@@ -158,16 +203,30 @@ def handle_slash(agent, line, legacy):
         else:
             verb, _, body = arg.partition(" ")
             verb, body = verb.lower(), body.strip()
+
+            # The list shows "T1"; "/todo done 1" was refused with the model's tool syntax ("give id=T<number> as
+            # shown by tasks action=list"), which is no command he can type (drive 2026-12-10, turn 173).
+            def tid(x):
+                x = x.strip()
+                return "T" + x if x.isdigit() else x
+
+            def told(out, x):
+                return red(f"  no task {x}: /{cmd} lists the ids (T1, T2 ...)") \
+                    if str(out).startswith("no task ") else out
             if verb == "add" and body:
                 say(t_tasks(agent.ctx, "add", text=body))
             elif verb in ("done", "reopen") and body:
-                say(t_tasks(agent.ctx, verb, id=body))
+                say(told(t_tasks(agent.ctx, verb, id=tid(body)), body))
             elif verb == "note" and body:
-                tid, _, note = body.partition(" ")
-                say(t_tasks(agent.ctx, "note", id=tid, text=note) if note.strip()
+                x, _, note = body.partition(" ")
+                say(told(t_tasks(agent.ctx, "note", id=tid(x), text=note), x) if note.strip()
                     else red("  usage: /tasks note <T-id> <what you learned>"))
             elif verb in ("done", "reopen", "note"):
                 say(red(f"  usage: /tasks {verb} <T-id>" + (" <text>" if verb == "note" else "")))
+            elif verb in ("rm", "remove", "delete", "del", "drop"):
+                # "/todo rm abc" became a new open task named "rm abc" (drive 2026-12-10, turn 433). The list keeps
+                # every task; closing one is the removal it has.
+                say(red(f"  tasks are not deleted: /{cmd} done <T-id> closes one (/{cmd} lists the ids)"))
             else:
                 # a bare line is a new task, the way a to-do list should behave
                 say(t_tasks(agent.ctx, "add", text=arg))
@@ -653,7 +712,7 @@ def handle_slash(agent, line, legacy):
             EFFORT[0] = agent.s["effort"] = lvl
             agent.save()
         elif rest.strip():
-            say(red("  reasoning: low | med | high | ultra"))
+            say(red("  reasoning: low | med | high | max | ultra"))   # max was accepted but never listed
         e = effort()
         from .terms import hang as _hang   # the status line wrapped at column 0 at 160 columns (drive 2026-12-10)
         say(_hang(green("● ") + white("reasoning ") + yellow({"medium": "med"}.get(EFFORT[0], EFFORT[0])) + dim(
@@ -665,7 +724,12 @@ def handle_slash(agent, line, legacy):
         if w and w[0].lower() in ("steps", "step"):
             # /effort steps <n> | 0 | off - the lead's per-turn tool budget, without editing EFFORTS
             arg = (w[1] if len(w) > 1 else "").lower()
-            if arg in ("off", "preset", "auto", "default"):
+            if len(w) > 2:
+                # "/effort steps 1 2" set the lead to ONE step a turn and dropped the 2 without a word (drive
+                # 2026-12-10, turn 415): a budget that small is too costly to guess at, so two numbers are refused
+                say(red("  /effort steps <n>   takes one number (0 = unlimited, off = back to the preset); nothing "
+                        "changed"))
+            elif arg in ("off", "preset", "auto", "default"):
                 STEPS_OVERRIDE[0] = agent.s["steps_override"] = None
                 agent.save()
             elif arg.isdigit():
@@ -676,7 +740,8 @@ def handle_slash(agent, line, legacy):
             else:
                 say(dim("  /effort steps <n>   (0 = unlimited, off = back to the preset)"))
         else:
-            lvl = rest.strip().lower()
+            # /reasoning takes "med" and shows it as "med"; /effort refused the same word (drive 2026-12-10)
+            lvl = REASONING_NAMES.get(rest.strip().lower(), rest.strip().lower())
             if lvl in EFFORTS:
                 EFFORT[0] = agent.s["effort"] = lvl
                 agent.save()
@@ -685,7 +750,12 @@ def handle_slash(agent, line, legacy):
         e = effort()
         from .terms import hang as _hang
         say(_hang(green("● ") + white("effort ") + yellow(EFFORT[0]) + dim(
-            f"  ·  reasoning {e['think']} (qwen thinking {'on' if e['qwen_think'] else 'off'})  ·  "
+            # A qwen3 lead reasons on every call while the reasoning display is on (_lead_think), whatever the dial
+            # says; qwen_think only reaches the workers and side calls. "qwen thinking off" at low/medium was
+            # false for the lead: the trace showed think=True on its calls (drive 2026-12-10).
+            f"  ·  reasoning {e['think']} (qwen thinking: "
+            + (f"lead on, workers {'on' if e['qwen_think'] else 'off'}" if THINK_UI[0]
+               else ('on' if e['qwen_think'] else 'off')) + ")  ·  "
             f"{steps_label(e)} lead / {e['worker_steps']} worker steps per turn"
             + (f" (preset {EFFORTS[EFFORT[0]]['steps']}, overridden)" if STEPS_OVERRIDE[0] is not None else "")
             + (f"  ·  per-tool loop guard {_turn_call_cap('http_request') or 'off'}"
@@ -1157,8 +1227,11 @@ def handle_slash(agent, line, legacy):
             agent.save()
         elif rest.strip():
             say(red("  usage: /plain on|off"))
+        # the hint names the switch that does something from here: "off" + "/plain off returns ..." offered
+        # nothing to type (drive 2026-12-10, turn 192)
         say((T.blue("  plain chat: ON") if PLAIN[0] else dim("  plain chat: off"))
-            + dim("   just talk, no hunt program or scope; /plain off returns to the hunt agent"))
+            + dim("   /plain off returns to the hunt agent" if PLAIN[0]
+                  else "   /plain on: just talk, no hunt program or scope"))
     elif cmd == "gpu1":  # ask the worker model on the second GPU directly (like /btw, but it answers now)
         if not rest.strip():
             say(red("  usage: /gpu1 <request>   (send it straight to the worker model on the second GPU)"))
@@ -1220,8 +1293,16 @@ def handle_slash(agent, line, legacy):
         if n < 1:   # `/undo 0` sliced rows[-0:], the WHOLE list, and reverted every write of the conversation
             say(red("  /undo 0 reverts nothing; give a count of 1 or more") + dim("  (nothing reverted)"))
             return
+        done = []
         for ln in undo(agent.ctx, n, force="force" in bits):
             say(("  " + green("● ") if ln.startswith(("restored", "removed")) else "  " + yellow("! ")) + ln)
+            if ln.startswith(("restored", "removed")):
+                done.append(ln)
+        if done:
+            # the model is told on its next turn: "which file did that /undo revert?" ran 24 steps re-editing
+            # the reverted file, because nothing in the conversation said an undo had happened (drive
+            # 2026-12-10, turn 211). agent._turn puts these lines in front of his next message.
+            agent.s["_undo_note"] = (agent.s.get("_undo_note") or []) + done
     elif cmd in ("changes", "diff"):
         if rest.strip() not in ("", "short"):
             say(red(f"  usage: /{cmd} [short]"))
@@ -1357,7 +1438,7 @@ def handle_slash(agent, line, legacy):
         if not rows:
             say(dim("  no saved conversations"))
         for i, r in enumerate([r for r in rows if r["sid"] != agent.s.get("sid")], 1):
-            say(f"  {yellow(str(i)):>4} {dim(r['updated'][:16].replace('T', ' '))}  {r['title']}"
+            say(f"  {yellow(str(i)):>4} {dim(_local_stamp(r['updated']))}  {r['title']}"
                 + dim(f"  ({r['n']} msgs{', ' + r['program'] if r.get('program') else ''})"))
     elif cmd == "resume":
         got = agent.resume(rest.strip() or "last")
@@ -1423,8 +1504,13 @@ def handle_slash(agent, line, legacy):
             say(yellow(f"  could not archive the folded messages ({kw['lineage'].last_error[:120]})"))
         agent.save()
         after = ctx_pct_of(agent.s.get("history") or [], host)
-        say(green("● ") + f"compacted {n0} → {len(agent.s['history'])} messages"
-            + dim(f"  ·  ctx {before}% → {after}%"))
+        if len(agent.s["history"]) == n0 and after >= before:
+            # "● compacted 15 → 15 messages · ctx 14% → 14%" called a no-op a compaction (drive 2026-12-10, turn 491)
+            say(dim(f"  nothing to compact: {n0} messages, ctx {after}% - the conversation is still short enough to "
+                    "keep whole"))
+        else:
+            say(green("● ") + f"compacted {n0} → {len(agent.s['history'])} messages"
+                + dim(f"  ·  ctx {before}% → {after}%"))
     elif cmd == "export":
         path, err = export_transcript(agent, rest.strip() or None)
         if err:

@@ -36,7 +36,7 @@ class PrivacySwitches(unittest.TestCase):
         self.assertIn("no persistent identifier", report)
         self.assertIn("IP address", report)
         self.assertIn("gnoc-chat-updater", report)
-        self.assertIn("your-site.example", report)
+        self.assertIn("go to " + P.update_host() + ",", report)   # the host gnoc_update.BASE really contacts
         self.assertNotIn("no usage reporting", report)
 
     def test_one_switch_and_local_only(self):
@@ -124,3 +124,22 @@ class PrivacyInHisWords(unittest.TestCase):
                   "stop automatic updates on windows", "what is telemetry", "does my smart tv send data to the internet",
                   "is my private key safe", "how do I disable auto updates for apt", "what is a privacy policy"):
             self.assertEqual(P(q), "", q)
+
+
+class TheUpdateHostIsTheRealOne(unittest.TestCase):
+    """Drive 2026-12-10: the release build turned the update host in this text into "your-site.example" while
+    gnoc_update.BASE still fetched from the real server, so the disclosure named the wrong host."""
+
+    def test_the_report_names_the_host_the_updater_contacts(self):
+        import urllib.parse
+        import gnoc_update
+        host = urllib.parse.urlsplit(gnoc_update.BASE).netloc
+        out = P.report()
+        self.assertIn(f"go to {host},", out)
+        self.assertNotIn("your-site.example", out)
+        self.assertNotIn("{update_host}", out)
+
+    def test_without_the_updater_it_names_the_role_not_a_wrong_host(self):
+        from unittest import mock
+        with mock.patch.dict(sys.modules, {"gnoc_update": None}):
+            self.assertEqual(P.update_host(), "the release server")

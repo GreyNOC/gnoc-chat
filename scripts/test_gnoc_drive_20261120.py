@@ -703,6 +703,19 @@ class TheReviewReadsTheChangeNotTheCaches(Root):
         self.assertLess(time.monotonic() - t0, 30, "the review waited for the slow reader")
         self.assertIn("CODE REVIEW", out.upper())
 
+    def test_a_finding_its_own_check_refutes_is_not_counted_open(self):
+        """Drive 2026-12-10 turn 514: what the turn reads to decide whether the review goes back to the lead."""
+        def llm(model, host, messages, **kw):
+            return {"content": json.dumps({"suspicions": [
+                {"file": "store.py", "line": 2, "claim": "f does not return 2", "snippet": "return 2",
+                 "confidence": 4, "check": "python3 -c \"import store; assert store.f() == 2\""},
+                {"file": "tests/test_new.py", "line": 2, "claim": "test_f checks nothing", "snippet": "assert True",
+                 "confidence": 3, "check": "python3 -c \"assert False, 'test_f asserts a constant'\""}]})}
+        out = self.review(llm)
+        last = self.ctx.s.get("_last_review") or {}
+        self.assertEqual(last.get("kept"), 2, (last, out))
+        self.assertEqual(last.get("open"), 1, "the one whose check ran clean is not open")
+
     def test_the_second_try_is_held_to_the_schema(self):
         """Workflow drive 2026-11-21: asked again for "ONLY the JSON", the lead reasoned in prose until its tokens
         ran out and the turn said NOT REVIEWED. The retry is constrained (fmt=) and its wrapper object is read."""
@@ -1155,6 +1168,166 @@ class RealTurnsRunEndToEnd(Root):
         with open(os.path.join(self.tmp, "calc.py")) as fh:
             self.assertIn("return a - b", fh.read())
 
+    def _long_turn_over_an_old_failure(self, fixes_it):
+        steps = [self.call("read_file", path="calc.py"), self.call("read_file", path="tests/test_calc.py"),
+                 self.call("grep", pattern="def ", path=".")]
+        tail = "    return a - b"
+        for name in ("mul", "sub", "neg"):
+            new = tail + f"\n\n\ndef {name}(a, b=0):\n    return a"
+            steps.append(self.call("edit_file", path="calc.py", old=tail, new=new))
+            tail = f"def {name}(a, b=0):\n    return a"
+        if fixes_it:
+            steps.append(self.call("edit_file", path="calc.py", old="    return a - b", new="    return a + b"))
+        else:
+            steps.append(self.call("read_file", path="calc.py", start_line=1, end_line=3))
+        steps += [self.call("run_tests", files=["tests/test_calc.py"]),
+                  {"role": "assistant", "content": "DONE: added mul, sub and neg; test_add was failing before and "
+                                                   "still fails." if not fixes_it else "DONE: added three helpers."}]
+        self._seen_turn("add mul, sub and neg helpers to calc.py", steps)
+        return " ".join(self.said)
+
+    def test_a_long_turn_that_ends_on_a_red_run_is_not_called_clean(self):
+        """Drive 2026-12-10 turn 324: test_add (the fixture's bug) was red before and after; the footer said "that
+        took 10 steps and finished clean ... save that as a skill" right above the done gate's "unverified"."""
+        said = self._long_turn_over_an_old_failure(fixes_it=False)
+        self.assertIn("unverified", said)
+        self.assertNotIn("finished clean", said)
+
+    def test_the_same_turn_ending_green_still_gets_the_hint(self):
+        said = self._long_turn_over_an_old_failure(fixes_it=True)
+        self.assertIn("finished clean", said)
+
+    def test_a_turn_that_rewrites_an_expected_value_says_so(self):
+        """Drive 2026-12-10 turn 341: `assert add(2, 3) == 5` became `== -1`, the suite went green and the turn was
+        "finished clean". The answer now names the rewritten expectation and no skill hint calls it clean."""
+        steps = [self.call("read_file", path="calc.py"), self.call("read_file", path="tests/test_calc.py"),
+                 self.call("grep", pattern="def ", path="."), self.call("run_tests", files=["tests/test_calc.py"]),
+                 self.call("edit_file", path="tests/test_calc.py", old="assert add(2, 3) == 5",
+                           new="assert add(2, 3) == -1"),
+                 self.call("read_file", path="tests/test_calc.py", start_line=1, end_line=2),
+                 self.call("grep", pattern="assert", path="tests"),
+                 self.call("run_tests", files=["tests/test_calc.py"]),
+                 {"role": "assistant", "content": "DONE: all tests pass now."}]
+        ans, _ = self._seen_turn("make the test suite pass", steps)
+        said = " ".join(self.said)
+        self.assertIn("changed what 1 existing test assertion(s) expect", ans)
+        self.assertIn("assert add(2, 3) == -1", said)
+        self.assertNotIn("finished clean", said)
+
+    def test_a_test_that_removes_an_item_is_not_a_deleted_file_claim(self):
+        """Drive 2026-12-10 turn 512: "Ensures the item is deleted when quantity hits 0", describing a new test,
+        drew "nothing was deleted this turn ... the file is still there"."""
+        ans, _ = self._seen_turn("what would a test for Store.remove check?", [
+            {"role": "assistant", "content": "- `test_remove_all_deletes`: Ensures the item is deleted when quantity "
+                                             "hits 0\n- the entry is removed from the dict"}])
+        self.assertNotIn("nothing was deleted", ans)
+
+    def test_a_deleted_file_claim_with_no_delete_is_still_named(self):
+        for claim in ("The image file was deleted.", "I've removed old.log as asked.",
+                      "Done: ~/Downloads/x.png has been deleted."):
+            ans, _ = self._seen_turn("delete that file", [{"role": "assistant", "content": claim}])
+            self.assertIn("nothing was deleted this turn", ans, claim)
+
+    def test_test_names_the_repo_does_not_define_are_named(self):
+        """Drive 2026-12-10 turn 528: asked for the pass count, the lead listed ten tests by name, four invented."""
+        ans, _ = self._seen_turn("what tests are there?", [
+            {"role": "assistant", "content": "There are two, both passed: `test_add` and `test_multiply_handles_zero`."}])
+        self.assertIn("not defined in any test file here", ans)
+        self.assertIn("test_multiply_handles_zero", ans)
+        self.assertNotIn("test_add,", ans.split("(gnoc:")[-1])
+
+    def test_real_or_shown_test_names_are_left_alone(self):
+        ans, _ = self._seen_turn("what tests are there?", [
+            {"role": "assistant", "content": "There is just `test_add`, in tests/test_calc.py."}])
+        self.assertNotIn("not defined in any test file", ans)
+
+    def test_a_proposed_new_test_name_is_not_a_claim(self):
+        ans, _ = self._seen_turn("name a test you could add", [
+            {"role": "assistant", "content": "You could add test_sub_negative to check a - b below zero."}])
+        self.assertNotIn("not defined in any test file", ans)
+
+    def test_a_name_the_user_said_is_not_flagged(self):
+        ans, _ = self._seen_turn("write test_sub_negative for me later, just name it back", [
+            {"role": "assistant", "content": "Noted: test_sub_negative is not in the suite yet."}])
+        self.assertNotIn("not defined in any test file", ans)
+
+    def _second_turn_sees(self, first_answer, reply):
+        """What the model reads as the user's message on the turn after `first_answer`."""
+        seen = []
+        steps = [{"role": "assistant", "content": first_answer}, {"role": "assistant", "content": "ok"}]
+
+        def llm(model, host, msgs, *a, **k):
+            seen.append(str(next(m["content"] for m in reversed(msgs) if m.get("role") == "user")))
+            return steps.pop(0) if steps else {"role": "assistant", "content": "DONE (exhausted)"}
+        G.llm_chat = llm
+        agent = G.Agent(interactive=False)
+        agent.s["self_review"] = False
+        agent.s["learn"] = False
+        agent.s["_typed"] = "first"
+        agent.turn("give me a 5-item checklist")
+        agent.s["_typed"] = reply
+        agent.turn(reply)
+        return seen[-1], agent
+
+    def test_a_checklist_that_says_style_is_not_a_picture_question_round(self):
+        """Drive 2026-12-10 turn 470: a PR checklist ("matches the surrounding style", two lines with "?") made
+        "shorten it to 3 items" an order to call generate_image NOW; 23 tools ran for 4m39s."""
+        first = ("Here's a 5-item checklist for reviewing a pull request:\n"
+                 "1. **Is the change minimal?** Does it solve one problem without scope creep?\n"
+                 "2. **Is the code correct?** Check logic, edge cases, and that it matches the surrounding style.\n"
+                 "3. Do the tests pass?\n4. Any obvious bugs?\n5. Is the size of the diff reviewable?")
+        seen, agent = self._second_turn_sees(first, "shorten it to 3 items")
+        self.assertNotIn("picture questions", seen)
+        self.assertFalse(agent.s.get("_media_asked"))
+
+    def test_real_picture_questions_still_get_their_one_round(self):
+        first = ("Before I draw the robot picture:\n1. **What style?** cartoon or realistic?\n"
+                 "2. **What aspect / size?** square or 16:9?\nPlease answer these.")
+        seen, agent = self._second_turn_sees(first, "make the robot red")
+        self.assertIn("this is their reply to your picture questions", seen)
+
+    def _all_refused_turn(self, final):
+        """Both calls reach the approval question and the user says no: the result is "The user declined this action
+        at the approval prompt", the wording the turn-394 check did not count as not-run."""
+        import gnoc_agent as GA
+        saved = GA.SKIP_PERMS[0]
+        GA.SKIP_PERMS[0] = False   # restored in the finally below, BEFORE Root.tearDown restores its own value
+        steps = [self.call("bash", command="curl -s http://127.0.0.1:8766/"),
+                 self.call("bash", command="curl -s http://127.0.0.1:8766/search?q=x"),
+                 {"role": "assistant", "content": final}]
+        seen = []
+
+        def llm(model, host, msgs, *a, **k):
+            seen.extend(str(m.get("content") or "") for m in msgs if m.get("role") == "tool")
+            return steps.pop(0) if steps else {"role": "assistant", "content": "DONE (exhausted)"}
+        G.llm_chat = llm
+        agent = G.Agent(interactive=False)
+        agent.s["self_review"] = False
+        agent.s["learn"] = False
+        agent.s["_typed"] = "is the server up? check it"
+        agent.ctx.remote_approver = lambda *a, **k: False   # the user's no, as the gateway delivers it
+        try:
+            ans = agent.turn("is the server up? check it") or ""
+        finally:
+            GA.SKIP_PERMS[0] = saved
+        self.assertTrue(any(x.startswith("The user declined") for x in seen), seen)
+        return ans
+
+    def test_an_answer_after_every_call_was_declined_says_nothing_ran(self):
+        """Drive 2026-12-10 turn 394: four bash calls were declined or refused and the answer opened "The server is
+        running on 8766" with four verdicts."""
+        ans = self._all_refused_turn("The server is running on 8766 and every bug is still open.")
+        self.assertIn("this was NOT checked", ans)
+
+    def test_an_answer_that_says_so_itself_is_left_alone(self):
+        ans = self._all_refused_turn("Both checks were declined, so I could not verify the server.")
+        self.assertNotIn("NOT checked", ans)
+
+    def test_a_turn_where_a_call_ran_is_left_alone(self):
+        ans, _ = self._seen_turn("what is in calc.py?", [self.call("read_file", path="calc.py"),
+                                                         {"role": "assistant", "content": "It defines add."}])
+        self.assertNotIn("NOT checked", ans)
+
     def test_the_baseline_is_the_turn_s_starting_tree_not_the_last_commit(self):
         """Debug drive: the turn before fixed the test and did not commit; this turn broke it again and was told the
         failure "was failing before this change", because it also fails at HEAD."""
@@ -1271,6 +1444,39 @@ class RealTurnsRunEndToEnd(Root):
         with mock.patch.object(G, "t_code_review", review):
             agent.turn("fix the add bug in calc.py")
         self.assertEqual(seen, [("files", ["calc.py"])])
+
+    def _review_round(self, last_review):
+        """One fix-and-test turn whose self-review reports `last_review`; returns what the lead was sent after it."""
+        from unittest import mock
+
+        def review(ctx, scope="diff", paths=None, focus=""):
+            ctx.s["_last_review"] = dict(last_review)
+            return "CODE REVIEW of the working-tree diff: 1 finding(s) kept\n[PLAUSIBLE 5/5] calc.py:2 add"
+        steps = [self.call("edit_file", path="calc.py", old="    return a - b", new="    return a + b"),
+                 self.call("run_tests", files=["tests/test_calc.py"]),
+                 {"role": "assistant", "content": "DONE: add() adds; the test passes."},
+                 {"role": "assistant", "content": "DONE: nothing more to change."}]
+        sent = []
+
+        def llm(model, host, msgs, *a, **k):
+            sent.append(str(msgs[-1].get("content") or "") if msgs[-1].get("role") == "user" else "")
+            return steps.pop(0) if steps else {"role": "assistant", "content": "DONE (exhausted)"}
+        G.llm_chat = llm
+        agent = G.Agent(interactive=False)
+        agent.s["learn"] = False
+        agent.s["self_review"] = True
+        agent.s["_typed"] = "fix the add bug in calc.py"
+        with mock.patch.object(G, "t_code_review", review):
+            agent.turn("fix the add bug in calc.py")
+        return [x for x in sent if x.startswith("An independent review of your diff")]
+
+    def test_a_review_whose_every_finding_its_own_check_refuted_is_not_sent_back(self):
+        """Drive 2026-12-10 turn 514: parse_line already stripped its fields and was tested; the review's one finding
+        ("does not strip whitespace") had a check that RAN CLEAN, and it was sent back as work: nine more minutes."""
+        self.assertEqual(self._review_round({"confirmed": 0, "kept": 1, "open": 0}), [])
+
+    def test_a_review_with_an_open_finding_is_still_sent_back(self):
+        self.assertEqual(len(self._review_round({"confirmed": 0, "kept": 2, "open": 1})), 1)
 
     def test_a_filtered_run_does_not_make_an_unrun_test_pass(self):
         """Three-part drive: the last run was name='test_skus'; two older failures that never ran were reported as
@@ -5042,6 +5248,344 @@ class AFailedRunTestsIsNotClearedByARun20261124(unittest.TestCase):
         self.assertIn("run_tests reported a real failure", why)
 
 
+class ALaterPassingRunClearsAnEarlierFailure20261210(unittest.TestCase):
+    """Drive 2026-12-10 turn 142: run_tests failed (two planted bugs), both were fixed, run_tests passed twice, and
+    the turn still ended "unverified: the last run of run_tests reported a real failure"."""
+
+    FAIL = {"ev": "tool", "phase": "end", "ok": True, "name": "run_tests", "arg": "test_store.py",
+            "out": "0/1 test command passed (this is a count of commands run, not of tests or coverage; the"}
+    PASS = dict(FAIL, out="1/1 test command passed (this is a count of commands run, not of tests or coverage; the")
+    EDIT = {"ev": "tool", "phase": "end", "ok": True, "name": "edit_file", "arg": "inventory/store.py",
+            "out": "edited inventory/store.py (+1 -1)"}
+
+    def test_fail_fix_pass_is_verified(self):
+        import gnoc_modes as M
+        self.assertEqual(M.done_gate([self.FAIL, self.EDIT, self.EDIT, self.PASS, self.PASS]), (True, ""))
+
+    def test_fail_fix_and_no_rerun_is_not(self):
+        import gnoc_modes as M
+        ok, why = M.done_gate([self.FAIL, self.EDIT])
+        self.assertFalse(ok)
+        self.assertIn("came AFTER the last run", why)
+
+    def test_a_pass_then_a_new_failure_is_a_failure(self):
+        import gnoc_modes as M
+        ok, why = M.done_gate([self.EDIT, self.PASS, self.FAIL])
+        self.assertFalse(ok)
+        self.assertIn("run_tests reported a real failure", why)
+
+
+class TheGateSeesTheArgumentsTheJournalWrote20261210(unittest.TestCase):
+    """Drive 2026-12-10 turn 171: dispatch journals the argument on the START row only, and done_gate reads END rows,
+    so in a real chat it never saw a path or a command. Writing REPORT.md ended "1 file(s) changed and nothing ran:
+    write_file", and `bash pytest -q` after an edit never counted as a run. These rows are the journal's real shape."""
+
+    def _journal(self, calls):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        p = os.path.join(d, "activity.jsonl")
+        with open(p, "w") as f:
+            f.write(json.dumps({"ev": "turn", "phase": "start", "sid": "s1", "pid": 7}) + "\n")
+            for i, (name, arg, out) in enumerate(calls):
+                cid = f"7-{i}"
+                f.write(json.dumps({"ev": "tool", "phase": "start", "id": cid, "name": name, "arg": arg, "pid": 7}) + "\n")
+                f.write(json.dumps({"ev": "tool", "phase": "end", "id": cid, "name": name, "ok": True, "out": out,
+                                    "pid": 7}) + "\n")
+        return p
+
+    def test_a_markdown_report_is_not_an_unverified_code_change(self):
+        import gnoc_modes as M
+        rows = M.turn_rows(self._journal([("write_file", "/x/lab/REPORT.md", "created REPORT.md (+121 -0)")]), pid=7)
+        self.assertEqual(M.done_gate(rows), (True, ""))
+
+    def test_a_bash_pytest_after_an_edit_counts_as_the_run(self):
+        import gnoc_modes as M
+        rows = M.turn_rows(self._journal([("edit_file", "/x/a.py", "edited a.py (+1 -1)"),
+                                          ("bash", "pytest -q", "exit 0\n3 passed in 0.01s")]), pid=7)
+        self.assertEqual(M.done_gate(rows), (True, ""))
+
+    def test_a_cat_after_an_edit_is_still_not_a_run_and_the_file_is_named(self):
+        import gnoc_modes as M
+        rows = M.turn_rows(self._journal([("edit_file", "/x/a.py", "edited a.py (+1 -1)"),
+                                          ("bash", "cat a.py", "exit 0")]), pid=7)
+        ok, why = M.done_gate(rows)
+        self.assertFalse(ok)
+        self.assertIn("/x/a.py", why)
+
+    def test_an_end_row_without_its_start_keeps_no_argument(self):
+        import gnoc_modes as M
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        p = os.path.join(d, "activity.jsonl")
+        with open(p, "w") as f:
+            f.write(json.dumps({"ev": "tool", "phase": "end", "id": "9-1", "name": "edit_file", "ok": True}) + "\n")
+        rows = M.turn_rows(p, pid=9)
+        self.assertEqual(len(rows), 1)
+        self.assertIsNone(rows[0].get("arg"))
+
+
+class APassClaimOverARedRunIsCaught20261210(unittest.TestCase):
+    """Drive 2026-12-10 turn 207: "run the whole test suite and summarise" ran `pytest ... | tail` three times, each
+    printing "==== ERRORS ====" over a SyntaxError (exit 0 through the pipe), and the answer said "10 tests passed".
+    No file changed, so the gate returned ok before looking at anything."""
+
+    RED = {"ev": "tool", "phase": "end", "ok": True, "name": "bash",
+           "arg": "python3 -m pytest test_store.py test_cli.py -v 2>&1 | tail -30",
+           "out": "exit 0 ==================================== ERRORS ==================================== ______ ERROR"}
+    GREEN = dict(RED, out="exit 0 ============================== 10 passed in 0.05s ==============================")
+
+    def test_a_pass_claim_over_a_collection_error_is_flagged(self):
+        import gnoc_modes as M
+        ok, why = M.done_gate([self.RED], answer="**One-line summary:** 10 tests passed (7 from test_store.py)")
+        self.assertFalse(ok)
+        self.assertIn("answer says the tests pass", why)
+
+    def test_an_answer_that_reports_the_failure_is_not_flagged(self):
+        import gnoc_modes as M
+        self.assertEqual(M.done_gate([self.RED], answer="test_cli.py errors on collection: a SyntaxError in cli.py"),
+                         (True, ""))
+
+    def test_a_pass_claim_over_a_green_run_is_fine(self):
+        import gnoc_modes as M
+        self.assertEqual(M.done_gate([self.GREEN], answer="10 tests passed"), (True, ""))
+
+    def test_without_the_answer_the_gate_is_unchanged(self):
+        import gnoc_modes as M
+        self.assertEqual(M.done_gate([self.RED]), (True, ""))
+
+    def test_a_collection_error_after_an_edit_is_a_failure(self):
+        import gnoc_modes as M
+        edit = {"ev": "tool", "phase": "end", "ok": True, "name": "edit_file", "arg": "inventory/cli.py",
+                "out": "edited inventory/cli.py (+3 -1)"}
+        ok, why = M.done_gate([edit, self.RED])
+        self.assertFalse(ok)
+        self.assertIn("reported a real failure", why)
+
+    def test_check_verdict_itself_is_untouched_for_repro_checks(self):
+        import gnoc_modes as M
+        self.assertEqual(M.check_verdict(0, self.RED["out"])[0], "clean")
+
+
+class ManySmallStepsStillFitTheWindow20261210(unittest.TestCase):
+    """Drive 2026-12-10 turn 213: a 59-message turn of SHORT tool results ("already shown in full") was refused at
+    16,442 tokens against 16,384. No content was over the 200-character trim line and the estimate ignored each
+    message's template framing, so every repair pass changed nothing and the turn died."""
+
+    def _body(self, groups=50):
+        msgs = [{"role": "system", "content": "S" * 9000}, {"role": "user", "content": "fix total_value"}]
+        for i in range(groups):
+            msgs.append({"role": "assistant", "content": "",
+                         "tool_calls": [{"function": {"name": "read_file", "arguments": {"path": f"f{i}.py"}}}]})
+            msgs.append({"role": "tool", "content": f"f{i}.py was already shown in full (34 lines) this chat"})
+        msgs += [{"role": "user", "content": "and the tests?"},
+                 {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "run_tests",
+                                                                                     "arguments": {}}}]},
+                 {"role": "tool", "content": "1/1 test command passed"},
+                 {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "bash",
+                                                                                     "arguments": {"command": "ls"}}}]},
+                 {"role": "tool", "content": "a.py b.py"},
+                 {"role": "assistant", "content": "checking"}]
+        return {"messages": msgs, "tools": [{"type": "function", "function": {"name": "read_file"}}] * 27}
+
+    def test_old_groups_go_whole_and_everything_that_matters_stays(self):
+        from gnoc_core.llmwire import _ctx_overflow_fix as F
+        body = self._body()
+        history = body["messages"]
+        body["messages"] = list(history)   # the request's own copy, as _ensure_user_turn makes it
+        before = len(body["messages"])
+        self.assertTrue(F("local", body, 16442, cap=16384))
+        out = body["messages"]
+        self.assertLess(len(out), before)
+        self.assertEqual(len(history), before, "the saved history keeps every step")
+        self.assertEqual(out[-6:], history[-6:], "the recent turns stay")
+        self.assertEqual([m["content"] for m in out if m["role"] == "user"],
+                         [m["content"] for m in history if m["role"] == "user"], "every user message stays")
+        self.assertTrue(any("cut from this request to fit" in str(m.get("content")) for m in out))
+        for i, m in enumerate(out):   # no tool result without the call it answers
+            if m["role"] == "tool":
+                k = i - 1
+                while out[k]["role"] == "tool":
+                    k -= 1
+                self.assertTrue(out[k]["role"] == "assistant" and out[k].get("tool_calls"), i)
+
+    def test_nothing_droppable_says_so(self):
+        from gnoc_core.llmwire import _ctx_overflow_fix as F
+        body = {"messages": [{"role": "system", "content": "S" * 60000}, {"role": "user", "content": "hi"}]}
+        self.assertFalse(F("local", body, 20000, cap=16384))
+        self.assertEqual(len(body["messages"]), 2)
+
+
+class AClaimedEditWithNoEditIsCaught20261210(unittest.TestCase):
+    """Drive 2026-12-10 turn 226: "what were we doing before?" ran a recall and two reads, and the answer said "The fix
+    I just applied: removed the closure-based lambda". The file still held the lambda."""
+
+    READS = [{"ev": "tool", "phase": "end", "ok": True, "name": "recall", "arg": "report_file", "out": "..."},
+             {"ev": "tool", "phase": "end", "ok": True, "name": "read_file", "arg": "inventory/cli.py", "out": "1 ..."}]
+    SAID = "We were refactoring report_file.\n\nThe fix I just applied:\n- Removed the closure-based lambda."
+
+    def test_a_just_applied_fix_with_no_edit_is_flagged(self):
+        import gnoc_modes as M
+        ok, why = M.done_gate(self.READS, answer=self.SAID)
+        self.assertFalse(ok)
+        self.assertIn("no file changed this turn", why)
+
+    def test_a_recap_of_earlier_work_is_not(self):
+        import gnoc_modes as M
+        self.assertEqual(M.done_gate(self.READS, answer="Earlier I added lowest_stock() and fixed add()."), (True, ""))
+
+    def test_a_real_edit_is_judged_by_the_run_rules_instead(self):
+        import gnoc_modes as M
+        rows = self.READS + [
+            {"ev": "tool", "phase": "end", "ok": True, "name": "edit_file", "arg": "inventory/cli.py", "out": "edited"},
+            {"ev": "tool", "phase": "end", "ok": True, "name": "run_tests", "arg": "",
+             "out": "1/1 test command passed (this is a count of commands run"}]
+        self.assertEqual(M.done_gate(rows, answer=self.SAID), (True, ""))
+
+    def test_bash_in_the_turn_keeps_it_quiet(self):
+        import gnoc_modes as M
+        rows = self.READS + [{"ev": "tool", "phase": "end", "ok": True, "name": "bash",
+                              "arg": "sed -i 's/a/b/' inventory/cli.py", "out": "exit 0"}]
+        self.assertEqual(M.done_gate(rows, answer=self.SAID), (True, ""))
+
+
+class ACheckThatCrashedInItsOwnCodeConfirmsNothing20261210(unittest.TestCase):
+    """Drive 2026-12-10 turn 300: five lab suspicions were each "CONFIRMED: check failed as predicted" because every
+    check died building the handler, `H()` -> TypeError: BaseRequestHandler.__init__() missing 3 required positional
+    arguments. None reached app.py; one of the five even said "actual: works fine"."""
+
+    OWN = ('Traceback (most recent call last):\n  File "<string>", line 1, in <module>\n'
+           "TypeError: BaseRequestHandler.__init__() missing 3 required positional arguments: 'request', "
+           "'client_address', and 'server'")
+    IN_APP = ('Traceback (most recent call last):\n  File "<string>", line 1, in <module>\n'
+              '  File "/x/app.py", line 4, in parse\nTypeError: unsupported operand type(s)')
+
+    def _verify(self, outs):
+        import gnoc_modes as M
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        with open(os.path.join(d, "app.py"), "w") as f:
+            f.write("".join(f"line_{i} = {i}\n" for i in range(1, 30)))
+        finds = [{"file": "app.py", "line": i + 2, "snippet": f"line_{i + 2} = {i + 2}", "claim": f"bug {i}",
+                  "check": f"python3 -c 'import app; app.f{i}()'", "confidence": 80} for i in range(len(outs))]
+        answers = iter(outs)
+        kept, _ = M.verify_findings(d, finds, run_cmd=lambda cmd: next(answers))
+        return {k["claim"]: k for k in kept}
+
+    def test_a_crash_in_the_checks_own_code_is_not_a_confirmation(self):
+        got = self._verify([(1, self.OWN)])
+        self.assertEqual(got["bug 0"]["verdict"], "PLAUSIBLE")
+        self.assertIn("crashed in its own code", got["bug 0"]["note"])
+
+    def test_different_claims_failing_on_one_line_are_all_demoted(self):
+        same = (1, "Error: cannot connect to the lab fixture")
+        got = self._verify([same, same, same])
+        self.assertEqual({k["verdict"] for k in got.values()}, {"PLAUSIBLE"})
+        self.assertIn("3 different checks all failed with the same line", got["bug 1"]["note"])
+
+    def test_an_assertion_failure_still_confirms(self):
+        got = self._verify([(1, "AssertionError: expected 0.0 got 0"), (1, "AssertionError: expected 0.0 got 0")])
+        self.assertEqual({k["verdict"] for k in got.values()}, {"CONFIRMED"}, "two real failures are two findings")
+
+    def test_an_error_raised_inside_the_reviewed_code_still_confirms(self):
+        self.assertEqual(self._verify([(1, self.IN_APP)])["bug 0"]["verdict"], "CONFIRMED")
+
+    def test_one_unique_exit_failure_still_confirms(self):
+        got = self._verify([(1, "Error: path escaped files/"), (1, "Error: token accepted for user 1")])
+        self.assertEqual({k["verdict"] for k in got.values()}, {"CONFIRMED"})
+
+
+class JobLogsAndWorktreesFollowGnocHome20261210(unittest.TestCase):
+    """gnoc_bg and gnoc_worktree ignored GNOC_HOME, so a sandboxed run and the test suite wrote into the operator's own
+    ~/.gnoc (907 test logs in ~/.gnoc/bg, found 2026-12-10). The explicit *_DIR variable still wins."""
+
+    def _resolve(self, env):
+        import gnoc_bg
+        import gnoc_worktree
+        keys = ("GNOC_HOME", "GNOC_BG_DIR", "GNOC_WORKTREE_DIR", "HOME")
+        saved = {k: os.environ.get(k) for k in keys}
+        try:
+            for k in keys:
+                os.environ.pop(k, None)
+            os.environ.update(env)
+            return gnoc_bg._log_dir(), gnoc_worktree.base_dir()
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def test_gnoc_home_moves_both(self):
+        home = os.path.join(self.d, "gh")
+        self.assertEqual(self._resolve({"GNOC_HOME": home, "HOME": os.path.join(self.d, "u")}),
+                         (os.path.join(home, "bg"), os.path.join(home, "worktrees")))
+
+    def test_the_explicit_folder_still_wins(self):
+        bg, wt = os.path.join(self.d, "b"), os.path.join(self.d, "w")
+        self.assertEqual(self._resolve({"GNOC_HOME": os.path.join(self.d, "gh"), "GNOC_BG_DIR": bg,
+                                        "GNOC_WORKTREE_DIR": wt}), (bg, wt))
+
+    def test_without_either_it_is_still_the_users_gnoc_folder(self):
+        u = os.path.join(self.d, "u")
+        self.assertEqual(self._resolve({"HOME": u}),
+                         (os.path.join(u, ".gnoc", "bg"), os.path.join(u, ".gnoc", "worktrees")))
+
+    def test_a_test_run_never_writes_into_the_real_home(self):
+        real = os.path.join(os.path.expanduser("~"), ".gnoc")
+        for var in ("GNOC_BG_DIR", "GNOC_WORKTREE_DIR"):
+            self.assertTrue(os.environ.get(var), var + " is set by conftest")
+            self.assertFalse(os.path.realpath(os.environ[var]).startswith(os.path.realpath(real)))
+
+
+class InitSeesALooseScriptProjectAsPython20261210(unittest.TestCase):
+    """Drive 2026-12-10 turn 349: /init wrote calc.py + test_calc.py up as "a unknown project" with no test command."""
+
+    def _sniff(self, *names):
+        import gnoc_ws
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for n in names:
+            with open(os.path.join(d, n), "w") as fh:
+                fh.write("{}\n" if n.endswith(".json") else "x = 1\n")
+        return gnoc_ws.sniff(d)
+
+    def test_loose_python_files_are_python_with_pytest(self):
+        s = self._sniff("calc.py", "test_calc.py")
+        self.assertEqual((s["stack"], s["test"]), ("python", "python -m pytest"))
+
+    def test_a_manifest_still_wins(self):
+        self.assertEqual(self._sniff("package.json", "build.py")["stack"], "node")
+
+    def test_no_code_is_still_unknown(self):
+        self.assertEqual(self._sniff("notes.txt", "data.csv")["stack"], "unknown")
+
+
+class PatchAndShowTheDiffIsAChangeRequest20261210(unittest.TestCase):
+    """Drive 2026-12-10 turn 391: "patch all four bugs in app.py with the smallest safe changes and show the diff, do
+    not run the server" was gated as a question ("show" reads as advice, "patch" was no change verb), so every edit
+    and write was refused for 45 steps and nothing changed."""
+
+    def _asked_only(self, text):
+        from gnoc_core import dispatch
+        return dispatch._only_asked({"_typed": text, "_turn_text": text})
+
+    def test_imperative_edit_verbs_are_change_requests(self):
+        for t in ("patch all four bugs in app.py with the smallest safe changes and show the diff, do not run the "
+                  "server", "edit app.py to escape q and show the diff", "rewrite the handler and show me the diff",
+                  "modify store.py so remove() raises, then show the diff"):
+            self.assertFalse(self._asked_only(t), t)
+
+    def test_questions_and_negations_still_change_nothing(self):
+        for t in ("show me the diff", "how should I patch it?", "does app.py sanitize the input?",
+                  "list the bugs, do not patch anything", "explain the bug, don't rewrite anything",
+                  "what should we edit first?"):
+            self.assertTrue(self._asked_only(t), t)
+
+
 class ContextOverflowTrimsToTheServersWindow20261124(unittest.TestCase):
     """SWE batch 1: "request (17540 tokens) exceeds the available context size (16384 tokens)" from gnoc's engine;
     asking it for num_ctx 20480 changed nothing (it loads at one n_ctx), the identical retry failed, the turn died."""
@@ -5811,3 +6355,70 @@ class HostDownMarkFollowsTheRoute20261126(unittest.TestCase):
         with unittest.mock.patch.object(N, "_egress_print", return_value=""):
             self.assertIsNone(N._host_down_note(url))
         self.assertNotIn("qa-host.example.com", G._HOST_DOWN)
+
+
+class ACommitAuthorIsTheUsers20261210(unittest.TestCase):
+    """Drive 2026-12-10 turn 484: asked to make a commit message conventional, the 9B ran git init, set
+    `git config user.email "gnoc@local"` / user.name "GNOC" itself and committed under that identity."""
+
+    def test_an_invented_identity_is_refused(self):
+        from gnoc_core.dispatch import commit_identity_refusal as refuse
+        for cmd in ('git config user.email "gnoc@local" && git config user.name "GNOC" && git commit -m x',
+                    "git -c user.name=Bot commit -m x",
+                    'git commit --author="A B <a@b.c>" -m x',
+                    "GIT_AUTHOR_NAME=bot GIT_AUTHOR_EMAIL=b@o.t git commit -m x"):
+            got = refuse(cmd, "make it a conventional commit")
+            self.assertTrue(got and got.startswith("refused:"), cmd)
+            self.assertIn("Do not invent one", got)
+
+    def test_reading_it_or_a_value_the_user_gave_is_not_refused(self):
+        from gnoc_core.dispatch import commit_identity_refusal as refuse
+        self.assertIsNone(refuse("git config user.email", "what is my git email?"))
+        self.assertIsNone(refuse("git config --get user.name && echo ok", "who am I in git"))
+        self.assertIsNone(refuse('git log --format="%an <%ae>"', "who wrote this"))
+        self.assertIsNone(refuse('git init && git add -A && git commit -m "fix: x"', "commit it"))
+        self.assertIsNone(refuse("git config --global user.email me@x.org", "set my git email to me@x.org"))
+        self.assertIsNotNone(refuse("git config --global user.email me@x.org && git config user.name Bot",
+                                    "set my git email to me@x.org"), "every value must come from the user")
+
+    def test_the_bash_call_is_refused_before_it_runs(self):
+        import gnoc_agent as G
+        from gnoc_core import dispatch
+        agent = G.Agent(interactive=False)
+        agent.s["_typed"] = "make it a conventional commit"
+        got = dispatch._plan_call("bash", {"command": 'git config user.email "gnoc@local"'}, agent.ctx, False, None)
+        self.assertIn("refused: who a commit is attributed to", str(got[2]))
+
+
+class AOneWordReplyRunsNoTools20261210(unittest.TestCase):
+    """Drive 2026-12-10 turn 586: "say ready", with a plan open, edited store.py three times and ran to the cap."""
+
+    def test_say_one_word_is_a_conversation(self):
+        from gnoc_core import intent
+        for t in ("say ready", "just say ok", "reply with yes", 'say "done"', "ok, say ready.", "answer 42"):
+            self.assertTrue(intent.is_conversation(t), t)
+
+    def test_a_request_that_starts_with_say_is_still_work(self):
+        from gnoc_core import intent
+        for t in ("say what the bug is", "say which test fails and fix it", "say ready and then run the tests",
+                  "reply to the email from bob", "say hi to the lab server with curl",
+                  "answer the question in test_store.py"):
+            self.assertFalse(intent.is_conversation(t), t)
+
+
+class AChatTableIsAnsweredNotFiled20261210(unittest.TestCase):
+    """Drive 2026-12-10 turn 489: "write a markdown table of 4 HTTP methods and whether each is idempotent" was
+    written to http_methods.md, and the answer only described the file."""
+
+    def test_a_table_of_something_is_words_in_the_answer(self):
+        import gnoc_agent as G
+        for t in ("write a markdown table of 4 HTTP methods and whether each is idempotent",
+                  "give me a table comparing SQLite and PostgreSQL", "make a table"):
+            self.assertFalse(G.is_action_request(t), t)
+
+    def test_a_table_put_somewhere_or_a_db_table_is_still_work(self):
+        import gnoc_agent as G
+        for t in ("make a table of the HTTP methods in the README", "write a markdown table to methods.md",
+                  "write a table of contents into docs/index.md", "add a table to the README listing the commands",
+                  "write the table schema migration for users", "create a users table with an email column"):
+            self.assertTrue(G.is_action_request(t), t)

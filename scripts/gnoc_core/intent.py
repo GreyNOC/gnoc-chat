@@ -406,6 +406,12 @@ _NO_TOOLS = re.compile(r"\bwithout (?:using |calling |running |any )*tools?\b|\b
                        r"needed| required|\s*[:.!]|$)", re.I)
 
 
+# The whole message asks for one word back: "say ready", "reply with ok", 'just say "done"'. With tools on, "say ready"
+# after a plan was set edited store.py three times and ran to the 300 s cap (drive 2026-12-10, turn 586).
+_ECHO_ONLY = re.compile(r"(?:(?:just|only|now|please|ok(?:ay)?)[\s,]+)*(?:say|reply(?:\s+with)?|answer(?:\s+with)?|"
+                        r"respond\s+with)\s+(?:\"[^\"\n]{1,40}\"|'[^'\n]{1,40}'|[\w!-]{1,20})(?:\s+please)?\s*[.!]?", re.I)
+
+
 def is_conversation(text):
     """A social or self-referential message: answer it, with NO tools and no second model.
 
@@ -420,6 +426,8 @@ def is_conversation(text):
     )
     t = (text or "").rsplit("\n\n", 1)[-1].strip()
     if t and _NO_TOOLS.search(t):
+        return True
+    if t and _ECHO_ONLY.fullmatch(t):
         return True
     if not t or not _CONVERSATIONAL.match(t):
         return False
@@ -628,8 +636,12 @@ _ON_THIS_MACHINE = re.compile(r"\b(?:installed|running|up[- ]to[- ]date|outdated
                               r"allowed|permitted|turned (?:on|off)|switched (?:on|off)|"
                               r"configured|on (?:this|my) (?:machine|box|computer|pc|laptop|system|server|host)|"
                               r"on here|in here|here)\b", re.I)
-# a request that asks for a CHANGE (so failing tests must be fixed before answering), as opposed to "run the tests"
+# a request that asks for a CHANGE (so failing tests must be fixed before answering), as opposed to "run the tests".
+# "patch all four bugs in app.py ... and show the diff" was gated as a question ("show" reads as advice and no verb
+# here matched), so every edit was refused for 45 steps (drive 2026-12-10, turn 391): patch/edit/modify/rewrite are
+# change requests too (not "sanitize"/"harden": "does it sanitize the input?" is a question about the code)
 _WANTS_CHANGE = re.compile(r"\b(?:fix|fixes|repair|resolve|implement|add|change|update|refactor|rename|write|create|"
+                           r"patch|patches|edit|modify|rewrite|"
                            r"remove|delete|make (?:it|them|this|that|the \w+|\w+) pass|get (?:it|them|\w+) (?:to )?(?:pass|green)|"
                            r"until (?:it|they|all|the tests?) pass)\b", re.I)
 # HIS request is only to run something ("run the tests", "rerun the suite", "run pytest"): once it ran, the turn is
@@ -931,6 +943,12 @@ _SAY_IT = re.compile(
     # gave invented sizes for real paths (batch 5, 2026-11-23). A script or a function is still work.
     r"(?:write|give|show|make)\s+(?:me\s+)?(?:a|an|one|the)\s+(?:[\w-]+\s+){0,2}?(?:one-?liners?|oneliners?|"
     r"commands?|regex(?:es)?|regular\s+expressions?|aliases|alias|cron\s+lines?|crontab\s+lines?)\b|"
+    # "write a markdown table of 4 HTTP methods and whether each is idempotent" was written to http_methods.md and
+    # the answer only described it (drive 2026-12-10, turn 489). A table put somewhere ("in the README", "to
+    # docs.md") is still work, and so is "the table schema migration": a table OF something only.
+    r"(?:write|give|show|make)\s+(?:me\s+)?(?:a|an|one|the)\s+(?:[\w-]+\s+){0,2}?tables?(?=\s+(?:of|comparing|that|which|showing|with|listing|for|about|on|summari\w*)\b|\s*[.:!]?\s*$)(?![^.?!]*\b(?:in|into|to|"
+    r"inside|under)\s+(?:the\s+|my\s+|our\s+|this\s+|that\s+)?(?:readme|docs?|documentation|file|page|wiki|"
+    r"changelog|notes|report)\b)|"
     r"(?:translate|calculate|compute|compound|convert|define|rephrase|reword|paraphrase|spell|pronounce|solve|"
     r"multiply|divide|round)\b|"
     # "explain compound interest with a 1000 dollar example over 3 years" was fanned out into six bots that
@@ -1063,7 +1081,10 @@ _PLAN_ONLY = re.compile(
     r"\bplan\s+(?:it|this|out|first)\b|\boutline\b|\bpropose\b|\bsketch\b|\bthink (?:it |this )?through\b|"
     r"\b(?:plan|steps|commands?|outline|proposal)\s+only\b|"
     r"\bwalk me through\b|\bwhat(?:['’]s| is)\s+your\s+plan\b|\bhow would you\b|\bdon['’]?t\s+"
-    r"(?:change|edit|touch|modify|write|run|apply)\b|\bread[- ]?only\b|\bdry[- ]?run\b|\bno changes\b)", re.I)
+    r"(?:change|edit|touch|modify|write|run|apply)\b|\bread[- ]?only\b|\bdry[- ]?run\b|\bno changes\b|"
+    # "plan (do not do) adding a SQLite backend" (drive 2026-12-10, turn 576): the bare order, in brackets or as
+    # a clause, with no object
+    r"[(\[]\s*(?:do\s+not|don['\u2019]?t|dont)\s+(?:do|run|implement|apply)(?:\s+it)?(?:\s+yet)?\s*[)\]])", re.I)
 
 
 # A numbered item is a STEP when it starts with what to do ("1. Add the null check", "2. I'll run the tests"), not
@@ -1153,13 +1174,16 @@ def wants_plan_only(text):
 # "I still need to ...", "the remaining steps are ..."). Distinct from looks_like_plan (pre-action intent):
 # this is the half-done stall. The plan nudge is gated on `not edited`, so once one step is done it goes
 # quiet; this is what the finish-through nudge keys on to make a multi-step task run to the end.
+# TODO is the uppercase marker only: under re.I it matched "a todo app" and "a todo list", so a finished SQLite-vs-
+# PostgreSQL pick for a CLI todo app was offered "continue", and a finished todo-app build drew the finish push
+# (drive 2026-12-10, turn 472).
 _REMAINING = re.compile(
     r"(\bI(?:['\u2019]?ll| will| am going to| intend to| need to| still need| have yet| am about to)\b|"
     r"\b(?:next|now|then|after that|finally)\s*,?\s*I\b|"
     r"\bstill\s+(?:need|have|to|left)\b|\b(?:remaining|next)\s+steps?\b|"
     r"\b(?:have\s+not|haven['\u2019]?t)\s+(?:yet\b|done|finished|completed)|"
     r"\bnot\s+(?:yet\s+)?(?:done|finished|complete)\b|\bleft\s+to\s+(?:do|complete)\b|"
-    r"\bto\s+(?:do|complete)\s*:|\bTODO\b|\bstep\s+[2-9]\b|\bI['\u2019]?ll\s+now\b|\bthe\s+next\s+step\b)", re.I)
+    r"\bto\s+(?:do|complete)\s*:|(?-i:\bTODO\b)|\bstep\s+[2-9]\b|\bI['\u2019]?ll\s+now\b|\bthe\s+next\s+step\b)", re.I)
 
 
 def work_remaining(text):
@@ -1186,7 +1210,9 @@ def suggest_next_prompt(agent, answer):
     if os.environ.get("GNOC_SUGGEST", "1") == "0":
         return ""
     try:
-        if answer and work_remaining(answer):
+        # quoted speech is not the bot's plan: a finished joke ending '...says, "I'll tell you..."' was offered
+        # "continue" (drive 2026-12-10). The finish-through nudge still reads the whole answer.
+        if answer and work_remaining(re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d', '""', answer)):
             return "continue"
         if gnoc_goal._owned(gnoc_goal.load(), agent.s.get("sid")):
             return "continue with the next step of the goal"

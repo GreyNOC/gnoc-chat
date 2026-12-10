@@ -132,13 +132,14 @@ dashboard; retest/retests schedule and close re-tests; rules lists the operator 
                            warning after 25 s of silence, with the thinking as a tail ticker, and the whole
                            reasoning stays on screen as a block above the answer or the actions it led to.
                            off only hides it: the model still reasons (/reasoning sets how hard)
-  /reasoning [low|med|high|ultra]   how hard it thinks: model reasoning depth, steps per turn and how many
-                           worker bots it may run in parallel (1/2/3/6). ultra also fans big requests out to
-                           parallel bots on BOTH GPUs and merges their findings. Remembered for the session
-  /effort [low|medium|high|max]   the same knob under its older names (max = high + both GPUs every message)
+  /reasoning [low|med|high|max|ultra]   how hard it thinks: model reasoning depth, steps per turn and how
+                           many worker bots it may run in parallel (1/2/3/4/6). ultra also fans big requests out
+                           to parallel bots on BOTH GPUs and merges their findings. Remembered for the session
+  /effort [low|medium|high|max|ultra]   the same knob under its older names (max = high + both GPUs every
+                           message; med works too)
   /effort steps <n>        override just the lead's per-turn tool budget (0 = unlimited, off = back to the
-                           preset). Remembered for the session. A /hunt loop is already uncapped: the step
-                           limit ends a TURN, never the hunt
+                           preset). Kept until a new conversation, which starts unlimited again. A /hunt loop
+                           is already uncapped: the step limit ends a TURN, never the hunt
   /deep <request>          both GPUs work the request in parallel, the lead merges the answers
   /gpus                    which model runs where, and what each GPU has loaded
   /tools [words]           which tools are loaded for the next turn, and which were left out
@@ -1131,6 +1132,11 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
         # other error is printed. Only q / Ctrl-D / Ctrl-C at the prompt itself end the session.
         try:
             if line.startswith("/"):
+                # A Ctrl-C at the prompt or in a picker sets INTERRUPT and only agent.turn cleared it, so every
+                # later slash command's _parallel fetch returned nothing: /model's model_rows() came back empty
+                # and "/model nonexistent-model-xyz" became the lead (drive 2026-12-10). The Ctrl-C is spent once
+                # a new line is typed, exactly as a new turn treats it; per-work cancel events stay set (B-02).
+                INTERRUPT.clear()
                 agent._typed_line = line   # read from the keyboard: the typed-only marker /file checks (identity)
                 try:
                     slash_rv = handle_slash(agent, line, legacy)

@@ -34,8 +34,11 @@ def _ctx_overflow_fix(host, body, n_tokens, cap=None):
         return sum(len(json.dumps((c.get("function") or {}).get("arguments") or "", default=str))
                    for c in (m.get("tool_calls") or []) if isinstance(c, dict))
 
+    # every message also costs its chat-template framing (role markers, tool-call wrappers): ~15 tokens, ~48 chars.
+    # Uncounted, a 59-message turn of SHORT tool results ("already shown in full") looked as if it fit, nothing was
+    # over the 200-character trim line, and the request died at 16,442 tokens against 16,384 (drive 2026-12-10).
     def _size():
-        return sum(len(str(m.get("content") or "")) + _args_len(m) for m in msgs)
+        return sum(len(str(m.get("content") or "")) + _args_len(m) + 48 for m in msgs)
     budget = min(budget, int(_size() - over * 3.2))
     trimmed = 0
     for role in ("tool", "assistant"):
@@ -76,6 +79,29 @@ def _ctx_overflow_fix(host, body, n_tokens, cap=None):
                 elif isinstance(a, str) and len(a) > 1500:
                     fn["arguments"] = a[:600] + "(... cut to fit the context window ...)"
                     trimmed += 1
+    # Last resort: many small exchanges, none worth trimming. Drop the oldest WHOLE call groups (an assistant message
+    # with tool_calls and the tool results that answer it, so no result is left without its call) from the middle;
+    # the system prompt, every user message and the last 6 messages stay. `msgs` is the request's own list
+    # (_ensure_user_turn copies it), so the saved history keeps every step. One note says what went.
+    if _size() > budget:
+        dropped, note_at = 0, None
+        while _size() > budget:
+            k = next((i for i in range(1, len(msgs) - 6)
+                      if msgs[i].get("role") == "assistant" and msgs[i].get("tool_calls")), None)
+            if k is None:
+                break
+            j = k + 1
+            while j < len(msgs) and msgs[j].get("role") == "tool":
+                j += 1
+            if j > len(msgs) - 6:   # the group runs into the recent turns: those stay
+                break
+            del msgs[k:j]
+            dropped += 1
+            note_at = k if note_at is None else note_at
+        if dropped:
+            msgs.insert(note_at, {"role": "assistant", "content": f"({dropped} earlier tool step(s) of this work were "
+                                  "cut from this request to fit the context window; re-run one if its result is needed)"})
+            trimmed += dropped
     return trimmed > 0
 
 

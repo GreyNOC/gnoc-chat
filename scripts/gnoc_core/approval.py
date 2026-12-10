@@ -331,6 +331,13 @@ _HOLD_RX = [re.compile(p, re.I) for p in (
     r"\b(?:without|not)\s+(?:actually\s+)?(?:doing|running|executing|firing|sending|changing|touching)\s+"
     r"(?:it|that|this|them|anything)\b",
     r"\b(?:do\s+not|don'?t|dont)\s+act\b",
+    # the same order with no object, as a clause of its own: "plan (do not do) adding a SQLite backend to Store" ran
+    # sqlite3, apply_patch and five edit_file calls (drive 2026-12-10, turn 576). Own clause only, so "the tests do
+    # not run." stays a report about the tests.
+    r"(?:^|(?<=[(\[,;:.!?\u2014-])|(?<=[(\[,;:.!?\u2014-]\s)|(?<=\band\s)|(?<=\bbut\s)|(?<=\bplease\s))"
+    r"(?:do\s+not|don['\u2019]?t|dont)\s+(?:actually\s+)?(?:do|run|execute|implement|apply|change|edit|build|"
+    # no object here: "don't run it" is the rule above, and two hits on one phrase broke the go-word check
+    r"write|touch)(?:\s+(?:yet|now))?(?=\s*(?:[)\].,;:!?\u2014-]|$))",
     r"\bno\s+lo\s+(?:hagas|ejecutes|corras|mandes|lances|toques)\b",
     r"\bs[oó]lo\s+(?:dime|explica|cu[eé]ntame|mu[eé]strame)\b",
 )]

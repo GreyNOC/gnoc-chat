@@ -283,6 +283,47 @@ class Sessions(unittest.TestCase):
              {"role": "user", "content": "stop all hunting"}]
         self.assertEqual(G._title_of(h), "stop all hunting")
 
+    def test_title_drops_appended_notes_and_skips_slash_commands(self):
+        """Drive 2026-12-10 turn 549: /sessions listed "do you remember what we found in the lab? [gnoc: this asks
+        about an EA" and two chats titled "/changes"."""
+        h = [{"role": "user", "content": "/changes"},
+             {"role": "user", "content": "do you remember what we found in the lab?\n\n[gnoc: this asks about an "
+                                         "EARLIER chat: call recall first.]"}]
+        self.assertEqual(G._title_of(h), "do you remember what we found in the lab?")
+        self.assertEqual(G._title_of([{"role": "user", "content": "/changes"}, {"role": "user", "content": "/diff"}]),
+                         "/changes", "a chat of only commands is still named by its first one")
+        self.assertEqual(G._title_of([{"role": "user", "content": "explain [gnoc: tags] to me"}]),
+                         "explain [gnoc: tags] to me", "his own words that mention the tag stay whole")
+        from gnoc_core.session import _stored_title
+        self.assertEqual(_stored_title({"title": "/changes", "history": h}),
+                         "do you remember what we found in the lab?", "an old stored title is worked out again")
+
+    def test_every_turn_loop_nudge_is_known_as_injected(self):
+        """Drive 2026-12-10 turn 590: /resume named a chat "Your last test run has failures (test_add_accumulates,".
+        A nudge the loop writes as a user message must never read as the user's own words."""
+        import re
+        from gnoc_core import agent as A
+        from gnoc_core.session import INJECTED
+        src = open(A.__file__).read()
+        starts = {m.group(1) for m in re.finditer(r'\{"role": "user", "content":\s*\n?\s*f?"([^"{]{12,60})', src)}
+        self.assertGreater(len(starts), 15, "the scan found the nudges")
+        # their first words carry a variable ("I asked for the file {x}", "You changed {x} in this turn"), so a
+        # prefix cannot name them without also catching the user's own "You changed ..."
+        known_variable = {"I asked for the file ", "You changed "}
+        missing = sorted(t for t in starts - known_variable if not t.startswith(INJECTED))
+        self.assertEqual(missing, [])
+        self.assertEqual(G._title_of([{"role": "user", "content": "Your last test run has failures (test_a), and"},
+                                      {"role": "user", "content": "add a sqlite backend"}]), "add a sqlite backend")
+
+    def test_sessions_show_times_on_the_local_clock(self):
+        import datetime as dt
+        from gnoc_core.commands import _local_stamp
+        utc = dt.datetime(2026, 12, 10, 14, 6, tzinfo=dt.timezone.utc)
+        self.assertEqual(_local_stamp(utc.isoformat()), utc.astimezone().strftime("%Y-%m-%d %H:%M"))
+        self.assertEqual(_local_stamp("2026-12-10T14:06:00"), "2026-12-10 14:06", "no zone: shown as stored")
+        self.assertEqual(_local_stamp("garbage-value"), "garbage-value")
+        self.assertEqual(_local_stamp(""), "")
+
     def test_legacy_session_json_history_is_archived(self):
         with open(G.session_file(), "w") as f:
             json.dump({"history": [{"role": "user", "content": "old style chat"}], "effort": "low"}, f)
@@ -798,6 +839,109 @@ class Undo(unittest.TestCase):
         other = G.Ctx({"sid": "t2"})
         self.assertEqual(G.undo(other), ["nothing to undo in this conversation"])
 
+
+    # Drive 2026-12-10 turn 311: the lead added html.escape, then sent the same span with old and new swapped and
+    # its own fix was gone, reported as an ordinary "edited app.py (+1 -1)".
+    def test_an_edit_that_undoes_the_previous_one_says_so(self):
+        G.t_edit_file(self.ctx, "app.py", "b = 2", "b = 3")
+        out = G.t_edit_file(self.ctx, "app.py", "b = 3", "b = 2")
+        self.assertIn("edited app.py", out)
+        self.assertIn("that edit is now UNDONE", out)
+        self.assertEqual(open(self.f).read(), "a = 1\nb = 2\n", "the note never blocks the edit")
+
+    def test_a_line_range_edit_that_undoes_it_says_so_too(self):
+        G.t_edit_file(self.ctx, "app.py", "b = 2", "b = 3")
+        self.assertIn("UNDONE", G.t_edit_file(self.ctx, "app.py", start_line=2, end_line=2, new="b = 2"))
+
+    def test_a_further_edit_is_not_called_an_undo(self):
+        G.t_edit_file(self.ctx, "app.py", "b = 2", "b = 3")
+        self.assertNotIn("UNDONE", G.t_edit_file(self.ctx, "app.py", "b = 3", "b = 4"))
+        self.assertNotIn("UNDONE", G.t_edit_file(self.ctx, "app.py", "a = 1", "a = 0"), "another span")
+
+    def test_an_edit_in_the_next_turn_is_not_compared(self):
+        G.t_edit_file(self.ctx, "app.py", "b = 2", "b = 3")
+        self.ctx.s.pop("_turn_edit_last", None)   # what Agent.turn does when a turn starts
+        self.assertNotIn("UNDONE", G.t_edit_file(self.ctx, "app.py", "b = 3", "b = 2"))
+
+
+class ATestDefinedTwiceIsNamed(unittest.TestCase):
+    """Drive 2026-12-10 turn 519: the lead added a second test_items_below under the first; Python kept only the
+    second, so the first (whose assertion was wrong) never ran, and the turn "finished clean" with 10 passed."""
+
+    def setUp(self):
+        Undo.setUp(self)
+        self.addCleanup(Undo.tearDown, self)
+        self.t = os.path.join(G._ACTIVE_ROOT[0], "test_app.py")
+        with open(self.t, "w") as fh:
+            fh.write("from app import b\n\n\ndef test_b():\n    assert b == 2\n")
+
+    def test_an_edit_that_adds_a_second_copy_is_named(self):
+        out = G.t_edit_file(self.ctx, "test_app.py", "    assert b == 2",
+                            "    assert b == 2\n\n\ndef test_b():\n    assert b > 0")
+        self.assertIn("test_b is now defined 2 times in test_app.py (lines 4, 8)", out)
+        self.assertIn("never runs", out)
+
+    def test_write_file_with_two_copies_is_named_too(self):
+        body = "def test_x():\n    assert 1\n\n\ndef test_x():\n    assert 2\n"
+        self.assertIn("test_x is now defined 2 times", G.t_write_file(self.ctx, "test_dup.py", body))
+
+    def test_distinct_names_methods_in_two_classes_and_old_duplicates_are_not_named(self):
+        out = G.t_edit_file(self.ctx, "test_app.py", "    assert b == 2",
+                            "    assert b == 2\n\n\ndef test_b_positive():\n    assert b > 0")
+        self.assertNotIn("defined", out)
+        two_classes = ("class TestA:\n    def test_x(self):\n        assert 1\n\n\n"
+                       "class TestB:\n    def test_x(self):\n        assert 1\n")
+        import gnoc_tools.fs as F
+        self.assertEqual(F._dup_tests(two_classes), {}, "TestA.test_x and TestB.test_x are two tests")
+        self.assertEqual(F._dup_tests("class T:\n    def test_x(self):\n        pass\n\n    def test_x(self):\n"
+                                      "        pass\n"), {("T", "test_x"): [2, 5]}, "twice in ONE class is shadowed")
+        old_dup = "def test_y():\n    assert 1\n\n\ndef test_y():\n    assert 1\n"
+        self.assertEqual(F._dup_test_note("test_c.py", old_dup, old_dup + "\n# end\n"), "",
+                         "a duplicate that was already there is not this edit's doing")
+        self.assertEqual(F._dup_test_note("app.py", "", "def test_x(): pass\ndef test_x(): pass\n"), "",
+                         "a source file is not a test file")
+
+
+class AnExpectationRewriteIsNamed(unittest.TestCase):
+    """Drive 2026-12-10 turn 341: the lead rewrote `assert add(2, 3) == 5` to `== -1` so the fixture's subtraction bug
+    passed, and the turn was reported "finished clean"."""
+
+    def setUp(self):
+        Undo.setUp(self)   # the same repo and checkpoint store, without re-running Undo's own tests
+        self.addCleanup(Undo.tearDown, self)
+        self.t = os.path.join(G._ACTIVE_ROOT[0], "test_app.py")
+        with open(self.t, "w") as fh:
+            fh.write("from app import b\n\n\ndef test_b():\n    assert b == 2\n    assert b != 0  # sanity\n")
+
+    def test_changing_what_an_existing_test_expects_is_named(self):
+        out = G.t_edit_file(self.ctx, "test_app.py", "    assert b == 2", "    assert b == 3")
+        self.assertIn("changes what an existing test expects (assert b == 2 -> assert b == 3)", out)
+        self.assertEqual(self.ctx.s["_turn_assert_flips"], [("test_app.py", "assert b == 2", "assert b == 3")])
+        self.assertIn("assert b == 3", open(self.t).read(), "advice only: the edit is made")
+
+    def test_unittest_and_jest_forms_are_seen(self):
+        import gnoc_tools.fs as F
+        self.assertTrue(F._expect_flips("        self.assertEqual(add(2, 3), 5)\n",
+                                        "        self.assertEqual(add(2, 3), -1)\n"))
+        self.assertTrue(F._expect_flips("  expect(add(2, 3)).toBe(5);\n", "  expect(add(2, 3)).toBe(-1);\n"))
+
+    def test_a_rewrite_through_write_file_is_named_too(self):
+        body = open(self.t).read().replace("assert b == 2", "assert b == 7")
+        self.assertIn("changes what an existing test expects", G.t_write_file(self.ctx, "test_app.py", body))
+
+    def test_new_assertions_and_other_edits_are_not_named(self):
+        out = G.t_edit_file(self.ctx, "test_app.py", "    assert b != 0  # sanity",
+                            "    assert b != 0  # sanity\n    assert b == b")
+        self.assertNotIn("existing test expects", out)
+        out = G.t_edit_file(self.ctx, "test_app.py", "    assert b == 2", "    assert b + 0 == 2")
+        self.assertNotIn("existing test expects", out, "what it checks changed, not what it expects")
+        self.assertNotIn("existing test expects", G.t_edit_file(self.ctx, "app.py", "b = 2", "b = 3"),
+                         "a source file is not a test")
+
+    def test_a_test_this_chat_created_is_its_own_to_change(self):
+        G.t_write_file(self.ctx, "test_new.py", "def test_x():\n    assert 1 == 1\n")
+        out = G.t_edit_file(self.ctx, "test_new.py", "    assert 1 == 1", "    assert 1 == 2")
+        self.assertNotIn("existing test expects", out)
 
 class GitAndTests(unittest.TestCase):
     def setUp(self):
@@ -4698,6 +4842,236 @@ class CommandSurface(unittest.TestCase):
         self.assertEqual(G.EFFORT[0], "high")
         self.assertEqual(G.effort()["steps"], G.EFFORTS["high"]["steps"])
 
+    def test_effort_steps_with_two_numbers_changes_nothing(self):
+        """Drive 2026-12-10 turn 415: "/effort steps 1 2" set the lead to one step a turn and dropped the 2."""
+        self.addCleanup(lambda: G.STEPS_OVERRIDE.__setitem__(0, None))
+        agent = self.Stub()
+        G.EFFORT[0] = "medium"
+        self._run("/effort steps 30", agent)
+        out, _ = self._run("/effort steps 1 2", agent)
+        self.assertIn("takes one number", out)
+        self.assertEqual(G.STEPS_OVERRIDE[0], 30, "the earlier override stands")
+        self.assertEqual(agent.s.get("steps_override"), 30)
+        out, _ = self._run("/effort steps 5", agent)
+        self.assertEqual(G.STEPS_OVERRIDE[0], 5, "one number still works")
+
+    def test_the_model_is_told_its_effort(self):
+        """Drive 2026-12-10 turns 557/559: asked its effort level, the lead read the hunt dashboard and answered
+        "validated critical"; nothing in its prompt named the level."""
+        from gnoc_core.prompts import _settings_line, _system
+        self.addCleanup(lambda: G.STEPS_OVERRIDE.__setitem__(0, None))
+        saved = G.EFFORT[0]
+        self.addCleanup(lambda: G.EFFORT.__setitem__(0, saved))
+        G.EFFORT[0], G.STEPS_OVERRIDE[0] = "low", None
+        line = _settings_line()
+        self.assertIn("effort low", line)
+        self.assertIn(f"{G.EFFORTS['low']['steps']} tool steps per turn", line)
+        G.STEPS_OVERRIDE[0] = 0
+        self.assertIn("unlimited tool steps", _settings_line())
+        G.EFFORT[0] = "high"
+        self.assertIn("effort high", _system(self.Stub().ctx, "what effort level are you on now?"))
+
+    def test_effort_takes_med_like_reasoning_and_rejects_junk(self):
+        """Drive 2026-12-10: /reasoning took "med" and showed "med", /effort refused the same word."""
+        agent = self.Stub()
+        G.EFFORT[0] = "low"
+        out, _ = self._run("/effort med", agent)
+        self.assertEqual(G.EFFORT[0], "medium")
+        self.assertEqual(agent.s.get("effort"), "medium")
+        self.assertNotIn("effort: low |", out)
+        out, _ = self._run("/effort medi", agent)
+        self.assertIn("effort: low | medium | high | max | ultra", out, "a near miss is still refused")
+        self.assertEqual(G.EFFORT[0], "medium", "and changes nothing")
+
+    def test_reasoning_refusal_lists_every_level_it_accepts(self):
+        out, _ = self._run("/reasoning foo")
+        self.assertIn("low | med | high | max | ultra", out)
+        G.EFFORT[0] = "low"
+        self._run("/reasoning max")
+        self.assertEqual(G.EFFORT[0], "max", "max was accepted but missing from the refusal text")
+
+    def test_effort_line_says_the_lead_reasons_while_the_display_is_on(self):
+        """The trace showed think=True on every lead call at low and medium while /effort said "qwen thinking off":
+        _lead_think turns a qwen3 lead's reasoning on whenever the reasoning display is on."""
+        self.addCleanup(lambda: G.THINK_UI.__setitem__(0, True))
+        G.THINK_UI[0] = True
+        out, _ = self._run("/effort low")
+        self.assertIn("qwen thinking: lead on, workers off", out)
+        self.assertNotIn("(qwen thinking off)", out)
+        out, _ = self._run("/effort high")
+        self.assertIn("lead on, workers on", out)
+        G.THINK_UI[0] = False
+        out, _ = self._run("/effort low")
+        self.assertIn("(qwen thinking: off)", out, "with the display off the dial is the whole story")
+        self.assertEqual(G.__dict__["_lead_think"]("hf.co/x/Qwen3-8B:Q4"), False)
+
+    def test_typing_over_a_prefilled_suggestion_replaces_it(self):
+        """Drive 2026-12-10: "continue" was pre-filled after a step-limit turn and /effort steps off became the
+        chat message "continue/effort steps off"."""
+        from gnoc_core.promptline import typed_over
+        self.assertEqual(typed_over("continue", "continue/effort steps off"), "/effort steps off")
+        self.assertEqual(typed_over("continue with plan step 2", "continue with plan step 2hello"), "hello")
+        self.assertEqual(typed_over("continue", "continue but skip the tests"), "continue but skip the tests",
+                         "a space after the suggestion extends it")
+        self.assertEqual(typed_over("continue", "continue"), "continue", "Enter accepts it")
+        self.assertEqual(typed_over("continue", "/new"), "/new", "a cleared field is left alone")
+        self.assertEqual(typed_over("@", "@calc.py"), "@calc.py", "the file picker's @ is typed onto")
+        self.assertEqual(typed_over("", "hello"), "hello")
+
+    def test_quoted_speech_does_not_offer_continue(self):
+        """Drive 2026-12-10: a finished joke quoting "I'll tell you..." pre-filled "continue"."""
+        class A:
+            s = {"sid": "test-quoted-speech"}
+        joke = 'The calculator sighs and says, "I\'ll tell you... if I just stop subtracting."'
+        self.assertEqual(G.suggest_next_prompt(A(), joke), "")
+        self.assertEqual(G.suggest_next_prompt(A(), "He said \u201cI will be back\u201d and left."), "")
+        self.assertEqual(G.suggest_next_prompt(A(), "I fixed add(). I still need to run the tests."), "continue",
+                         "the bot's own unfinished plan still offers it")
+
+    def test_help_with_a_command_shows_only_its_entries(self):
+        """Drive 2026-12-10: /help effort printed the whole help."""
+        out, _ = self._run("/help effort")
+        self.assertIn("/effort steps <n>", out)
+        self.assertIn("ultra", out, "every level /effort accepts is listed")
+        self.assertNotIn("/resume", out)
+        self.assertLess(len(out.splitlines()), 15)
+        out, _ = self._run("/help /reasoning")
+        self.assertIn("1/2/3/4/6", out)
+        self.assertIn("max", out)
+        out, _ = self._run("/help nosuchcommand")
+        self.assertIn("no /help entry names /nosuchcommand", out)
+        out, _ = self._run("/help")
+        self.assertGreater(len(out.splitlines()), 100, "bare /help is still the whole list")
+
+    def test_help_with_a_command_works_on_a_colour_terminal(self):
+        """Drive 2026-12-10 turns 440-444: on a real terminal every help entry starts with an escape code, so
+        "/help effort" (and mode, todo, /privacy) said no entry names it."""
+        import unittest.mock
+        import gnoc_theme
+        from gnoc_core.cli import help_text
+        from gnoc_core.commands import help_for
+        with unittest.mock.patch.object(gnoc_theme, "TTY", True):
+            coloured = help_text(width=100)
+        self.assertIn("\x1b[", coloured, "the help really is coloured here")
+        for word, want in (("effort", "/effort steps <n>"), ("privacy", "/privacy"), ("todo", "/todo")):
+            got = help_for(coloured, word)
+            self.assertNotIn("no /help entry", got, word)
+            self.assertIn(want, __import__("re").sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", got), word)
+        self.assertIn("no /help entry names /nosuchcommand", help_for(coloured, "nosuchcommand"))
+
+    def test_a_stale_ctrl_c_is_cleared_before_a_slash_command(self):
+        """Drive 2026-12-10: Ctrl-C at the /model picker left INTERRUPT set; _parallel then skipped every fetch, so
+        model_rows() came back empty and "/model nonexistent-model-xyz" became the lead."""
+        import inspect
+        import gnoc_core.cli as C
+        src = inspect.getsource(C.repl)
+        i = src.index("slash_rv = handle_slash(agent, line, legacy)")
+        self.assertIn("INTERRUPT.clear()", src[max(0, i - 900):i], "cleared right before the slash dispatch")
+        self.addCleanup(G.INTERRUPT.clear)
+        G.INTERRUPT.set()
+        self.assertEqual(G._parallel([lambda: "ran"], max_workers=1), [None],
+                         "the mechanism: with INTERRUPT set, _parallel runs nothing")
+
+    def test_a_role_set_without_a_model_list_says_it_was_not_checked(self):
+        G.model_rows = lambda: []
+        missing = G.MODEL_ROWS_MISSING
+        self.addCleanup(lambda: missing.__delitem__(slice(None)))
+        missing[:] = ["local"]
+        out, _ = self._run("/model typo-model-x")
+        self.assertIn("lead -> typo-model-x", out)
+        self.assertIn("not checked", out)
+        G.model_rows = lambda: [("local", "big:20b", 1)]
+        missing[:] = []
+        out, _ = self._run("/model typo-model-y")
+        self.assertIn("unchanged", out, "with a list, a typo is still refused")
+        self.assertNotIn("not checked", out)
+
+    def test_todo_done_takes_the_number_the_list_shows(self):
+        """Drive 2026-12-10 turn 173: the list said "T1", "/todo done 1" was refused in the model's tool syntax."""
+        saved = G.TASKS
+        self.addCleanup(setattr, G, "TASKS", saved)
+        G.TASKS = os.path.join(self.tmp, "tasks.jsonl")
+        self._run("/todo add write the lab report")
+        out, _ = self._run("/todo done 1")
+        self.assertIn("T1 [done]", out)
+        out, _ = self._run("/todo reopen t1")
+        self.assertIn("T1 [open]", out)
+        out, _ = self._run("/todo done 99")
+        self.assertIn("no task 99: /todo lists the ids", out)
+        self.assertNotIn("action=list", out, "the model's tool syntax is not a command he can type")
+        out, _ = self._run("/todo note abc learned it")
+        self.assertIn("no task abc", out)
+        out, _ = self._run("/todo")
+        self.assertIn("T1 [open]", out, "the refusals changed nothing")
+
+    def test_todo_rm_is_explained_not_saved_as_a_task(self):
+        """Drive 2026-12-10 turn 433: "/todo rm abc" added an open task named "rm abc"."""
+        saved = G.TASKS
+        self.addCleanup(setattr, G, "TASKS", saved)
+        G.TASKS = os.path.join(self.tmp, "tasks.jsonl")
+        self._run("/todo add write the lab report")
+        for line in ("/todo rm abc", "/todo remove T1", "/tasks delete 1"):
+            out, _ = self._run(line)
+            self.assertIn("tasks are not deleted", out, line)
+        out, _ = self._run("/todo")
+        self.assertNotIn("rm abc", out)
+        self.assertIn("T1 [open] write the lab report", out, "nothing was added or closed")
+        out, _ = self._run("/todo buy more rm-proof tape")
+        self.assertIn("buy more rm-proof tape", out, "a line that only contains the word is still a task")
+
+    def test_deep_off_is_explained_not_run_as_a_request(self):
+        """Drive 2026-12-10 turn 191: "/deep off" ran a two-GPU turn on the word "off"."""
+        agent = self.Stub()
+        calls = []
+        agent.turn = lambda text, **kw: calls.append((text, kw))
+        for word in ("off", "on", "OFF"):
+            out, _ = self._run(f"/deep {word}", agent)
+            self.assertIn("/deep is one request, not a mode", out)
+        self.assertEqual(calls, [])
+        self._run("/deep compare these two designs", agent)
+        self.assertEqual(calls, [("compare these two designs", {"deep": True})], "a real request still runs deep")
+
+    def test_plain_status_offers_the_switch_that_changes_something(self):
+        saved = G.PLAIN[0]
+        self.addCleanup(G.PLAIN.__setitem__, 0, saved)
+        G.PLAIN[0] = False
+        agent = self.Stub()
+        agent.save = lambda: None
+        out, _ = self._run("/plain", agent)
+        self.assertIn("plain chat: off", out)
+        self.assertIn("/plain on", out)
+        self.assertNotIn("/plain off", out)
+        out, _ = self._run("/plain on", agent)
+        self.assertIn("plain chat: ON", out)
+        self.assertIn("/plain off returns", out)
+        out, _ = self._run("/plain maybe", agent)
+        self.assertIn("usage: /plain on|off", out)
+
+    def test_undo_leaves_a_note_for_the_next_turn(self):
+        """Drive 2026-12-10 turn 211: "which file did that /undo revert?" ran 24 steps re-editing the reverted file;
+        nothing in the conversation said an undo had happened."""
+        import inspect
+        import gnoc_core.commands as C
+        from gnoc_core import session as S
+        agent = self.Stub()
+        agent.s = {}
+        with unittest.mock.patch.object(C, "undo", return_value=["restored inventory/cli.py"], create=True), \
+                unittest.mock.patch.object(G, "undo", return_value=["restored inventory/cli.py"]):
+            self._run("/undo", agent)
+        self.assertEqual(agent.s.get("_undo_note"), ["restored inventory/cli.py"])
+        with unittest.mock.patch.object(C, "undo", return_value=["nothing to undo"], create=True), \
+                unittest.mock.patch.object(G, "undo", return_value=["nothing to undo"]):
+            fresh = self.Stub()
+            fresh.s = {}
+            self._run("/undo", fresh)
+            self._run("/undo zz", fresh)
+        self.assertNotIn("_undo_note", fresh.s, "nothing reverted, nothing to tell")
+        # the next turn's preamble is one session.py knows, so titles and /resume show his own words
+        src = inspect.getsource(G.Agent._turn)
+        self.assertIn('self.s.pop("_undo_note", None)', src)
+        msg = "[the user ran /undo since my last message: restored a.py. Those files are back.]\n\nwhat changed?"
+        self.assertEqual(S._own_text(msg), "what changed?")
+
     def test_the_per_tool_loop_guard_scales_with_the_steps_override(self):
         """the user 2026-10-28: an agent on `/effort steps 0` was still "cut by the loop guard at 40".
 
@@ -5851,6 +6225,130 @@ class EngineHardening(unittest.TestCase):
         self.assertTrue(any("turn failed: KeyError" in s and "chat saved" in s for s in self.said))
         self.assertTrue(os.path.exists(os.path.join(G.AGENT_DIR, "last-error.txt")))
         self.assertTrue(G.INTERRUPT.is_set())  # stragglers are told to stop
+
+    # ---- the step limit (drive 2026-12-10, /effort steps 2)
+    def _limited_turn(self, override, closing):
+        """A lead that only ever calls grep, under effort medium with STEPS_OVERRIDE=override; the tool-free
+        closing call returns `closing`."""
+        G.resolve = lambda role, quiet=False: ("m", "local")
+        saved = (G.EFFORT[0], G.STEPS_OVERRIDE[0])
+        self.addCleanup(lambda: (G.EFFORT.__setitem__(0, saved[0]), G.STEPS_OVERRIDE.__setitem__(0, saved[1])))
+        G.EFFORT[0], G.STEPS_OVERRIDE[0] = "medium", override
+
+        self.closing_kw = {}
+
+        def scripted(model, host, msgs, tools=None, *a, **k):
+            if not tools:
+                self.closing_kw = dict(k)
+                return {"role": "assistant", "content": closing}
+            return {"role": "assistant", "content": "", "tool_calls": [
+                {"function": {"name": "grep", "arguments": {"pattern": "add%d" % len(msgs), "path": "."}}}]}
+        G.llm_chat = scripted
+        G.run_tools = lambda calls_, ctx, interactive, **k: [
+            {"role": "tool", "tool_name": "grep", "content": "calc.py:1: def add(a, b)"} for _ in calls_]
+        a = self._agent()
+        a.s["steps_override"] = override
+        return a.turn("read calc.py, find the bug and fix it, then run the test")
+
+    def test_an_override_step_limit_names_the_override_not_a_higher_level(self):
+        self._limited_turn(2, "The bug is a - b; not fixed yet.")
+        said = " ".join(self.said)
+        self.assertIn("step limit 2 reached: /effort steps 2 is set", said)
+        self.assertNotIn("/effort high for a bigger budget", said, "a higher level keeps the same 2-step cap")
+        self.assertIn("/effort steps off", said)
+
+    def test_a_preset_step_limit_still_offers_a_higher_level(self):
+        G.EFFORTS["low"]  # the table exists; the medium preset is what this turn runs on
+        saved = G.EFFORTS["medium"]["steps"]
+        self.addCleanup(lambda: G.EFFORTS["medium"].__setitem__("steps", saved))
+        G.EFFORTS["medium"]["steps"] = 2
+        self._limited_turn(None, "The bug is a - b; not fixed yet.")
+        said = " ".join(self.said)
+        self.assertIn("step limit 2 reached at effort medium", said)
+        self.assertIn("/effort high for a bigger budget", said)
+
+    def test_the_closing_answer_is_length_capped(self):
+        """Drive 2026-12-10 turn 215: the tool-free closing call wrote on for 11 minutes; the turn never ended."""
+        self._limited_turn(2, "The bug is a - b; not fixed yet.")
+        from gnoc_core import agent as A
+        self.assertEqual(self.closing_kw.get("num_predict"), A.CLOSING_MAX_TOKENS)
+        self.assertGreaterEqual(A.CLOSING_MAX_TOKENS, 1024, "room for a thinking model to still answer")
+        self.assertNotIn("hit its", " ".join(self.said))
+
+    def test_a_closing_answer_cut_to_nothing_says_so(self):
+        from gnoc_core import agent as A
+        self._limited_turn(2, "")
+        self.assertIn(f"hit its {A.CLOSING_MAX_TOKENS}-token cap", " ".join(self.said))
+
+    def _chat_turn_that_writes_a_call(self, stream):
+        written = "<tool_call>\n<function=bash>\n<parameter=command>\ngnoc status\n</parameter>\n</function>\n</tool_call>"
+        G.resolve = lambda role, quiet=False: ("m", "local")
+
+        def scripted(model, host, msgs, tools=None, on_text=None, *a, **k):
+            if stream and on_text:
+                on_text(written)
+            return {"role": "assistant", "content": written}
+        G.llm_chat = scripted
+        return self._agent().turn("thanks, bye")
+
+    def test_a_streamed_chat_answer_that_is_a_written_call_says_it_did_not_run(self):
+        """Drive 2026-12-10 turn 281: "thanks, bye" ended on a bare <tool_call> for `gnoc status`; the not-run note
+        went only into the saved answer because the text had already streamed."""
+        ans = self._chat_turn_that_writes_a_call(stream=True)
+        self.assertIn("did NOT run", ans)
+        self.assertEqual(" ".join(self.said).count("did NOT run"), 1, "said once, under the streamed text")
+
+    def test_an_unstreamed_one_shows_the_note_once_with_the_answer(self):
+        ans = self._chat_turn_that_writes_a_call(stream=False)
+        self.assertIn("did NOT run", ans)
+        self.assertLessEqual(" ".join(self.said).count("did NOT run"), 1, "never twice")
+
+    def test_a_call_written_after_the_step_limit_is_marked_not_run(self):
+        ans = self._limited_turn(2, "Let me apply that change:\n<tool_call>\n<function=bash>\n<parameter=command>\n"
+                                    "sed -i 's/a - b/a + b/' calc.py\n</parameter>\n</function>\n</tool_call>")
+        self.assertIn("did NOT run", ans)
+        self.assertTrue(any("written after the step limit" in s for s in self.said))
+
+    _MALFORMED = ("Here's the plan: add items_below to Store.\n<tool_call>\n<function>edit_file>\n<path>\ninventory/store.py"
+                  "\n</parameter>\n<parameter>old>\n    def cheapest(self):\n</parameter>\n<parameter>new>\n"
+                  "    def items_below(self, qty):\n        return []\n</parameter>\n</function>\n</tool_call>")
+
+    def test_a_malformed_call_after_the_step_limit_is_marked_not_run(self):
+        """Drive 2026-12-10 turn 517: "<function>edit_file>\\n<path>..." is no shape text_tool_calls reads, so a
+        2-step turn ended on it with no note and the requested method read as added."""
+        ans = self._limited_turn(2, self._MALFORMED)
+        self.assertIn("did NOT run", ans)
+
+    def test_a_malformed_written_call_on_a_chat_turn_says_it_did_not_run(self):
+        G.resolve = lambda role, quiet=False: ("m", "local")
+        G.llm_chat = lambda model, host, msgs, tools=None, *a, **k: {"role": "assistant", "content": self._MALFORMED}
+        ans = self._agent().turn("thanks, bye")
+        self.assertIn("did NOT run", ans)
+        self.assertLessEqual(" ".join(self.said).count("did NOT run"), 1, "never twice")
+
+    def test_a_malformed_written_call_on_a_work_turn_is_sent_back_once_made(self):
+        G.resolve = lambda role, quiet=False: ("m", "local")
+        sent, replies = [], [{"role": "assistant", "content": self._MALFORMED},
+                             {"role": "assistant", "content": "Nothing to change after all: calc.py is fine."}]
+
+        def scripted(model, host, msgs, tools=None, *a, **k):
+            sent.append(str(msgs[-1].get("content") or ""))
+            return replies.pop(0) if replies else {"role": "assistant", "content": "done"}
+        G.llm_chat = scripted
+        ans = self._agent().turn("add an items_below(qty) method to Store in calc.py")
+        self.assertTrue(any("markup is malformed" in x for x in sent), sent)
+        self.assertNotIn("did NOT run", ans, "it answered properly the second time")
+
+    def test_tool_call_syntax_inside_a_code_fence_is_not_a_written_call(self):
+        G.resolve = lambda role, quiet=False: ("m", "local")
+        G.llm_chat = lambda model, host, msgs, tools=None, *a, **k: {"role": "assistant", "content":
+            "The chat template wraps calls like this:\n```\n<tool_call>\n<function=bash>\n</function>\n</tool_call>\n```"}
+        ans = self._agent().turn("how does the qwen chat template mark a tool call?")
+        self.assertNotIn("did NOT run", ans)
+
+    def test_a_plain_step_limit_answer_gets_no_not_run_note(self):
+        ans = self._limited_turn(2, "The bug is `a - b` in calc.py; the fix is `a + b`. Unchecked: the test.")
+        self.assertNotIn("did NOT run", ans)
 
     # ---- a failing test run is not "verified" (SWE gauntlet 2026-10-24: answered "done" on 0/1 passed)
     def test_a_failing_test_run_blocks_the_done_answer(self):
@@ -7949,6 +8447,17 @@ class FollowThrough(unittest.TestCase):
         ]:
             self.assertFalse(G.work_remaining(s), s)
 
+    def test_a_todo_app_is_not_work_left(self):
+        """Drive 2026-12-10 turn 472: "For a CLI todo app, I'd go with SQLite" was offered "continue", and the same
+        match drew the finish push after a finished todo-app build."""
+        for s in [
+            "For a CLI todo app, I'd go with **SQLite** because it needs no server.",
+            "Created todo.py: a small todo list with add, done and list commands. All 6 tests pass.",
+            "The Todo class now stores items in todos.json and the tests are green.",
+        ]:
+            self.assertFalse(G.work_remaining(s), s)
+        self.assertTrue(G.work_remaining("Added the CLI. TODO: persist the list to disk."), "the marker still counts")
+
     def test_short_text_is_never_remaining(self):
         self.assertFalse(G.work_remaining("todo"))
         self.assertFalse(G.work_remaining(""))
@@ -8396,6 +8905,60 @@ class DefendAndScanGate20261024(unittest.TestCase):
         self.assertIn("site_status", out["_reasoning"])
         got = G.stalled_call(out["_reasoning"], G.turn_tools(False, False))
         self.assertEqual(got["function"], {"name": "site_status", "arguments": {"section": "security"}})
+
+    def _stream(self, chunks):
+        class Resp:
+            status = 200
+
+            def __iter__(self):
+                return iter(json.dumps(c).encode() + b"\n" for c in chunks)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        shown = []
+        with unittest.mock.patch.object(G.urllib.request, "urlopen", return_value=Resp()):
+            out = G._llm_chat_once("m", "local", [{"role": "user", "content": "x"}],
+                                   on_text=lambda t: shown.append(t) if t else None)
+        return out, "".join(shown)
+
+    def test_an_answer_the_engine_stopped_at_its_length_limit_says_it_was_cut(self):
+        """Drive 2026-12-10 turn 533: an answer ending "- `/tmp/claude-1000/s/860553415" read as complete; gnoc's
+        engine reports done_reason "length" for that and it was dropped."""
+        out, shown = self._stream([{"message": {"content": "### Files Modified\n- `/tmp/claude-1000/s/86055"}},
+                                   {"done": True, "done_reason": "length", "prompt_eval_count": 10, "eval_count": 5}])
+        self.assertIn("[cut: the model hit its output limit here", out["content"])
+        self.assertIn("[cut:", shown, "a streamed answer shows the cut too")
+
+    def test_a_normal_stop_or_a_cut_tool_call_gets_no_cut_note(self):
+        out, _ = self._stream([{"message": {"content": "All 13 tests pass."}},
+                               {"done": True, "done_reason": "stop", "prompt_eval_count": 10, "eval_count": 5}])
+        self.assertNotIn("[cut:", out["content"])
+        out, _ = self._stream([{"message": {"content": "", "tool_calls": [
+                                   {"function": {"name": "read_file", "arguments": {"path": "a.py"}}}]}},
+                               {"done": True, "done_reason": "length", "prompt_eval_count": 10, "eval_count": 5}])
+        self.assertNotIn("[cut:", out["content"])
+
+    def test_an_internal_call_cut_by_its_own_limit_is_left_as_it_is(self):
+        """A title or a JSON extract with a small num_predict is cut by design and parsed by its caller."""
+        class Resp:
+            status = 200
+
+            def __iter__(self):
+                return iter(json.dumps(c).encode() + b"\n" for c in [
+                    {"message": {"content": '{"title": "Fix the pag'}},
+                    {"done": True, "done_reason": "length", "prompt_eval_count": 3, "eval_count": 8}])
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        with unittest.mock.patch.object(G.urllib.request, "urlopen", return_value=Resp()):
+            out = G._llm_chat_once("m", "local", [{"role": "user", "content": "x"}], num_predict=8)
+        self.assertEqual(out["content"], '{"title": "Fix the pag')
 
     def test_thinking_is_not_kept_when_the_model_actually_answered(self):
         """The reasoning is only a fallback: a turn that produced text must not carry it into the history."""

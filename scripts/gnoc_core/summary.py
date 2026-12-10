@@ -198,11 +198,15 @@ def _render(m, own_text):
 def request(old_body, originals, own_text, redact):
     """The worker's prompt: the previous notes, then the originals being folded, oldest first, redacted."""
     parts = [p for p in (_render(m, own_text) for m in originals) if p]
+    cut = " [cut]"
     while sum(len(p) + 1 for p in parts) > REQUEST_CAP:
         i = max(range(len(parts)), key=lambda k: len(parts[k]))
-        if len(parts[i]) <= 300:
+        # stop once the longest is no longer than a cut one: a part cut to 300 + " [cut]" is 306 long, so the old
+        # "<= 300" test picked it again and re-cut it to the same 306 forever. 31 archived segments of medium
+        # messages spun a chat at 100% CPU after a Ctrl-C until a second one (drive 2026-12-10, turn 331)
+        if len(parts[i]) <= 300 + len(cut):
             break
-        parts[i] = parts[i][:300] + " [cut]"
+        parts[i] = parts[i][:300] + cut
     convo = "\n".join(parts)[-REQUEST_CAP:]
     user = ("PREVIOUS NOTES (already a summary of earlier archived messages; keep what still matters):\n"
             + (str(old_body or "").strip() or "(none)")

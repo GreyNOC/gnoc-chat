@@ -43,6 +43,12 @@ def _read_denylist():
 
 
 def pytest_configure(config):
+    # Background-job logs and worktrees go to a throwaway folder, never the operator's ~/.gnoc: AOneShotRun... and
+    # the other t_bg tests had left 907 logs in ~/.gnoc/bg (AGENTS.md: tests build their own workspace in a temp dir)
+    import tempfile
+    for var, sub in (("GNOC_BG_DIR", "bg"), ("GNOC_WORKTREE_DIR", "worktrees")):
+        if not os.environ.get(var):
+            os.environ[var] = os.path.join(tempfile.mkdtemp(prefix="gnoc-test-"), sub)
     import gnoc_setup
     ws = os.environ.get("GNOC_WORKSPACE") or os.path.dirname(_HERE)
     gnoc_setup.ensure_workspace(ws, os.path.dirname(_HERE))

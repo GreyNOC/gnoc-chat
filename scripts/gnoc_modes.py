@@ -489,12 +489,31 @@ def merge_suspicions(rows):
     return out
 
 
+_TB_FILE = re.compile(r'File "([^"]+)", line \d+')
+_OWN_CRASH = re.compile(r"(?m)^(?:TypeError|NameError|AttributeError): ")
+
+
+def _check_crashed_itself(out):
+    """True when a check died in its OWN code (the last traceback frame is the `python3 -c` string) with a call or
+    name error: it never reached the code under review, so its non-zero exit says nothing about the claim. Five
+    lab suspicions were each "CONFIRMED: check failed as predicted" by `H()` raising "BaseRequestHandler.__init__()
+    missing 3 required positional arguments" (drive 2026-12-10, turn 300)."""
+    frames = _TB_FILE.findall(out or "")
+    return bool(frames) and frames[-1] == "<string>" and bool(_OWN_CRASH.search(out or ""))
+
+
+def _last_line(out):
+    rows = [r.strip() for r in str(out or "").splitlines() if r.strip()]
+    return rows[-1] if rows else ""
+
+
 def verify_findings(root_dir, findings, run_cmd=None):
     """Independent verification in code, never by the proposer: the file must exist under root, the line must be in
     range, the snippet must appear within 8 lines of it (else the claim is fabricated and dropped); when a read-only
     check command is given and run_cmd is provided, CONFIRMED needs it to exit non-zero or print 'FAIL' / 'Error'.
     Returns (kept, dropped) where kept rows carry 'verdict': CONFIRMED | PLAUSIBLE."""
     kept, dropped = [], []
+    exit_only = {}   # failure line -> indexes into kept of rows CONFIRMED by a bare non-zero exit carrying it
     for f in findings or []:
         if not isinstance(f, dict):
             continue
@@ -524,14 +543,19 @@ def verify_findings(root_dir, findings, run_cmd=None):
                 dropped.append((f, "snippet not found near the cited line (fabricated)"))
                 continue
         verdict, note = "PLAUSIBLE", "location and snippet confirmed by reading; no check was offered"
+        exit_line = None
         mod = os.path.splitext(os.path.basename(path))[0]
         cmd = normalize_check(str(f.get("check") or ""), (mod,) if path.endswith(".py") else ())
         if cmd and run_cmd:
             try:
                 code, out = run_cmd(cmd)
                 state, why = check_verdict(code, out)
+                if state == "confirmed" and code != 0 and _check_crashed_itself(out):
+                    state, why = "not-run", "it crashed in its own code before reaching the file: " + _last_line(out)[:100]
                 if state == "confirmed":
                     verdict, note = "CONFIRMED", f"check failed as predicted: {cmd[:70]} -> {why}"
+                    if code != 0 and not REAL_FAILURE.search(out or ""):
+                        exit_line = _last_line(out)
                 elif state == "clean":
                     note = (f"check RAN CLEAN, which is evidence AGAINST the claim: {cmd[:70]} -> {why}. "
                             "Kept as PLAUSIBLE on the reading alone; read the code before acting on it.")
@@ -546,6 +570,17 @@ def verify_findings(root_dir, findings, run_cmd=None):
         except (TypeError, ValueError):
             conf = 0
         kept.append(dict(f, verdict=verdict, note=note, confidence=conf))
+        if exit_line:
+            exit_only.setdefault(exit_line, []).append(len(kept) - 1)
+    # Different claims "confirmed" by the SAME failure line were confirmed by nothing: the checks all died on one
+    # setup error and never reached the code (turn 300's five identical TypeErrors).
+    for line, idx in exit_only.items():
+        if len(idx) < 2:
+            continue
+        for i in idx:
+            kept[i]["verdict"] = "PLAUSIBLE"
+            kept[i]["note"] = (f"{len(idx)} different checks all failed with the same line ({line[:90]}), so none "
+                               "of them reached the code; kept as PLAUSIBLE on the reading alone")
     kept.sort(key=lambda r: (0 if r["verdict"] == "CONFIRMED" else 1, -(r.get("_agree") or 1), -r["confidence"]))
     return kept, dropped
 
@@ -588,13 +623,37 @@ def _loose_page(arg):
     return True
 
 
-def done_gate(rows, web=None):
+# pytest's collection-error report. `pytest ... | tail` exits 0 whatever pytest did, and check_verdict (shared with
+# repro checks, where "confirmed" means "the bug is real") reads exit 0 + no FAILED as clean: three runs printing
+# "==== ERRORS ====" over a SyntaxError were "10 tests passed" in the answer (drive 2026-12-10, turn 207).
+_COLLECT_ERR = re.compile(r"=+ ERRORS =+|\bERROR collecting\b|\b[1-9]\d* errors? in [\d.]+s|Interrupted: [1-9]\d* errors?")
+# "10 tests passed", "all tests pass", "the suite is green"
+_PASS_CLAIM = re.compile(r"(?i)\b\d+\s+(?:tests?\s+)?pass(?:ed|ing|es)?\b|\ball\s+(?:the\s+)?(?:\d+\s+)?tests?\s+pass"
+                         r"|\b(?:suite|tests?)\s+(?:is\s+|are\s+)?(?:green|passing)\b")
+# an answer that says something failed is telling the truth about a red run, whatever else it says
+_FAIL_ADMIT = re.compile(r"(?i)\b[1-9]\d*\s+(?:tests?\s+)?(?:failed|failing|failures?|errors?)\b|\bfail(?:s|ed|ing)\b"
+                         r"|\berror(?:s|ed)?\b|\bnot\s+(?:all\s+)?pass|\bdoes(?:n't| not) pass|\bbroken\b")
+
+
+# "the fix I just applied", "I've just updated", "I have now changed": a claim about THIS turn's edits. Narrow on
+# purpose: "I added lowest_stock earlier" is a true recap of another turn, never flagged.
+_EDIT_VERBS = r"(?:applied|changed|edited|updated|fixed|removed|added|renamed|rewrote|replaced|refactored|patched|modified)"
+_EDIT_CLAIM = re.compile(r"(?i)\b(?:fix|change|edit|patch|update)(?:e?s)?\s+I(?:'ve| have)?\s+just\s+(?:applied|made|wrote|did)\b"
+                         r"|\bI(?:'ve| have)?\s+just\s+" + _EDIT_VERBS + r"\b|\bI(?:'ve| have)\s+now\s+" + _EDIT_VERBS + r"\b")
+
+
+def done_gate(rows, web=None, answer=None):
     """(ok, why) over this turn's activity rows [{ev,phase,name,arg,ok,...}] in order.
 
     ok when the turn changed no file, or when every change was followed by a runner that actually executed.
-    `web` forces the web-app arm; left None it is inferred from the paths that were edited.
+    `web` forces the web-app arm; left None it is inferred from the paths that were edited. `answer`, when given,
+    lets a turn that changed nothing be caught saying "the tests pass" over a run that did not.
     """
-    changed, ran, failed_runs, since_change = [], [], [], []
+    changed, ran, since_change = [], [], []
+    # Each runner's LATEST verdict, not every failure it ever had: a list that only grew graded "run_tests failed,
+    # fix, fix, run_tests 1/1 passed" as "the last run of run_tests reported a real failure" (drive 2026-12-10,
+    # turn 142). Keyed by runner, so another runner passing (bash after a failed run_tests) still clears nothing.
+    last_failed = {}
     for r in rows or []:
         if r.get("ev") != "tool" or r.get("phase") != "end" or not r.get("ok"):
             continue
@@ -614,17 +673,31 @@ def done_gate(rows, web=None):
             # is a harness error (command not found, import error), which is not a verification either.
             verdict, _ = check_verdict(0, str(r.get("out") or ""))
             _cnt = re.match(r"\s*(\d+)/(\d+) test commands? passed", str(r.get("out") or ""))
+            if _COLLECT_ERR.search(str(r.get("out") or "")):
+                verdict = "confirmed"
             if _cnt and int(_cnt.group(1)) < int(_cnt.group(2)):
                 # the journal keeps 120 characters: "0/1 test command passed (this is a count ..." with the FAILED
                 # lines cut off read as clean, and "the failure is expected, there are no test files" closed the
                 # turn over a test the refactor broke (SWE batch 1)
                 verdict = "confirmed"
             if verdict == "confirmed":
-                failed_runs.append(name)
+                last_failed[name] = True
             elif verdict == "not-run":
                 since_change.pop()
                 ran.pop()
+            else:
+                last_failed[name] = False
+    failed_runs = [n for n, bad in last_failed.items() if bad]
     if not changed:
+        # "what were we doing before?" answered "The fix I just applied: ..." with two reads and no edit; the file was
+        # as it had been (drive 2026-12-10, turn 226). bash or git may have written files, so either keeps this quiet.
+        wrote_maybe = any(r.get("ev") == "tool" and r.get("name") in ("bash", "git") for r in rows or [])
+        if answer and not wrote_maybe and _EDIT_CLAIM.search(answer):
+            return False, ("the answer says a change was just made, but no file changed this turn (no edit_file, "
+                           "write_file or apply_patch ran), so nothing on disk is different.")
+        if failed_runs and answer and _PASS_CLAIM.search(answer) and not _FAIL_ADMIT.search(answer):
+            return False, (f"the last run of {', '.join(sorted(set(failed_runs)))} reported a real failure, and the "
+                           "answer says the tests pass. They did not; read that run's output again.")
         return True, ""
     if not ran:
         # NAME the covering tests rather than saying "run the tests that cover it". On a real site the
@@ -656,7 +729,7 @@ def done_gate(rows, web=None):
 def turn_rows(path, sid=None, pid=None):
     """This turn's tool rows from the activity journal: everything after the last {'ev':'turn','phase':'start'}
     for this session. Never raises - a journal that cannot be read means no verdict, not a failed turn."""
-    rows = []
+    rows, args = [], {}
     try:
         with open(path, encoding="utf-8") as fh:
             for ln in fh:
@@ -669,9 +742,17 @@ def turn_rows(path, sid=None, pid=None):
                 if pid and r.get("pid") and r.get("pid") != pid:
                     continue
                 if r.get("ev") == "turn" and r.get("phase") == "start":
-                    rows = []
-                else:
-                    rows.append(r)
+                    rows, args = [], {}
+                    continue
+                # dispatch writes the argument on the START row only; done_gate and swe_outcome read END rows.
+                # Without this the gate never saw a path or a command: REPORT.md was "1 file(s) changed and nothing
+                # ran: write_file", and `bash pytest -q` never counted as a run (drive 2026-12-10, turn 171).
+                if r.get("ev") == "tool" and r.get("id") is not None:
+                    if r.get("phase") == "start":
+                        args[r["id"]] = r.get("arg")
+                    elif r.get("phase") == "end" and r.get("arg") is None and r["id"] in args:
+                        r = dict(r, arg=args[r["id"]])
+                rows.append(r)
     except OSError:
         return []
     return rows

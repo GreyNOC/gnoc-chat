@@ -579,7 +579,24 @@ def _system(ctx, query=""):
     ultra = ULTRA_NOTE if EFFORT[0] == "ultra" and not is_conversation(query) and not is_general_question(query) \
         else ""
     import gnoc_compat
-    return _system_core(ctx, query) + ultra + (WINDOWS_NOTE if gnoc_compat.IS_WINDOWS else "")
+    return (_system_core(ctx, query) + ultra + _settings_line()
+            + (WINDOWS_NOTE if gnoc_compat.IS_WINDOWS else ""))
+
+
+def _settings_line():
+    """The effort the user set, stated where the model can see it. Asked "what effort level are you on now?", the
+    lead ran `gnoc status` (the hunt dashboard) and answered "effort level 'validated critical'"; asked what /effort
+    changes, it described critical/broad hunt modes (drive 2026-12-10, turns 557 and 559). Nothing told it."""
+    try:
+        import gnoc_agent as _ga
+        e = _ga.effort()
+        return (f"\n\nYOUR SETTINGS NOW: effort {_ga.EFFORT[0]} (model thinking {e.get('think')}, "
+                f"{_ga.steps_label(e)} tool steps per turn, up to {e.get('fanout')} parallel bot(s)). The user sets "
+                "this with /effort low|medium|high|max|ultra (and /effort steps <n>): it decides how hard you think "
+                "and how many steps and bots one turn may use, nothing else. Asked about your effort or these "
+                "settings, answer from this line; no tool shows them.")
+    except Exception:  # noqa: BLE001 - a missing setting never costs the prompt
+        return ""
 
 
 # Native Windows (no WSL): the bash tool runs PowerShell, and the model must write for it.

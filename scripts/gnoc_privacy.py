@@ -23,7 +23,7 @@ FLOWS = (
     ("web", "web search and page fetches by the model (queries go to DuckDuckGo; pages are fetched directly)"),
     ("image-lookup", "picture reference lookup (the first words of a picture request are searched on DuckDuckGo "
                      "and a few pages read, to describe the subject)"),
-    ("updates", "update checks (your IP address and the user agent 'gnoc-chat-updater' go to your-site.example, at "
+    ("updates", "update checks (your IP address and the user agent 'gnoc-chat-updater' go to {update_host}, at "
                 "most once every 20 hours; the server can count them by IP address, which is how active installs "
                 "are estimated; no ID and nothing you typed) and a shared engine's daily self-update"),
     ("cloud", "cloud models (DeepSeek or a custom provider, Ollama ':cloud' models, the claude worker): the "
@@ -31,6 +31,19 @@ FLOWS = (
 )
 DEFAULTS = {"local_only": False, "web": True, "image-lookup": True, "updates": True, "cloud": True}
 SESSION_LOCAL = [False]   # /offline on, for this run
+
+
+def update_host():
+    """The host the updater really contacts, read from gnoc_update.BASE (GNOC_UPDATE_URL included). The release
+    build rewrites the operator's domain in prose to a placeholder, so this screen told every public install that
+    update checks went to "your-site.example" while gnoc_update.py fetched from the real server (drive
+    2026-12-10). A disclosure must name the host the request actually goes to."""
+    try:
+        import urllib.parse
+        import gnoc_update
+        return urllib.parse.urlsplit(gnoc_update.BASE).netloc or "the release server"
+    except Exception:  # noqa: BLE001 - no updater module (a test tree): name the role, never a wrong host
+        return "the release server"
 
 
 def path():
@@ -95,6 +108,7 @@ def report():
              + ("  (this run: /offline on)" if SESSION_LOCAL[0] else "  (GNOC_OFFLINE=1)"
                 if os.environ.get("GNOC_OFFLINE") == "1" else "") + "   /privacy local-only on|off"]
     for name, what in FLOWS:
+        what = what.replace("{update_host}", update_host())
         state = "allowed" if allowed(name) else ("OFF (local-only)" if lo and d.get(name, True) else "OFF")
         lines.append(f"  {name:<13} {state:<17} {what}   /privacy {name} on|off")
     lines += ["  Always local: chats and the past-chat index (~/.gnoc), the lesson book, the defender's alerts and "

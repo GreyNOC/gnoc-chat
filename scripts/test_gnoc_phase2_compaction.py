@@ -195,6 +195,38 @@ class SummaryValidator(Base):
         self.assertIn('"Only use the stdlib."', body)
 
 
+class TheRequestTrimAlwaysEnds20261210(unittest.TestCase):
+    """Drive 2026-12-10 turn 331: a part cut to 300 + " [cut]" is 306 long, and the old stop test (<= 300) picked it
+    again and re-cut it to the same 306 forever. A chat with 31 archived segments spun at 100% CPU after a Ctrl-C."""
+
+    @staticmethod
+    def _tool(n, size):
+        return {"role": "tool", "tool_name": "bash", "content": f"{n}:" + "x" * size}
+
+    def _build(self, originals):
+        import threading
+        out = {}
+        th = threading.Thread(target=lambda: out.setdefault("req", S.request("", originals, lambda c: c,
+                                                                                lambda t: t)), daemon=True)
+        th.start()
+        th.join(10)
+        self.assertFalse(th.is_alive(), "request() never returned")
+        return out["req"][1]["content"]
+
+    def test_many_medium_parts_over_the_cap_finish(self):
+        n = S.REQUEST_CAP // 300 + 40          # every part cut to 306 and still over the cap
+        user = self._build([self._tool(i, 900) for i in range(n)])
+        self.assertIn(" [cut]", user)
+        self.assertLessEqual(len(user), S.REQUEST_CAP + 1000)
+
+    def test_the_newest_part_is_kept_when_the_request_is_cut(self):
+        user = self._build([self._tool(i, 900) for i in range(S.REQUEST_CAP // 300 + 40)] + [self._tool(999, 50)])
+        self.assertIn("999:", user)
+
+    def test_a_request_under_the_cap_is_not_cut(self):
+        self.assertNotIn("[cut]", self._build([self._tool(i, 900) for i in range(5)]))
+
+
 class ModelStageIsOptional(Base):
     """No model, an error, a timeout, an empty or an injected answer: the deterministic notes stand."""
 
@@ -513,6 +545,28 @@ class SlashCompactUsesTheLineage(Base):
         self.assertIn("slash summary", a.s["history"][0]["content"])
         with open(os.path.join(self.sess, "chat-slash.json")) as f:
             self.assertEqual(json.load(f)["parent"], lin.head())
+
+    def test_a_short_chat_is_not_called_compacted(self):
+        """Drive 2026-12-10 turn 491: "● compacted 15 → 15 messages · ctx 14% → 14%" on a no-op."""
+        saved = (G.SESSIONS_DIR, G.resolve, G.say, G.ctx_for, G.llm_chat)
+        self.addCleanup(lambda: setattr(G, "SESSIONS_DIR", saved[0]) or setattr(G, "resolve", saved[1])
+                        or setattr(G, "say", saved[2]) or setattr(G, "ctx_for", saved[3])
+                        or setattr(G, "llm_chat", saved[4]))
+        G.SESSIONS_DIR = self.sess
+        said = []
+        G.say = lambda *a, **k: said.append(" ".join(str(x) for x in a))
+        G.resolve = lambda role, quiet=False: ("m", "local")
+        G.ctx_for = lambda *a, **k: 10 ** 7   # a huge window: nothing is near the fold point
+        G.llm_chat = lambda mdl, host, msgs, *a, **k: {"role": "assistant", "content": "Decisions:\n- x"}
+        a = G.Agent(interactive=False)
+        a.s["sid"] = "chat-short"
+        a.s["history"] += turn_msgs(1)
+        n0 = len(a.s["history"])
+        G.handle_slash(a, "/compact", {})
+        self.assertEqual(len(a.s["history"]), n0)
+        out = "\n".join(said)
+        self.assertIn("nothing to compact", out)
+        self.assertNotIn("compacted", out)
 
 
 if __name__ == "__main__":

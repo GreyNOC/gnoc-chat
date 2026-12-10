@@ -868,7 +868,8 @@ def _t_write_file_body(ctx, path, content):
     _checkpoint(ctx, p, raw, existed, exact)
     _write_exact(p, exact)
     _mark_seen(ctx, p)
-    return f"{'updated' if old else 'created'} {_rel(p)} " + _diff(old, content, _rel(p))
+    return (f"{'updated' if old else 'created'} {_rel(p)} " + _diff(old, content, _rel(p))
+            + (_assert_note(ctx, p, old, content) if old else "") + _dup_test_note(p, old or "", content))
 
 
 def _made_here(ctx, p):
@@ -1122,7 +1123,110 @@ def _t_edit_file_body(ctx, path, old=None, new=None, start_line=None, end_line=N
     _checkpoint(ctx, p, raw, True, exact)
     _write_exact(p, exact)
     _mark_seen(ctx, p)
-    return f"edited {_rel(p)}{note} " + _diff(text, after, _rel(p))
+    return (f"edited {_rel(p)}{note} " + _diff(text, after, _rel(p)) + _revert_note(ctx, p, text, after)
+            + _assert_note(ctx, p, text, after) + _dup_test_note(p, text, after))
+
+
+_ASSERT_EQ = _re.compile(r"^\s*(assert\s+.+?\s*(?:==|!=|\bis\b|\bis not\b)\s*)(.+?)\s*(?:#.*)?$")
+_ASSERT_CALL = _re.compile(r"^\s*(self\.assert(?:Equal|Equals|NotEqual|AlmostEqual|Is)\(.+,)\s*(.+?)\)\s*(?:#.*)?$")
+_EXPECT = _re.compile(r"^\s*(expect\(.+\)\s*\.\s*(?:not\s*\.\s*)?(?:toBe|toEqual|toStrictEqual)\()(.+?)\)\s*;?\s*$")
+
+
+def _is_test_path(p):
+    b = _os.path.basename(p)
+    return (b.startswith("test_") or b.endswith(("_test.py", ".test.js", ".spec.js", ".test.ts", ".spec.ts"))
+            or _os.sep + "tests" + _os.sep in p or _os.sep + "test" + _os.sep in p)
+
+
+def _expect_flips(before, after):
+    """[(old line, new line)] where an existing assertion kept what it checks and changed what it expects:
+    `assert add(2, 3) == 5` -> `assert add(2, 3) == -1`."""
+    import difflib
+    old_l, new_l = before.splitlines(), after.splitlines()
+    flips = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_l, new_l, autojunk=False).get_opcodes():
+        if tag != "replace":
+            continue
+        added = new_l[j1:j2]
+        for o in old_l[i1:i2]:
+            for rx in (_ASSERT_EQ, _ASSERT_CALL, _EXPECT):
+                mo = rx.match(o)
+                if not mo:
+                    continue
+                for n in added:
+                    mn = rx.match(n)
+                    if mn and " ".join(mn.group(1).split()) == " ".join(mo.group(1).split()) \
+                            and " ".join(mn.group(2).split()) != " ".join(mo.group(2).split()):
+                        flips.append((o.strip(), n.strip()))
+                break
+    return flips
+
+
+def _assert_note(ctx, p, before, after):
+    """Say so when an edit changes what an EXISTING test expects. The lead rewrote `assert add(2, 3) == 5` to
+    `== -1` so the fixture's subtraction bug passed, and the turn was reported "finished clean" (drive 2026-12-10,
+    turn 341). A test this conversation created is its own to change; one that was there before is the spec."""
+    from gnoc_core.paths import _rel as rel
+    if not _is_test_path(p) or _made_here(ctx, p):
+        return ""
+    flips = _expect_flips(before, after)
+    if not flips:
+        return ""
+    try:
+        ctx.s.setdefault("_turn_assert_flips", []).extend((rel(p), o, n) for o, n in flips)
+    except AttributeError:
+        pass
+    o, n = flips[0]
+    return (f"\nnote: this changes what an existing test expects ({o[:90]} -> {n[:90]}). Rewriting a test's expected "
+            "value to match the code hides a failure instead of fixing it; keep it only if the request asked for the "
+            "new behaviour, otherwise put the test back and fix the code.")
+
+
+def _dup_tests(text):
+    """{(scope, name): [line numbers]} for test functions defined more than once in one scope of a test file: the
+    module, or one top-level class (TestA.test_x and TestB.test_x are two tests)."""
+    seen, scope = {}, ""
+    for i, ln in enumerate(str(text or "").splitlines(), 1):
+        top = _re.match(r"(?:class\s+(\w+)|(?:async\s+)?def\s+\w+)", ln)
+        if top:   # a new top-level statement: inside a class, or back at module level
+            scope = top.group(1) or ""
+        m = _re.match(r"([ \t]*)(?:async\s+)?def\s+(test\w*)\s*\(", ln)
+        if m:
+            seen.setdefault((scope if m.group(1) else "", m.group(2)), []).append(i)
+    return {k: v for k, v in seen.items() if len(v) > 1}
+
+
+def _dup_test_note(p, before, after):
+    """Say so when an edit leaves a test function defined twice. Python keeps only the last definition, so the first
+    never runs and pytest still counts the file green: the lead added a second test_items_below under the first
+    (whose `items_below(1) == ["book"]` was wrong) and the turn "finished clean" with 10 passed (drive 2026-12-10,
+    turn 519). Duplicates that were already there are not this edit's doing."""
+    if not _is_test_path(p):
+        return ""
+    new = {k: v for k, v in _dup_tests(after).items() if k not in _dup_tests(before)}
+    if not new:
+        return ""
+    (_, name), lines = next(iter(new.items()))
+    return (f"\nnote: {name} is now defined {len(lines)} times in {_os.path.basename(p)} (lines "
+            f"{', '.join(map(str, lines))}). Python keeps only the last one, so the earlier copy never runs and its "
+            "assertions are not checked: merge them into one test or give each its own name.")
+
+
+def _revert_note(ctx, p, before, after):
+    """Remember this edit of p for the turn; return a warning when it puts the file back exactly as it was before
+    the previous edit of p this turn. The lead added html.escape to /search, then sent the same span with old and
+    new swapped and its own fix was gone, reported as an ordinary "edited app.py (+1 -1)" (drive 2026-12-10, t311)."""
+    try:
+        seen = ctx.s.setdefault("_turn_edit_last", {})
+    except AttributeError:
+        return ""
+    prev = seen.get(p)
+    seen[p] = (before, after)
+    if prev and prev[1] == before and prev[0] == after:
+        return ("\nnote: this puts the file back exactly as it was before your previous edit of it this turn, so "
+                "that edit is now UNDONE. If you meant to keep it, make it again; old is the current text, new is "
+                "what it becomes.")
+    return ""
 
 
 def _lines_after(text, start_line, end_line, new):
@@ -1163,7 +1267,8 @@ def _edit_lines(ctx, p, start_line, end_line, new):
     _checkpoint(ctx, p, raw, True, exact)
     _write_exact(p, exact)
     _mark_seen(ctx, p)
-    return f"edited {_rel(p)} (lines {a}-{b} replaced) " + _diff(text, after, _rel(p))
+    return (f"edited {_rel(p)} (lines {a}-{b} replaced) " + _diff(text, after, _rel(p))
+            + _revert_note(ctx, p, text, after) + _assert_note(ctx, p, text, after) + _dup_test_note(p, text, after))
 
 
 def _reindent_match(text, old, new):
