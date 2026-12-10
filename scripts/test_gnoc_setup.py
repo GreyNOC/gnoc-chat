@@ -6,6 +6,7 @@ model hosts are all fakes: nothing is installed, started, downloaded or sent any
     python3 -m pytest -q scripts/test_gnoc_setup.py
 """
 import inspect
+import io
 import json
 import os
 import shutil
@@ -549,6 +550,55 @@ class EnsureWorkspace(unittest.TestCase):
                 mock.patch("sys.stdout"):
             self.assertEqual(S.main(["--workspace"]), 0)
         ew.assert_called_once_with()
+
+class SetupChecksTheLeadLoads(unittest.TestCase):
+    """`gnoc setup` loads a lead on this computer once before it says ready: a downloaded model the server cannot
+    run (a drafter file saved under a model's name) used to be called ready."""
+
+    def run_main(self, err, lead="hf.co/example/Model-GGUF:Q4_K_M", args=()):
+        G = types.SimpleNamespace(role_spec=lambda role: lead, set_role=lambda *a: None)
+        out = io.StringIO()
+        with mock.patch.object(S, "ensure_workspace", return_value=[]), \
+                mock.patch.object(S, "usable", return_value=(True, f"lead {lead} on this computer")), \
+                mock.patch.object(S, "load_error", return_value=err) as le, \
+                mock.patch.dict(sys.modules, {"gnoc_agent": G}), mock.patch("sys.stdout", out):
+            code = S.main(list(args))
+        return code, out.getvalue(), le
+
+    def test_a_lead_that_loads_is_ready(self):
+        code, said, le = self.run_main("")
+        self.assertEqual(code, 0)
+        self.assertIn("gnoc is ready", said)
+        le.assert_called_once_with("hf.co/example/Model-GGUF:Q4_K_M")
+
+    def test_a_lead_that_cannot_load_is_not_ready(self):
+        code, said, _ = self.run_main("llama-server exited while loading the model")
+        self.assertEqual(code, 1)
+        self.assertNotIn("gnoc is ready", said)
+        self.assertIn("cannot run it: llama-server exited", said)
+        self.assertIn("gnoc setup --force", said)
+
+    def test_a_lead_elsewhere_or_no_check_skips_the_load(self):
+        for lead, args in (("opus@anthropic", ()), ("qwen3:8b", ("--no-check",))):
+            with mock.patch.object(llm_endpoints, "split", side_effect=lambda spec: (
+                    spec.split("@")[0], spec.split("@")[1] if "@" in spec else "local")):
+                code, said, le = self.run_main("broken", lead=lead, args=args)
+            self.assertEqual(code, 0, lead)
+            le.assert_not_called()
+
+    def test_load_error_reads_the_servers_own_words(self):
+        import urllib.error
+        body = io.BytesIO(json.dumps({"error": "llama-server exited while loading"}).encode())
+        e = urllib.error.HTTPError("http://x/api/chat", 500, "err", {}, body)
+        with mock.patch("urllib.request.urlopen", side_effect=e):
+            self.assertEqual(S.load_error("m", host="127.0.0.1:1"), "llama-server exited while loading")
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("refused")):
+            self.assertIn("did not answer", S.load_error("m", host="127.0.0.1:1"))
+        ok = mock.MagicMock()
+        ok.__enter__.return_value.status = 200
+        with mock.patch("urllib.request.urlopen", return_value=ok):
+            self.assertEqual(S.load_error("m", host="127.0.0.1:1"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

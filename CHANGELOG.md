@@ -5,6 +5,12 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Setup checks that the model runs
+
+- `gnoc setup` now loads the lead model on this computer once before it says ready. A downloaded model the model
+  server cannot run (for example a small drafter file saved under a big model's name) is reported with the server's
+  own words, and setup exits 1 so you pick another with `gnoc setup --force`. `--no-check` skips the load.
+
 ### CPU mode
 
 - gnoc chat now notices by itself when the model answers from the CPU (no usable graphics card, or the card is
