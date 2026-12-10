@@ -8,7 +8,8 @@ worker). Every such flow now asks this module first.
 
     /privacy                      what leaves this computer, and each switch (also `gnoc privacy`)
     /privacy local-only on|off    one switch: nothing leaves this computer (web, picture lookups, cloud models,
-                                  update checks, the shared engine's self-update, hunt traffic)
+                                  update checks, the shared engine's self-update, hunt traffic, the defender's
+                                  vulnerability feeds)
     /privacy <flow> on|off        one flow: web, image-lookup, updates, cloud
 
 Settings live in ~/.local/share/gnoc-chat/privacy.json (kept across releases). GNOC_OFFLINE=1 or /offline on
@@ -96,7 +97,9 @@ def report():
     lines += ["  Always local: chats and the past-chat index (~/.gnoc), the lesson book, the defender's alerts and "
               "journal, desktop notifications, pictures (saved to Downloads).",
               "  Only when you ask: model downloads (`gnoc models pull`, /hf), `gnoc update`, MCP servers you add, "
-              "pairing another computer (`gnoc pair`), sharing this computer's engine (`gnoc-engine share on`)."]
+              "pairing another computer (`gnoc pair`), sharing this computer's engine (`gnoc-engine share on`).",
+              "  Defender vulnerability watch: downloads the CISA KEV and NVD feeds and sends the package names of "
+              "lockfiles you named to OSV; local-only stops it."]
     return "\n".join(lines)
 
 

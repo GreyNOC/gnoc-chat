@@ -150,8 +150,28 @@ def set_config(kind, op, value):
 
 # ---------------------------------------------------------------- network (bounded, never follows a target)
 
+def _local_only():
+    """True when /privacy local-only (or /offline, GNOC_OFFLINE=1) says nothing leaves this computer. A broken or
+    missing gnoc_privacy is read as off, the way gnoc_privacy itself reads a broken privacy.json."""
+    try:
+        import gnoc_privacy
+        return bool(gnoc_privacy.local_only())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+LOCAL_ONLY_NOTE = ("local-only mode is on: nothing was downloaded and no package name was sent; "
+                   "matched against the announcements saved by the last pass")
+
+
 def http_json(url, data=None, timeout=40, etag=None):
-    """(status, json or None, etag). 304 -> (304, None, etag). Errors -> (0, None, why)."""
+    """(status, json or None, etag). 304 -> (304, None, etag). Errors -> (0, None, why).
+
+    Local-only mode refuses every request here, the one door to the network: the hourly timer kept downloading
+    the KEV and NVD feeds and sending lockfile package names to OSV while gnoc's privacy report said nothing left
+    the computer. The local half of a pass (installed packages, pending security updates) still runs."""
+    if _local_only():
+        return 0, None, "local-only mode is on"
     headers = {"User-Agent": UA, "Accept": "application/json"}
     if etag:
         headers["If-None-Match"] = etag
@@ -579,6 +599,8 @@ def run(dest=None, save=True):
         state["_details"] = 0
         cfg = config()
         notes, out = [], []
+        if _local_only():
+            notes.append(LOCAL_ONLY_NOTE)
         inv = inventory(dest)
         notes += inv["notes"]
         exposed = exposed_srcs(inv)
