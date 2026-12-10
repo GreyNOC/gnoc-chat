@@ -1027,15 +1027,17 @@ def _team_members(brief, members):
         return False, "team needs brief=<what the team should analyse or design, with real paths>"
     rows = []
     if members is None:
+        import gnoc_subagents as SA
+        teams = SA.team_presets(TEAM_ROLES)   # the user's arrangement (settings.json "team"), else the defaults
         low = brief.lower()
         if re.search(r"\b(design|layout|css|landing|home ?page|ui|ux|redesign|style)\b", low):
-            roles = ["designer", "frontend", "reviewer"]
+            roles = teams["design"]
         elif re.search(r"\b(secur|vuln|exploit|injection|auth\w*)\b", low):
-            roles = ["security", "reviewer"]
+            roles = teams["security"]
         elif re.search(r"\b(test|break|qa|coverage)\b", low):
-            roles = ["tester", "reviewer"]
+            roles = teams["test"]
         else:
-            roles = ["architect", "reviewer"]
+            roles = teams["other"]
         rows = [(r, "") for r in roles]
     elif isinstance(members, str):
         parts = re.split(r"[,;\n]", members)

@@ -148,12 +148,31 @@ class WhenSetupIsNeeded(Base):
 class ThisMachinesModel(unittest.TestCase):
     def test_sizes(self):
         with mock.patch.object(llm_endpoints, "allow_stock", return_value=True):
-            self.assertEqual(S.recommend({"ram_gb": 64, "vram_gb": 16, "apple": False})[0], "qwen3:14b")
+            self.assertEqual(S.recommend({"ram_gb": 16, "vram_gb": 16, "apple": False})[0], "qwen3:14b")
             self.assertEqual(S.recommend({"ram_gb": 32, "vram_gb": 0, "apple": True})[0], "qwen3:14b")
             self.assertEqual(S.recommend({"ram_gb": 16, "vram_gb": 8, "apple": False})[0], "qwen3:8b")
             # no graphics card: the 4B answers in seconds on a CPU where the 8B takes a minute (out of the box)
             self.assertEqual(S.recommend({"ram_gb": 16, "vram_gb": 0, "apple": False})[0], "qwen3:4b")
             self.assertEqual(S.recommend({"ram_gb": 4, "vram_gb": 0, "apple": False})[0], "qwen3:4b")
+
+    def test_the_big_model_only_where_it_fits(self):
+        big = S.BIG[0]
+        self.assertTrue(big.startswith("hf.co/huihui-ai/") and big.endswith(":Q4_K"))
+        with mock.patch.object(llm_endpoints, "allow_stock", return_value=True):
+            for m in ({"ram_gb": 16, "vram_gb": 24, "apple": False},     # all of it on the GPU
+                      {"ram_gb": 32, "vram_gb": 12, "apple": False},     # split between the GPU and memory
+                      {"ram_gb": 64, "vram_gb": 16, "apple": False},
+                      {"ram_gb": 48, "vram_gb": 0, "apple": True}):      # a Mac's unified memory
+                self.assertEqual(S.recommend(m)[0], big, m)
+            for m in ({"ram_gb": 16, "vram_gb": 16, "apple": False},     # too little memory to hold the rest
+                      {"ram_gb": 32, "vram_gb": 8, "apple": False},      # too small a GPU
+                      {"ram_gb": 128, "vram_gb": 0, "apple": False},     # no GPU: minutes an answer
+                      {"ram_gb": 36, "vram_gb": 0, "apple": True},
+                      {"ram_gb": 0, "vram_gb": 0, "apple": False},       # memory unknown
+                      {"ram_gb": 64, "vram_gb": 0, "apple": False, "termux": True}):
+                self.assertNotEqual(S.recommend(m)[0], big, m)
+        with mock.patch.object(llm_endpoints, "allow_stock", return_value=False):
+            self.assertEqual(S.recommend({"ram_gb": 32, "vram_gb": 24, "apple": False})[0], big)
 
     def test_an_uncensored_only_build_suggests_an_uncensored_model(self):
         with mock.patch.object(llm_endpoints, "allow_stock", return_value=False):

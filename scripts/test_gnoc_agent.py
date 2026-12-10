@@ -4198,6 +4198,14 @@ class SeniorDevTeam(unittest.TestCase):
     """The team tool (2026-10-29): gnoc chat as a senior dev running parallel specialist bots. These tests
     drive the validation half (_team_members) only - no model calls, no GPUs."""
 
+    def setUp(self):
+        # the brief reader takes its rosters from $GNOC_HOME/settings.json: never the tester's own
+        home = tempfile.mkdtemp(prefix="gnoc-team-home-")
+        self.addCleanup(shutil.rmtree, home, True)
+        patcher = unittest.mock.patch.dict(os.environ, {"GNOC_HOME": home})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_roles_are_picked_from_the_brief(self):
         ok, jobs = G._team_members("redesign the landing page layout on your-site.example", None)
         self.assertTrue(ok)
