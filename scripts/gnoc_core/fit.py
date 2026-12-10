@@ -81,6 +81,21 @@ _SITE_TEST = re.compile(r"\b(?:red[- ]?team\w*|pen[- ]?test\w*|security\s+test\w
                         r"findings?)\b", re.I)
 
 
+# THIS COMPUTER IS NOT THE SITE: "check the cyber of this machine" ran site_status and site_redteam five times
+# against a website that was not running (2026-12-10). A message about the computer gnoc runs on, that does not
+# also name the site, never gets the website tools.
+_THIS_MACHINE = re.compile(r"\b(?:this|my|our|the\s+local)\s+(?:own\s+)?(?:machine|computer|pc|laptop|desktop|box|"
+                           r"workstation|host|device|system)\b|\blocal\s*host\b|\bthis\s+windows\b", re.I)
+_SITE_WORDS = re.compile(r"\b(?:site|website|web\s*site|web\s*app|dashboard|prod(?:uction)?)\b|\bsite_\w+", re.I)
+SITE_TOOLS = ("site_status", "site_redteam")
+
+
+def about_this_machine(text):
+    """True when the message is about the computer gnoc runs on and does not name the website."""
+    t = str(text or "")
+    return bool(_THIS_MACHINE.search(t)) and not _SITE_WORDS.search(t)
+
+
 def redteam_checks(text):
     """The site_redteam checks his words name, '' for the whole drill, or None when this is not about testing
     his own site."""

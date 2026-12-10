@@ -34,6 +34,12 @@ STATE = os.path.join(llm_endpoints.WS, ".claude/state/orch/setup.json")
 ROLES = ("lead", "worker")
 
 # (model, download size) by machine size. qwen3 models handle tool calls, which gnoc's agent needs.
+# The first tier is GreyNOC's own pick (the user 2026-12-10: "only where it fits"): the Opus-distilled 35B-A3B
+# Qwen3.6, a qwen35moe model like the 3.5 build the desktop already leads with. Its Q4_K file is 21.7 GB; with 3B
+# parameters active per token it still answers at a useful speed when the engine's --fit splits it between a
+# 12 GB GPU and system memory, which is why that pairing qualifies and a GPU alone under 24 GB does not.
+BIG = ("hf.co/huihui-ai/Huihui-Qwen3.6-35B-A3B-Claude-4.7-Opus-abliterated-MTP-GGUF:Q4_K", "21.7 GB",
+       "a GPU with 24 GB or more, a 12 GB GPU with 32 GB of memory, or a Mac with 48 GB or more")
 TIERS = (("qwen3:14b", "9.3 GB", "a GPU with 12 GB or more, or a Mac with 24 GB or more"),
          ("qwen3:8b", "5.2 GB", "8 GB of memory or more"),
          ("qwen3:4b", "2.6 GB", "a smaller machine"))
@@ -307,14 +313,26 @@ def phone_tier(ram_gb):
     return model, size, "a phone (it runs on the phone's CPU)"
 
 
+def fits_big(m):
+    """Whether this machine runs BIG well: all of it on a 24 GB GPU, split across a 12 GB GPU and 32 GB of memory,
+    or in a Mac's 48 GB of unified memory. A computer with no GPU does not: 21.7 GB through the CPU alone is minutes
+    an answer."""
+    vram, ram = m.get("vram_gb") or 0, m.get("ram_gb") or 0
+    if m.get("apple"):
+        return ram >= 48
+    return vram >= 24 or (vram >= 12 and ram >= 32)
+
+
 def recommend(m):
     """(model, size, why) for this machine. A private build that runs uncensored models only gets the default
     uncensored worker instead."""
+    if m.get("termux"):
+        return phone_tier(m["ram_gb"])
+    if fits_big(m):
+        return BIG                   # uncensored, so it also serves a build that runs uncensored models only
     if not llm_endpoints.allow_stock():
         return ("hf.co/bartowski/mlabonne_Qwen3-8B-abliterated-GGUF:Q4_K_M", "5.0 GB",
                 "this build runs uncensored models only")
-    if m.get("termux"):
-        return phone_tier(m["ram_gb"])
     if m["vram_gb"] >= 12 or (m["apple"] and m["ram_gb"] >= 24):
         return TIERS[0]
     if not m["vram_gb"] and not m["apple"] and m["ram_gb"]:
@@ -508,6 +526,29 @@ def _test_local(io, model):
         return False
     io.say("  ✓ the model answered" if ok else "  the model did not answer cleanly")
     return ok
+
+
+def load_error(model, host=None, timeout=300):
+    """'' when the model on this computer's server loads and answers one token, else why not in the server's own
+    words. usable() only asks whether the model is downloaded: a speculative-decoding drafter saved under a model's
+    name is downloaded, never loads, and setup called it ready."""
+    body = json.dumps({"model": model, "stream": False, "think": False, "options": {"num_predict": 1},
+                       "messages": [{"role": "user", "content": "Reply with the single word: ready"}]}).encode()
+    req = urllib.request.Request(f"http://{host or llm_endpoints.HOSTS['local']}/api/chat", body,
+                                 {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return "" if r.status == 200 else f"HTTP {r.status}"
+    except urllib.error.HTTPError as e:
+        with e:
+            raw = e.read(4000).decode(errors="replace")
+        try:
+            raw = str(json.loads(raw).get("error") or raw)
+        except (ValueError, AttributeError):
+            pass
+        return " ".join(raw.split())[:300] or f"HTTP {e.code}"
+    except (urllib.error.URLError, OSError) as e:
+        return f"the model server did not answer ({getattr(e, 'reason', e)})"
 
 
 def _local_path(io, set_role):
@@ -867,6 +908,14 @@ def main(argv=None):
     import gnoc_agent as G
     ok, how = usable(G.role_spec("lead"), G.role_spec("worker"))
     if ok and "--force" not in args:
+        lead, host = llm_endpoints.split(G.role_spec("lead"))
+        if host == "local" and "--no-check" not in args:
+            print(f"  loading {lead} once to check that it runs...", flush=True)
+            err = load_error(lead)
+            if err:
+                print(f"  gnoc's model {lead} is downloaded, but this computer's model server cannot run it: {err}\n"
+                      "  Pick another with  gnoc setup --force  (or /model in a chat).")
+                return 1
         print(f"  gnoc is ready: {how}.  (gnoc setup --force picks a different model)")
         return 0
     if "--auto" in args or "--yes" in args or "-y" in args:

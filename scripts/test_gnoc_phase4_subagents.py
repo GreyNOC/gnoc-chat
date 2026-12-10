@@ -252,6 +252,46 @@ class Settings(Base):
         self.assertEqual(SA.clamp_budget("x", 1000, 10), 1000)
 
 
+class TeamArrangement(Settings):
+    """The "team" block rearranges the specialists team() calls up when the lead names none."""
+
+    def test_defaults_are_the_rosters_the_brief_reader_always_picked(self):
+        got = SA.team_presets(G.TEAM_ROLES)
+        self.assertEqual(got["design"], ["designer", "frontend", "reviewer"])
+        self.assertEqual(got["other"], ["architect", "reviewer"])
+
+    def test_the_settings_file_rearranges_a_kind_in_its_order(self):
+        self._write({"team": {"design": ["reviewer", "designer"], "other": ["researcher", "architect", "docs"]}})
+        ok, jobs = G._team_members("redesign the landing page layout on your-site.example", None)
+        self.assertTrue(ok)
+        self.assertEqual([r for r, _ in jobs], ["reviewer", "designer"])
+        ok, jobs = G._team_members("analyse how the deploy scripts depend on each other", None)
+        self.assertEqual([r for r, _ in jobs], ["researcher", "architect", "docs"])
+        ok, jobs = G._team_members("review server.js for injection and auth flaws in this repo", None)
+        self.assertEqual([r for r, _ in jobs], ["security", "reviewer"])   # a kind not named keeps its default
+
+    def test_unknown_roles_repeats_and_junk_never_empty_a_team(self):
+        self._write({"team": {"design": ["wizard", "", 7], "test": ["tester", "tester", "Reviewer"],
+                              "security": "security"}})
+        got = SA.team_presets(G.TEAM_ROLES)
+        self.assertEqual(got["design"], ["designer", "frontend", "reviewer"])
+        self.assertEqual(got["test"], ["tester", "reviewer"])
+        self.assertEqual(got["security"], ["security", "reviewer"])
+        self._write("{not json")
+        self.assertEqual(SA.team_presets(G.TEAM_ROLES)["other"], ["architect", "reviewer"])
+        self._write({"team": ["designer"]})
+        self.assertEqual(SA.team_presets(G.TEAM_ROLES)["other"], ["architect", "reviewer"])
+
+    def test_named_members_ignore_the_arrangement(self):
+        self._write({"team": {"other": ["docs"]}})
+        ok, jobs = G._team_members("analyse the site codebase in this repo", ["tester"])
+        self.assertEqual(jobs, [("tester", "")])
+
+    def test_a_repo_cannot_set_its_own_team(self):
+        self._write({"team": {"other": ["docs"]}}, where=os.path.join(self.repo, ".gnoc"))
+        self.assertEqual(SA.team_presets(G.TEAM_ROLES)["other"], ["architect", "reviewer"])
+
+
 class CtrlCCancelsEveryChild(Base):
     def test_ctrl_c_stops_the_running_children_and_the_queued_one_never_starts(self):
         def press_ctrl_c():

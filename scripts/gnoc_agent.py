@@ -2034,7 +2034,26 @@ TOOLS = {k: (_harden(k, v[0], v[1]),) + tuple(v[1:]) for k, v in TOOLS.items()}
 if not sys.platform.startswith("linux"):
     TOOLS.pop("desktop", None)   # screenshots and input are Linux-only (uinput, Wayland/X11 tools); not offered
 if gnoc_compat.IS_WINDOWS:
-    TOOLS.pop("defend", None)    # the defender reads /proc, ss, systemd and ufw: Linux (and partly macOS) only
+    # The Linux defender reads /proc, ss, systemd and ufw, so on native Windows defend is the Windows reader alone.
+    # With no defend at all, "check the security of this machine" had only the website tools left, and ran
+    # site_status and site_redteam against a site that was not there (2026-12-10).
+    def t_defend_windows(ctx, action="windows"):
+        """This Windows computer's security, read-only (gnoc_winsec). Every action reads the same report."""
+        import gnoc_winsec
+        try:
+            d, fs = gnoc_winsec.check()
+        except Exception as e:  # noqa: BLE001 - PowerShell missing, timed out or unreadable: say so, change nothing
+            return f"could not read Windows Security: {e}"
+        return gnoc_winsec.render(d, fs)
+
+    _win_spec = _fn(
+        "defend", "Security of THIS Windows computer (the one gnoc runs on), read-only: Microsoft Defender, the "
+        "firewall profiles, ports listening on every interface, Remote Desktop, SMBv1, UAC, the Guest account, "
+        "the age of the newest Windows update and the start-up entries. Use it FIRST for 'is this machine / my "
+        "PC / this computer secure', 'check my security', 'harden this PC'. Nothing is changed: the user changes "
+        "Windows settings themselves. Never site_status or site_redteam for this computer: those are the website.",
+        {"action": {"type": "string", "enum": ["windows"]}}, ())
+    TOOLS["defend"] = (_harden("defend", t_defend_windows, _win_spec), _win_spec, None)
 # generate_image is on every install: with no ComfyUI it is gnoc's own engine (stable-diffusion.cpp) that draws, on
 # this computer or a paired one (2026-11-23: "for a clean install ... even the image gen should work").
 # ONE edition (2026-11-27): the site, bot, economy, office, Discord, mailbox and outbox tools are on every install.

@@ -1118,6 +1118,8 @@ def _defend_repair(name, args):
         if act in _DEFEND_READS:
             return "defend", {"action": act}
         return name, args
+    if name == "defend" and __import__("gnoc_compat").IS_WINDOWS:
+        return name, {"action": "windows"}   # native Windows: defend is the read-only Windows report, whatever it asked
     if name == "defend":
         out = {}
         for k, v in args.items():

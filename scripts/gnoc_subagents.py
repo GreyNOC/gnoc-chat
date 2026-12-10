@@ -16,7 +16,8 @@ bounding it. This module holds what makes a fan-out of children safe to hand to 
                     groups (they already died with the chat; a Ctrl-C used to leave them running for 90 minutes).
 
 Settings: GNOC_DELEGATE_CAP / GNOC_CHILD_TOKENS / GNOC_CHILD_SECONDS, else the "delegate" block of
-$GNOC_HOME/settings.json (~/.gnoc/settings.json), e.g. {"delegate": {"cap": 3, "child_tokens": 150000}}. The file
+$GNOC_HOME/settings.json (~/.gnoc/settings.json), e.g. {"delegate": {"cap": 3, "child_tokens": 150000}}; its "team"
+block rearranges the specialists team() calls up when the lead names none (team_presets). The file
 lives in the user's home, never in a repo: a repo cannot widen the pool or the budgets it runs under.
 
 Dependencies are passed in (the stop predicate, the tool table); nothing here reaches back into the facade.
@@ -126,6 +127,45 @@ def child_token_budget() -> int:
 
 def child_seconds(default: int = DEFAULT_CHILD_SECONDS) -> int:
     return _int_setting("GNOC_CHILD_SECONDS", "child_seconds", default, 20, 3600)
+
+
+# The team the lead calls up when it names no members, by the kind of brief. The four kinds are the ones
+# t_team's own brief reader tells apart; the defaults are the rosters it always picked. The "team" block of
+# settings.json may rearrange them: {"team": {"design": ["designer", "reviewer"], "other": ["architect"]}}.
+# A role gnoc chat does not have is dropped, a repeat is dropped, an empty or unreadable list is the default:
+# a typo never leaves the lead with no team. The /reasoning width still caps how many of them run.
+TEAM_KINDS = ("design", "security", "test", "other")
+DEFAULT_TEAMS: dict[str, tuple[str, ...]] = {
+    "design": ("designer", "frontend", "reviewer"),
+    "security": ("security", "reviewer"),
+    "test": ("tester", "reviewer"),
+    "other": ("architect", "reviewer"),
+}
+TEAM_MAX = 9
+
+
+def team_presets(known: Iterable[str]) -> dict[str, list[str]]:
+    """{kind: [role, ...]} from the settings file, each list checked against the roles gnoc chat has."""
+    known_set = {str(r) for r in known}
+    got: Any = {}
+    try:
+        with open(os.path.join(_home(), "settings.json"), encoding="utf-8") as f:
+            raw = json.load(f)
+        got = raw.get("team") if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        got = {}
+    got = got if isinstance(got, dict) else {}
+    out: dict[str, list[str]] = {}
+    for kind in TEAM_KINDS:
+        roles: list[str] = []
+        want = got.get(kind)
+        if isinstance(want, list):
+            for r in want:
+                r = str(r or "").strip().lower()
+                if r in known_set and r not in roles:
+                    roles.append(r)
+        out[kind] = roles[:TEAM_MAX] or [r for r in DEFAULT_TEAMS[kind] if r in known_set]
+    return out
 
 
 def clamp_budget(asked: Any, ceiling: int, floor: int) -> int:

@@ -5,6 +5,54 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Security checks of this computer, and fewer wasted tool calls
+
+- Native Windows has a machine security check again: `defend` reads this computer's Windows Security, read-only.
+  It covers Defender, the firewall profiles, ports listening on every interface, Remote Desktop, SMBv1, UAC, the
+  Guest account, the age of the newest update and the start-up entries. Before, defend was removed on Windows, so
+  "check the security of this machine" could only reach the website tools.
+- A message about "this machine", "my PC" or "this computer" that does not name the site no longer gets
+  site_status or site_redteam for that turn.
+- A tool that always asks for approval runs one identical call per turn. A second identical call is refused
+  before the user is asked again.
+- A call written in the model's own `<tool_call><function=...>` syntax at the end of an answer, which the
+  server's template parser missed, is now made as a real call. It still goes through approval and the argument
+  checks, and it must name a tool the turn offers with arguments that tool declares. JSON written in prose is
+  still sent back, never run.
+- When every call written as text is to a tool a loop breaker switched off, gnoc no longer asks the model to
+  make it again, and the answer says why nothing ran.
+
+### Faster pictures
+
+- Pictures draw with a speed-up LoRA by default: SDXL-Lightning (8 steps) on SDXL and LCM-LoRA (6 steps) on
+  Stable Diffusion 1.5, one pass a step instead of 25 steps of two. The LoRA (394 MB for SDXL, 135 MB for SD 1.5)
+  downloads with the first picture. `GNOC_IMAGE_QUALITY=full` (or `gnoc engine image --quality full`) draws the
+  old way.
+- On Windows with an NVIDIA card the engine runs stable-diffusion.cpp's CUDA build instead of Vulkan, and switches
+  back to Vulkan by itself if the card or driver cannot run it. `GNOC_IMAGE_BUILD` picks one by hand.
+- The chat model stays loaded while a picture is drawn when the card has room for both, so the next answer does not
+  wait for it to load again. When the card is still short, the picture starts in low-memory mode at once instead
+  of failing first.
+- `gnoc engine image "a cat" --model sdxl` no longer draws "a cat sdxl".
+
+### Big models: GPU first, then RAM, said plainly
+
+- The engine now reports where a loaded model really is: `gnoc engine ps` and status show "9.0 GB on the GPU,
+  12.7 GB in RAM (runs on the CPU)" from the buffers llama.cpp allocated. Before, a MoE model whose expert weights
+  llama.cpp's fit had left in RAM showed as entirely on the GPU, because every layer counts as offloaded.
+- A model too big for the free GPU memory plus the free RAM is refused before it loads, with both figures and what
+  to do, instead of a load that pages the file from disk. `GNOC_ENGINE_ALLOW_OVERCOMMIT=1` tries anyway.
+- The first picture's image-model download shows its percentage while it runs.
+- A model larger than the GPU's free memory now gets a q8_0 KV cache (with flash attention), half the size of the
+  default one, so llama.cpp's fit puts more of the model's weights on the GPU and less runs from RAM.
+  `GNOC_ENGINE_KV` sets it (auto, f16, q8_0, q4_0); `GNOC_ENGINE_FIT_MARGIN` sets how much GPU memory is left free.
+
+### Setup checks that the model runs
+
+- `gnoc setup` now loads the lead model on this computer once before it says ready. A downloaded model the model
+  server cannot run (for example a small drafter file saved under a big model's name) is reported with the server's
+  own words, and setup exits 1 so you pick another with `gnoc setup --force`. `--no-check` skips the load.
+
 ### CPU mode
 
 - gnoc chat now notices by itself when the model answers from the CPU (no usable graphics card, or the card is

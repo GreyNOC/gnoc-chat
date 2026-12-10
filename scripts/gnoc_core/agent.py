@@ -991,6 +991,11 @@ class Agent:
                 _off = self.ctx.s.setdefault("_turn_off", [])
                 _off.extend(x for x in sorted(_ap.NETWORK_TOOLS) if x not in _off)
                 self._no_net_note = True   # the note itself goes on just before the message is sent (below)
+        with __import__("contextlib").suppress(Exception):
+            from gnoc_core import fit as _fitm
+            if self.ctx.s["_turn_text"] and _fitm.about_this_machine(self.ctx.s["_turn_text"]):
+                _off = self.ctx.s.setdefault("_turn_off", [])
+                _off.extend(x for x in _fitm.SITE_TOOLS if x not in _off)
         if self.s.get("learn", True) and not is_directive:
             got = gnoc_learn.capture_correction(user_text, self.ctx.program)
             if got and got[0]:
@@ -1779,6 +1784,17 @@ class Agent:
                         remember_tools(self.ctx, want)
                         say(dim("  ⎿  ") + orange("✻ ") + dim("loading " + ", ".join(want[:3])
                                                               + " for the next message"))
+                if (not m.get("tool_calls") and "<tool_call>" in (m.get("content") or "")
+                        and state.get("xml_lifted", 0) < 3):
+                    # its own <tool_call><function=...> syntax, missed by the server's parser and left as text at
+                    # the end of the answer: made as the calls they are (see native_xml_calls for what qualifies)
+                    from gnoc_core.intent import native_xml_calls
+                    _xc, _rest = native_xml_calls(m.get("content") or "", _live_tools(tools, self.ctx))
+                    if _xc:
+                        state["xml_lifted"] = state.get("xml_lifted", 0) + 1
+                        say(dim("  ⎿  ") + orange("✻ ") + dim("it wrote " + ", ".join(
+                            c["function"]["name"] for c in _xc) + " in its call syntax as text; making the call"))
+                        m = dict(m, content=_rest, tool_calls=_xc)
                 if getattr(self, "_covert", False) and m.get("tool_calls"):
                     m = {k: v for k, v in m.items() if k != "tool_calls"}
                     m["content"] = gnoc_modes.COVERT_DECLINE
@@ -2032,6 +2048,12 @@ class Agent:
                     if _missing and convo:
                         # nudging a toolless chat turn to "use the tool interface" cannot work: say what happened
                         state["nudged_text_calls"] = TEXT_CALL_NUDGES
+                _offnow = set(self.ctx.s.get("_turn_off") or ())
+                if written and all(n in _offnow for n, _ in written) and not state.get("nudged_text_calls"):
+                    # every call it wrote is to a tool a loop breaker switched off this turn: sending it back to
+                    # "make them with the tool interface" cannot work (the tool is not offered), so do not ask
+                    state["nudged_text_calls"] = TEXT_CALL_NUDGES
+                    state["written_off"] = True
                 if written and state.get("nudged_text_calls", 0) < TEXT_CALL_NUDGES:
                     # It described calls instead of making them (2026-10-22: three ```json blocks, nothing ran).
                     # Not finished: send it back to make them through the tool interface, so approval and
@@ -2059,7 +2081,9 @@ class Agent:
                     answer = (answer.rstrip() + "\n\n(gnoc: the tool call(s) above were written as text, not made, "
                               "so they did NOT run."
                               + (" Your message read as chat, so this turn had no tools; say it as a request, e.g. "
-                                 "\"run the red team drill\"." if convo else "") + ")")
+                                 "\"run the red team drill\"." if convo else "")
+                              + (" Those tools were switched off for the rest of this turn because the same calls "
+                                 "kept repeating." if state.get("written_off") else "") + ")")
                     m["content"] = answer
                 _re = __import__("re")
                 _held = []

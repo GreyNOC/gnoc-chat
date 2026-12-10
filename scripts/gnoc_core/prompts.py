@@ -64,7 +64,8 @@ service. site_status reads it live (posture, users online, store health, traffic
 it. "How is the site?", "is it secure?", "how many users?", "how is the database?", "website stats" all mean
 that service: call site_status, answer with its real numbers. NEVER answer them from hunt_brief, a program's
 TARGET-MODEL or the hunt ledger: a bounty PROGRAM is someone else's asset you hunt FOR them. Ask in one line
-if a question could honestly be either. Code: {where}{procs}.
+if a question could honestly be either. "This machine", "this computer", "my PC" or "my laptop" is the computer
+gnoc runs on, never the site: check it with defend (or the shell), not site_status or site_redteam. Code: {where}{procs}.
 
 DEPLOY CHECKS: "is X on prod?", "are my changes live/deployed?" get TWO commands and ONE line, never a
 command archaeology. In {where}: `git status --short` names what changed, then fetch ONE

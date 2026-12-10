@@ -49,6 +49,7 @@ Settings (environment):
     GNOC_ENGINE_HOME         llama.cpp builds, logs, pid file (default ~/.local/share/gnoc-chat/engine)
     GNOC_LLAMA_SERVER        use this llama-server binary instead of an installed build
     GNOC_ENGINE_ARGS         extra llama-server arguments, e.g. "-ngl 99 -ctk q8_0 -ctv q8_0"
+    GNOC_ENGINE_KV           KV cache type: auto (q8_0 when the model overflows the GPU), f16, q8_0, q4_0
     GNOC_ENGINE_CTX          context window for every GPU: a number, or auto (default: what `gnoc engine context`
                              set for this GPU, else auto; 16384 on the CPU)
     GNOC_ENGINE_FIT_MARGIN   MiB of GPU memory auto leaves free for the desktop and other programs (default 1024)
@@ -59,6 +60,8 @@ Settings (environment):
     GNOC_ENGINE_MAX_LOADED   models kept loaded at once (default 1)
     GNOC_ENGINE_KEY          a key callers on OTHER computers must send (Authorization: Bearer ...); set it
                              whenever GNOC_ENGINE_ADDR opens the server to a network
+    GNOC_IMAGE_QUALITY       pictures: fast (default; SDXL-Lightning or LCM-LoRA, 6-8 steps) or full (25 steps)
+    GNOC_IMAGE_BUILD         the stable-diffusion.cpp build: cuda (Windows), vulkan or cpu (default: what the card runs)
     HF_TOKEN                 for gated Hugging Face repos (also read from ~/.config/gnoc/secrets.env)
 """
 import collections
@@ -609,6 +612,92 @@ def ram_bytes():
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
                 return int(m.total)
     return 0
+
+
+def avail_ram_bytes():
+    """System memory free for a model now, in bytes (Linux MemAvailable, Windows ullAvailPhys, else the total)."""
+    with contextlib.suppress(OSError, ValueError):
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    if os.name == "nt":
+        with contextlib.suppress(Exception):
+            import ctypes
+
+            class _M(ctypes.Structure):
+                _fields_ = [("n", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+                    (k, ctypes.c_ulonglong) for k in ("total", "avail", "tp", "ap", "tv", "av", "ext")]
+            m = _M()
+            m.n = ctypes.sizeof(_M)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+                return int(m.avail)
+    return ram_bytes()
+
+
+# A model is placed GPU first, then system memory, by llama.cpp's own fit (on by default): the window is shrunk to
+# --fit-ctx, the dense layers go to the GPU with a MoE model's expert tensors in RAM, and what still does not fit
+# runs from RAM on the CPU. What no tier can hold is refused before llama-server starts, in plain words, instead of
+# a load that pages the file from disk for many minutes. GNOC_ENGINE_ALLOW_OVERCOMMIT=1 lets it try anyway.
+LOAD_HEADROOM = 1 << 30       # what the window, the compute buffers and the rest of the computer need beside it
+
+
+def memory_refusal(name, need, free_vram, avail_ram):
+    """'' when a model of `need` bytes fits the free GPU memory plus the free RAM, else why not."""
+    if os.environ.get("GNOC_ENGINE_ALLOW_OVERCOMMIT") == "1" or not need or not avail_ram:
+        return ""
+    have = max(0, free_vram) + avail_ram
+    if need + LOAD_HEADROOM <= have:
+        return ""
+    gib = 1 << 30
+    return (f"{name} needs about {need / gib:.1f} GB, and this computer has {free_vram / gib:.1f} GB free on the GPU "
+            f"and {avail_ram / gib:.1f} GB of free RAM. Close other programs that use memory, or pick a smaller "
+            "quantisation of the model (GNOC_ENGINE_ALLOW_OVERCOMMIT=1 tries anyway, very slowly).")
+
+
+_BUFFER = re.compile(r"(\S+) model buffer size =\s*([\d.]+) MiB")
+
+
+# KV CACHE WHEN A MODEL OVERFLOWS THE GPU. Weights the card cannot hold run from RAM on the CPU, and while they do the
+# GPU mostly waits on them. A q8_0 cache takes half the GPU memory of the default f16 one with a quality loss too
+# small to measure in practice, so llama.cpp's fit puts that much more of the model on the card. Used only when the
+# model file alone is larger than the card's free memory (a model that fits keeps the full-precision cache).
+# GNOC_ENGINE_KV: "auto" (default), "f16" never quantise, "q8_0"/"q4_0" always.
+KV_MODE = (os.environ.get("GNOC_ENGINE_KV", "auto") or "auto").strip().lower()
+
+
+def overflow_args(exe, size, free_vram_bytes, mode=None):
+    """llama-server arguments that give an overflowing model more room on the GPU: a quantised KV cache (which
+    needs flash attention). [] when the model fits, the GPU is unknown, or this build lacks the flags."""
+    mode = (mode or KV_MODE)
+    if mode in ("f16", "off", "none", "0"):
+        return []
+    if mode == "auto":
+        if not size or not free_vram_bytes or size <= free_vram_bytes - FIT_MARGIN * (1 << 20):
+            return []
+        mode = "q8_0"
+    if mode not in ("q8_0", "q4_0") or not (server_supports(exe, "-ctk") and server_supports(exe, "-ctv")):
+        return []
+    fa = ["-fa", "on"] if server_supports(exe, "-fa") else []
+    return fa + ["-ctk", mode, "-ctv", mode]
+
+
+def placement(log_text):
+    """(bytes on GPUs, bytes in system memory) from the model buffers llama-server logged, or None when it logged
+    none. CPU, CPU_Mapped, CPU_REPACK and *_Host buffers are system memory; CUDA0, Vulkan0, ROCm0 and Metal are the
+    GPU. The layer count alone ('offloaded 49/49 layers') says nothing about a MoE model whose experts the fit left
+    in RAM: every layer counts as offloaded."""
+    found = _BUFFER.findall(log_text or "")
+    if not found:
+        return None
+    gpu_b = ram_b = 0
+    for buf, mib in found:
+        n = int(float(mib) * (1 << 20))
+        if buf.upper().startswith("CPU") or buf.endswith("_Host"):
+            ram_b += n
+        else:
+            gpu_b += n
+    return gpu_b, ram_b
 
 
 def budget_for(kind, vram, ram):
@@ -1324,12 +1413,22 @@ IMAGE_DIR = os.path.join(MODELS, "image")
 IMAGE_MODELS = {
     "sd15": {"label": "Stable Diffusion 1.5", "licence": "CreativeML OpenRAIL-M",
              "repo": "second-state/stable-diffusion-v1-5-GGUF", "file": "stable-diffusion-v1-5-pruned-emaonly-Q8_0.gguf",
-             "width": 512, "height": 512, "steps": 20, "cfg": 7.0},
+             "width": 512, "height": 512, "steps": 20, "cfg": 7.0,
+             # LCM-LoRA (openrail++): 6 steps at CFG 1 is one UNet pass a step instead of 20 steps of two passes
+             "fast": {"lora": ("latent-consistency/lcm-lora-sdv1-5", "pytorch_lora_weights.safetensors",
+                               "lcm-lora-sdv1-5.safetensors"),
+                      "steps": 6, "cfg": 1.0, "sampler": "lcm", "scheduler": None, "label": "LCM-LoRA"}},
     "sdxl": {"label": "Stable Diffusion XL", "licence": "CreativeML OpenRAIL++-M",
              "repo": "gpustack/stable-diffusion-xl-base-1.0-GGUF", "file": "stable-diffusion-xl-base-1.0-Q8_0.gguf",
              # the fp16-safe VAE (MIT): SDXL's own decodes to black at fp16 on many cards
              "vae": ("madebyollin/sdxl-vae-fp16-fix", "sdxl_vae.safetensors"),
-             "width": 1024, "height": 1024, "steps": 25, "cfg": 6.0},
+             "width": 1024, "height": 1024, "steps": 25, "cfg": 6.0,
+             # SDXL-Lightning 8-step LoRA (ByteDance, openrail++): 8 single passes instead of 25 double ones. It
+             # needs trailing timesteps (sgm_uniform) and plain euler, or the picture comes out smeared.
+             "fast": {"lora": ("ByteDance/SDXL-Lightning", "sdxl_lightning_8step_lora.safetensors",
+                               "sdxl_lightning_8step_lora.safetensors"),
+                      "steps": 8, "cfg": 1.0, "sampler": "euler", "scheduler": "sgm_uniform",
+                      "label": "Lightning"}},
 }
 # the glibc an Ubuntu release ships: a Linux build made on a newer Ubuntu does not start on an older system
 _UBUNTU_GLIBC = {"20.04": (2, 31), "22.04": (2, 35), "24.04": (2, 39), "25.04": (2, 41), "25.10": (2, 42),
@@ -1358,16 +1457,42 @@ def _glibc():
     return (0, 0)
 
 
-def _sd_wanted():
-    """A regex for the stable-diffusion.cpp build this computer runs (Vulkan where a GPU driver is there, the CPU
-    build under WSL, where Vulkan is a software rasteriser on an NVIDIA card)."""
+# The Windows CUDA build is used on an NVIDIA card: SDXL drew noticeably slower through Vulkan there, and the project
+# publishes no Linux CUDA zip (only a container), so Linux stays on Vulkan. A card or driver the CUDA 12.8 build cannot
+# use leaves this marker, and the next picture installs the Vulkan build instead.
+SD_CUDA_FAILED = os.path.join(SD_HOME, "cuda-failed")
+# only a card or driver the build cannot use: "CUDA error: out of memory" is a full card, not a reason to leave CUDA
+_SD_CUDA_FAIL = ("ggml_cuda_init: failed", "no cuda-capable device", "cuda driver version is insufficient",
+                 "cudagetdevicecount")
+# sd-cli warns and draws on without the LoRA, which at 8 steps and CFG 1 is a smear: draw the full steps instead
+_SD_LORA_FAIL = ("cannot register lora source", "load lora tensors from", "required lora has no tensors",
+                 "can not find lora", "only (0 /")
+
+
+def _sd_build_choice(kind=None):
+    """'cuda', 'vulkan' or 'cpu': GNOC_IMAGE_BUILD wins, else what this computer's card can run."""
+    want = os.environ.get("GNOC_IMAGE_BUILD", "").strip().lower()
+    if want in ("cuda", "vulkan", "cpu"):
+        return want
+    kind = gpu()[0] if kind is None else kind
+    if os.name == "nt" and kind == "nvidia" and not os.path.exists(SD_CUDA_FAILED):
+        return "cuda"
+    if kind and not on_wsl():
+        return "vulkan"
+    return "cpu"
+
+
+def _sd_wanted(build=None):
+    """A regex for the stable-diffusion.cpp build this computer runs (CUDA on Windows with an NVIDIA card, Vulkan
+    where another GPU driver is there, the CPU build under WSL, where Vulkan is a software rasteriser on an NVIDIA
+    card)."""
     import platform
     if sys.platform == "darwin":
         return r"Darwin-macOS-[\d.]+-arm64" if platform.machine().lower() in ("arm64", "aarch64") else r"Darwin-.*-x86_64"
-    kind = gpu()[0]
+    build = build or _sd_build_choice()
     if os.name == "nt":
-        return r"win-vulkan-x64" if kind else r"win-cpu-x64"
-    if kind and not on_wsl():
+        return {"cuda": r"win-cuda12-x64", "vulkan": r"win-vulkan-x64"}.get(build, r"win-cpu-x64")
+    if build in ("vulkan", "cuda") and not on_wsl():
         return r"Linux-Ubuntu-(\d+\.\d+)-x86_64-vulkan"
     return r"Linux-Ubuntu-(\d+\.\d+)-x86_64"
 
@@ -1398,9 +1523,54 @@ def sd_path():
         return None
 
 
-def install_sd(progress=None):
+def sd_build():
+    """What current.json says is installed: {'exe', 'tag', 'asset', ...}, or {}."""
+    try:
+        with open(os.path.join(SD_HOME, "current.json")) as f:
+            row = json.load(f)
+        return row if isinstance(row, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def sd_build_stale():
+    """True when the installed build is not the one this computer should run (a Vulkan build installed before the
+    CUDA build was chosen for NVIDIA on Windows, or a CUDA build after the card refused it)."""
+    asset = str(sd_build().get("asset") or "")
+    if not asset or os.environ.get("GNOC_IMAGE_BUILD", "").strip().lower() not in ("", "cuda", "vulkan", "cpu"):
+        return False
+    return not re.search(_sd_wanted(), asset)
+
+
+_SD_HELP: dict[str, str] = {}
+
+
+def sd_supports(exe, text):
+    """True when this sd-cli's --help mentions `text` (a flag, or a value such as 'sgm_uniform'). An unknown flag
+    makes sd-cli exit before it draws, and the installed build can be older than this code."""
+    if not exe:
+        return False
+    if exe not in _SD_HELP:
+        out = ""
+        with contextlib.suppress(Exception):
+            r = subprocess.run([exe, "--help"], capture_output=True, text=True, errors="replace", timeout=20,
+                               env=_sd_env(exe), stdin=subprocess.DEVNULL)
+            out = r.stdout + r.stderr
+        _SD_HELP[exe] = out
+    return bool(re.search(r"(?:^|[\s,\[{])" + re.escape(text) + r"(?=[\s,\]}]|$)", _SD_HELP[exe], re.M))
+
+
+def _sd_env(exe):
+    env = dict(os.environ)
+    if os.name != "nt":
+        d = os.path.dirname(exe)
+        env["LD_LIBRARY_PATH"] = d + (os.pathsep + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
+    return env
+
+
+def install_sd(progress=None, build=None):
     """Download the stable-diffusion.cpp build for this computer, checked against GitHub's published checksum."""
-    wanted = _sd_wanted()
+    wanted = _sd_wanted(build)
     rels = _json(f"https://api.github.com/repos/{SD_REPO}/releases?per_page=60")
     rel, asset = _sd_find(rels if isinstance(rels, list) else [], wanted)
     if not asset:
@@ -1408,7 +1578,7 @@ def install_sd(progress=None):
                if sys.platform.startswith("linux") else "")
         raise EngineError(f"no stable-diffusion.cpp build for this computer{why}", 404)
     tag = rel["tag_name"]
-    dest = os.path.join(SD_HOME, tag)
+    dest = os.path.join(SD_HOME, tag + ("-cuda" if "cuda" in asset["name"] else ""))
     arc = os.path.join(SD_HOME, asset["name"])
     sha = (asset.get("digest") or "").partition("sha256:")[2] or None
     fetch(asset["browser_download_url"], arc, asset.get("size") or 0, sha, progress, asset["name"])
@@ -1419,8 +1589,29 @@ def install_sd(progress=None):
     if not exe:
         raise EngineError(f"{asset['name']} has no {names[0]} in it", 502)
     os.chmod(exe, 0o755)
+    if "cuda" in asset["name"]:
+        # the CUDA build needs the CUDA runtime and cuBLAS, published beside it as one archive per release; Windows
+        # loads a DLL from the exe's own folder, so they go there
+        rt = next((a for a in rel.get("assets") or []
+                   if re.match(r"^cudart-sd-bin-win-cu12-x64\.zip$", a.get("name") or "")), None)
+        if not rt:
+            raise EngineError(f"stable-diffusion.cpp {tag} has no CUDA runtime archive", 404)
+        rt_arc = os.path.join(SD_HOME, rt["name"])
+        fetch(rt["browser_download_url"], rt_arc, rt.get("size") or 0,
+              (rt.get("digest") or "").partition("sha256:")[2] or None, progress, rt["name"])
+        _unpack(rt_arc, os.path.join(dest, "cudart"), rt["name"])
+        os.remove(rt_arc)
+        for d, _s, fs in os.walk(os.path.join(dest, "cudart")):
+            for f in fs:
+                if f.lower().endswith(".dll"):
+                    os.replace(os.path.join(d, f), os.path.join(os.path.dirname(exe), f))
     _write_json(os.path.join(SD_HOME, "current.json"), {"exe": exe, "tag": tag, "asset": asset["name"],
                                                         "installed_at": _now().isoformat()})
+    for d in os.listdir(SD_HOME):
+        # the build this one replaced (Vulkan before CUDA was chosen, or the reverse): a running sd-cli keeps its
+        # files open on Windows, so whatever cannot go now goes with the next install
+        if os.path.join(SD_HOME, d) != dest and os.path.isdir(os.path.join(SD_HOME, d)):
+            shutil.rmtree(os.path.join(SD_HOME, d), ignore_errors=True)
     return {"exe": exe, "tag": tag}
 
 
@@ -1434,11 +1625,13 @@ def _hf_file(repo, path):
             (row.get("lfs") or {}).get("oid") or None)
 
 
-def image_files(name):
+def image_files(name, fast=False):
     m = IMAGE_MODELS[name]
     out = {"model": os.path.join(IMAGE_DIR, m["file"])}
     if m.get("vae"):
         out["vae"] = os.path.join(IMAGE_DIR, m["vae"][1])
+    if fast and m.get("fast"):
+        out["lora"] = os.path.join(IMAGE_DIR, "lora", m["fast"]["lora"][2])
     return out
 
 
@@ -1446,23 +1639,66 @@ def image_ready(name=None):
     return bool(sd_path()) and all(os.path.isfile(p) for p in image_files(name or pick_image_model()).values())
 
 
-def pull_image_model(name, progress=None):
+def pull_image_model(name, progress=None, fast=False):
     m = IMAGE_MODELS[name]
-    wanted = [(m["repo"], m["file"])] + ([m["vae"]] if m.get("vae") else [])
-    for repo, path in wanted:
+    files = image_files(name, fast)
+    wanted = [(m["repo"], m["file"], files["model"])]
+    if m.get("vae"):
+        wanted.append((m["vae"][0], m["vae"][1], files["vae"]))
+    if fast and m.get("fast"):
+        wanted.append((m["fast"]["lora"][0], m["fast"]["lora"][1], files["lora"]))
+    for repo, path, dest in wanted:
+        if os.path.isfile(dest):
+            continue
         url, size, sha = _hf_file(repo, path)
-        fetch(url, os.path.join(IMAGE_DIR, os.path.basename(path)), size, sha, progress, os.path.basename(path))
-    return image_files(name)
+        fetch(url, dest, size, sha, progress, os.path.basename(dest))
+    return files
 
 
-def _free_gpu():
-    """Unload the idle chat models so the image model has the card (the next chat message loads them again)."""
+def image_quality(asked=None):
+    """'fast' (the speed-up LoRA, a few steps) or 'full' (the base model's own steps): the request, else
+    GNOC_IMAGE_QUALITY, else fast."""
+    for v in (asked, os.environ.get("GNOC_IMAGE_QUALITY")):
+        v = str(v or "").strip().lower()
+        if v in ("fast", "full"):
+            return v
+    return "fast"
+
+
+def image_need_mib(files, w, h):
+    """GPU memory one picture takes, roughly: the weights, plus working memory that grows with the picture (the VAE
+    decode of a 1024x1024 SDXL image is the peak). Over-asking only unloads an idle chat model; under-asking spills
+    into shared memory, which on Windows is many times slower without any error."""
+    weights = 0
+    for p in files.values():
+        with contextlib.suppress(OSError):
+            weights += os.path.getsize(p)
+    return (weights >> 20) + 1024 + int(2048 * w * h / (1024 * 1024))
+
+
+def _free_gpu(need_mib=None, wait=10.0):
+    """Unload the idle chat models only when the card lacks room for the picture (the next chat message loads them
+    again, which for a large model costs longer than the picture). -> (free MiB or None, unloaded any)."""
+    free = free_vram_mib()
+    if need_mib and free is not None and free >= need_mib:
+        return free, False
+    stopped = False
     with contextlib.suppress(Exception):
         with POOL.cv:
             for k, r in list(POOL.runners.items()):
                 if r.active == 0:
                     POOL.runners.pop(k).stop()
+                    stopped = True
             POOL.cv.notify_all()
+    if stopped and need_mib and free is not None:
+        # the driver gives memory back a moment after the process exits
+        until = time.monotonic() + wait
+        while time.monotonic() < until:
+            free = free_vram_mib()
+            if free is None or free >= need_mib:
+                break
+            time.sleep(0.5)
+    return (free_vram_mib() if stopped else free), stopped
 
 
 def _dims(v, default):
@@ -1473,22 +1709,48 @@ def _dims(v, default):
     return max(256, min(1536, (v // 64) * 64))
 
 
-def make_image(prompt, negative="", width=None, height=None, steps=None, seed=-1, model=None, progress=None):
-    """One PNG for prompt. Installs stable-diffusion.cpp and the image model on first use. -> (png bytes, info)."""
-    prompt = str(prompt or "").strip()
+def _sd_ensure(say, progress):
+    """The sd-cli to run, installing (or replacing a stale) build first. A failed replacement keeps the old one."""
+    if not sd_path():
+        say({"status": "installing stable-diffusion.cpp (once)"})
+        install_sd(progress)
+    elif sd_build_stale():
+        say({"status": f"installing the {_sd_build_choice()} build of stable-diffusion.cpp (once)"})
+        try:
+            install_sd(progress)
+        except (EngineError, OSError) as e:
+            say({"status": f"kept the installed build ({str(e)[:120]})"})
+    return sd_path()
+
+
+def make_image(prompt, negative="", width=None, height=None, steps=None, seed=-1, model=None, progress=None,
+               quality=None):
+    """One PNG for prompt. Installs stable-diffusion.cpp and the image model on first use. -> (png bytes, info).
+    quality 'fast' (default) draws with the model's speed-up LoRA in a few steps; 'full' with its own steps."""
+    # a LoRA tag typed into the prompt would load whatever file it names from the LoRA folder
+    prompt = re.sub(r"<lora:[^>]*>", "", str(prompt or "")).strip()
     if not prompt:
         raise EngineError("an image needs a prompt", 400)
     name = model if model in IMAGE_MODELS else pick_image_model()
     m = IMAGE_MODELS[name]
     say = progress or (lambda row: None)
-    if not sd_path():
-        say({"status": "installing stable-diffusion.cpp (once)"})
-        install_sd(progress)
-    files = image_files(name)
+    exe = _sd_ensure(say, progress)
+    fast = m.get("fast") if image_quality(quality) == "fast" else None
+    if fast and not (sd_supports(exe, "--lora-model-dir") and sd_supports(exe, "--sampling-method")
+                     and (not fast["scheduler"] or sd_supports(exe, fast["scheduler"]))):
+        fast = None      # a build too old for the sampler the LoRA needs: the full steps still draw it right
+    files = image_files(name, bool(fast))
     if not all(os.path.isfile(p) for p in files.values()):
         say({"status": f"downloading {m['label']} ({m['licence']}), once"})
-        files = pull_image_model(name, progress)
-    _free_gpu()
+        try:
+            files = pull_image_model(name, progress, bool(fast))
+        except (EngineError, OSError):
+            if not fast:
+                raise
+            fast = None  # the speed-up LoRA could not be fetched: draw with the base model's own steps
+            files = image_files(name)
+            if not all(os.path.isfile(p) for p in files.values()):
+                files = pull_image_model(name, progress)
     w, h = _dims(width, m["width"]), _dims(height, m["height"])
     try:
         # the shape he asked for, before the 1536 cap: 1920x1080 capped to 1536x1024 is 3:2, and a 16:9 desktop
@@ -1512,30 +1774,57 @@ def make_image(prompt, negative="", width=None, height=None, steps=None, seed=-1
             k2 = 1024 / max(w, h)
             w, h = _dims(w * k2, 512), _dims(h * k2, 512)
     n = max(1, min(60, int(steps or m["steps"])))
+    if fast:
+        n = fast["steps"]   # a distilled LoRA is trained for its own step count: more add no detail, fewer smear it
     try:
         s = int(seed)
     except (TypeError, ValueError):
         s = -1
+    need = image_need_mib(files, w, h)
+    free, unloaded = _free_gpu(need)
+    # still short after the idle chat models left (another program holds the card): weights in RAM and the VAE in
+    # tiles from the first try, not after a failed load
+    tight = free is not None and free < need
     out = os.path.join(SD_HOME, f"out-{os.getpid()}-{threading.get_ident()}.png")
-    exe = sd_path()
-    base = [exe, "-m", files["model"], "-p", prompt, "-n", str(negative or ""), "-W", str(w), "-H", str(h),
-            "--steps", str(n), "--cfg-scale", str(m["cfg"]), "-s", str(s), "-o", out]
+    text = prompt + (f"<lora:{os.path.splitext(os.path.basename(files['lora']))[0]}:1>" if fast else "")
+    base = [exe, "-m", files["model"], "-p", text, "-n", str(negative or ""), "-W", str(w), "-H", str(h),
+            "--steps", str(n), "--cfg-scale", str(fast["cfg"] if fast else m["cfg"]), "-s", str(s), "-o", out]
     if files.get("vae"):
         base += ["--vae", files["vae"]]
-    env = dict(os.environ)
-    if not os.name == "nt":
-        d = os.path.dirname(exe)
-        env["LD_LIBRARY_PATH"] = d + (os.pathsep + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
-    say({"status": f"drawing {w}x{h} with {m['label']}, {n} steps"})
+    if fast:
+        base += ["--lora-model-dir", os.path.dirname(files["lora"]), "--sampling-method", fast["sampler"]]
+        if fast["scheduler"]:
+            base += ["--scheduler", fast["scheduler"]]
+    if not sd_supports(exe, "--attn-type") and sd_supports(exe, "--diffusion-fa"):
+        # builds before --attn-type (whose default, auto, picks flash attention itself) left it off: on, it is faster
+        # and takes less memory in the UNet
+        base += ["--diffusion-fa"]
+    env = _sd_env(exe)
+    label = m["label"] + (f" + {fast['label']}" if fast else "")
+    say({"status": f"drawing {w}x{h} with {label}, {n} steps"})
     t0 = time.time()
     tail = ""
-    for extra in ([], ["--vae-tiling", "--offload-to-cpu"]):   # a card too small: weights in RAM, the VAE in tiles
+    small = ["--vae-tiling", "--offload-to-cpu"]   # a card too small: weights in RAM, the VAE in tiles
+    for extra in ([small] if tight else [[], small]):
         with contextlib.suppress(OSError):
             os.remove(out)
         r = subprocess.run(base + extra, capture_output=True, text=True, errors="replace", env=env,
                            timeout=float(os.environ.get("GNOC_IMAGE_TIMEOUT", "1800")))
         tail = (r.stdout + r.stderr)[-600:]
+        if "cuda" in str(sd_build().get("asset") or "") and \
+                any(x in (r.stdout + r.stderr).lower() for x in _SD_CUDA_FAIL):
+            # the CUDA build ran on the CPU or not at all: the next picture installs the Vulkan build
+            with contextlib.suppress(OSError):
+                os.makedirs(SD_HOME, exist_ok=True)
+                with open(SD_CUDA_FAILED, "w") as f:
+                    f.write(tail)
         if r.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) > 0:
+            if fast and any(x in (r.stdout + r.stderr).lower() for x in _SD_LORA_FAIL):
+                say({"status": f"the {fast['label']} LoRA did not load; drawing with the full steps"})
+                with contextlib.suppress(OSError):
+                    os.remove(out)
+                return make_image(prompt, negative, width, height, steps, seed, model, progress, "full")
+            tight = tight or extra == small
             break
     else:
         raise EngineError("stable-diffusion.cpp made no image: " + tail.strip().splitlines()[-1:][0]
@@ -1544,8 +1833,9 @@ def make_image(prompt, negative="", width=None, height=None, steps=None, seed=-1
         png = f.read()
     with contextlib.suppress(OSError):
         os.remove(out)
-    return png, {"model": name, "label": m["label"], "width": w, "height": h, "steps": n, "seed": s,
-                 "seconds": round(time.time() - t0, 1)}
+    return png, {"model": name, "label": label, "width": w, "height": h, "steps": n, "seed": s,
+                 "quality": "fast" if fast else "full", "build": str(sd_build().get("asset") or ""),
+                 "chat_model_unloaded": unloaded, "offloaded": tight, "seconds": round(time.time() - t0, 1)}
 
 
 # ------------------------------------------------------------------ runners
@@ -1603,6 +1893,10 @@ class Runner:
                "-b", os.environ.get("GNOC_ENGINE_BATCH", "512")]
         if self.man.get("mmproj"):
             cmd += ["--mmproj", blob_path(self.man["mmproj"])]
+        if not getattr(self, "embed", False) and not getattr(self, "cpu_only", False):
+            free = free_vram_mib()
+            cmd += overflow_args(exe, int(self.man.get("size") or 0),
+                                 (free << 20) if free is not None else gpu()[1])
         if SPEC.lower() not in ("", "none", "off", "0") and not getattr(self, "embed", False) \
                 and server_supports(exe, "--spec-type") and server_supports(exe, SPEC):
             cmd += ["--spec-type", SPEC]
@@ -1766,15 +2060,19 @@ class Runner:
         return need if free < need and (not total or need < total - 512) else 0
 
     def size_vram(self):
-        """Bytes of the model on the GPU, from the layer split llama-server logged ('offloaded 29/29 layers').
-        llvmpipe and --device none are the CPU: 0, whatever the layer count says."""
+        """Bytes of the model on the GPU: the model buffers llama-server logged, else the layer split
+        ('offloaded 29/29 layers'). llvmpipe and --device none are the CPU: 0, whatever the log says."""
         if self.on_cpu():
             return 0
         try:
             with open(self.log, errors="replace") as f:
-                m = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", f.read(200000))
+                head = f.read(400000)
         except OSError:
-            m = []
+            head = ""
+        got = placement(head)
+        if got is not None:
+            return got[0]
+        m = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", head)
         if not m or not int(m[-1][1]):
             return 0
         return int(self.man.get("size", 0) * int(m[-1][0]) / int(m[-1][1]))
@@ -1921,6 +2219,11 @@ class Pool:
         fixed for this GPU, else auto (fitted to the GPU), else DEFAULT_CTX; never under what the request asked."""
         def cap(n):
             return min(n, trained) if trained else n
+        free = free_vram_mib()
+        why = memory_refusal(shown(man["name"]), int(man.get("size") or 0),
+                             (free << 20) if free is not None else gpu()[1], avail_ram_bytes())
+        if why:
+            raise EngineError(why, 507)
         fixed = int((man.get("params") or {}).get("num_ctx") or 0)
         choice = ctx_choice()
         if not fixed and isinstance(choice, int):
@@ -2459,13 +2762,14 @@ class Handler(BaseHTTPRequestHandler):
         self._send(res)
 
     def h_gnoc_image(self):
-        """POST /api/gnoc/image {prompt, negative?, width?, height?, steps?, seed?, model?}: a PNG (base64) in the
-        last streamed row; the rows before say what is being installed or drawn. A paired computer uses this card."""
+        """POST /api/gnoc/image {prompt, negative?, width?, height?, steps?, seed?, model?, quality?}: a PNG (base64)
+        in the last streamed row; the rows before say what is being installed or drawn. A paired computer uses this
+        card. quality: fast (default) or full."""
         b = self._body()
 
         def work(prog):
             png, info = make_image(b.get("prompt"), b.get("negative") or "", b.get("width"), b.get("height"),
-                                   b.get("steps"), b.get("seed", -1), b.get("model"), prog)
+                                   b.get("steps"), b.get("seed", -1), b.get("model"), prog, b.get("quality"))
             import base64
             prog(dict(info, status="image", image=base64.b64encode(png).decode()))
         self._progress_stream(b, work)
@@ -3032,6 +3336,13 @@ def run_chat(model, prompt=None, ask=input, out=sys.stdout):
 
 
 # ------------------------------------------------------------------ command line
+def _where(m):
+    """'9.1 GB on the GPU, 4.2 GB in RAM' for a loaded model row of /api/ps."""
+    on, size = int(m.get("size_vram") or 0), int(m.get("size") or 0)
+    ram = max(0, size - on)
+    return f"{_gb(on)} on the GPU" + (f", {_gb(ram)} in RAM (runs on the CPU)" if ram > size * 0.02 else "")
+
+
 def _gb(n):
     return f"{(n or 0) / 1e9:.1f} GB"
 
@@ -3064,8 +3375,7 @@ def _status():
     print(f"  store       {MODELS}  ({len(models())} models)")
     if kind == "gnoc":
         for m in api(at, "/api/ps", timeout=5).get("models") or []:
-            print(f"  loaded      {m['name']}  ctx {m.get('context_length')}  {_gb(m.get('size_vram'))} on the GPU "
-                  f"of {_gb(m.get('size'))}")
+            print(f"  loaded      {m['name']}  ctx {m.get('context_length')}  {_where(m)}")
     return 0
 
 
@@ -3130,8 +3440,7 @@ def _cmd_ps(rest, opt):
         return 1
     rows = api(_at(), "/api/ps", timeout=5).get("models") or []
     for m in rows:
-        print(f"  {m['name']:<60} ctx {m.get('context_length')}  {_gb(m.get('size_vram'))} on the GPU of "
-              f"{_gb(m.get('size'))}  until {str(m.get('expires_at'))[11:19]}")
+        print(f"  {m['name']:<60} ctx {m.get('context_length')}  {_where(m)}  until {str(m.get('expires_at'))[11:19]}")
         if m.get("gpu_note"):
             print(f"    {m['gpu_note']}")
     if not rows:
@@ -3602,14 +3911,17 @@ def _cmd_share(rest, opt):
 
 
 def _cmd_image(rest, opt):
-    """gnoc engine image "<prompt>" [-o file.png] [--model sd15|sdxl] [--size WxH]: through the running engine when
-    there is one (it holds the card and frees it), else here."""
-    prompt = " ".join(x for x in rest if not x.startswith("-")) if rest else ""
+    """gnoc engine image "<prompt>" [-o file.png] [--model sd15|sdxl] [--size WxH] [--quality fast|full]: through the
+    running engine when there is one (it holds the card and frees it), else here."""
+    valued = ("-o", "--output", "--model", "--size", "--quality")
+    # an option's value is not part of the prompt ("--model sdxl" drew "a cat sdxl")
+    prompt = " ".join(x for i, x in enumerate(rest or []) if not x.startswith("-") and (i == 0 or rest[i - 1] not in valued))
     out = opt("-o") or opt("--output") or os.path.join(os.getcwd(), "gnoc-image-%d.png" % int(time.time()))
     w = h = None
     if opt("--size") and "x" in opt("--size"):
         w, h = opt("--size").lower().split("x", 1)
-    body = {"prompt": prompt, "model": opt("--model"), "width": w, "height": h, "stream": True}
+    model, quality = opt("--model"), opt("--quality")   # opt() takes the flag out: read each once
+    body = {"prompt": prompt, "model": model, "width": w, "height": h, "quality": quality, "stream": True}
     import base64
     if running():
         host, port = addr()
@@ -3629,8 +3941,8 @@ def _cmd_image(rest, opt):
                     print("  " + str(row["status"]))
         png = base64.b64decode(last.get("image") or b"")
     else:
-        png, last = make_image(prompt, "", w, h, None, -1, opt("--model"),
-                               lambda row: row.get("status") and print("  " + str(row["status"])))
+        png, last = make_image(prompt, "", w, h, None, -1, model,
+                               lambda row: row.get("status") and print("  " + str(row["status"])), quality)
     if not png:
         print("  no image came back")
         return 1
@@ -3644,9 +3956,9 @@ def _cmd_image(rest, opt):
 def _cmd_image_install(rest, opt):
     name = opt("--model") or pick_image_model()
     st = {}
-    if not sd_path():
+    if not sd_path() or sd_build_stale():
         print("  " + str(install_sd(lambda r: _bar(r, st))["tag"]))
-    pull_image_model(name, lambda r: _bar(r, st))
+    pull_image_model(name, lambda r: _bar(r, st), image_quality() == "fast")
     print(f"\r\x1b[2K  image generation ready: {IMAGE_MODELS[name]['label']} ({IMAGE_MODELS[name]['licence']})")
     return 0
 
