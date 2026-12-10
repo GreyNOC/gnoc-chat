@@ -5,6 +5,23 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Security checks of this computer, and fewer wasted tool calls
+
+- Native Windows has a machine security check again: `defend` reads this computer's Windows Security, read-only.
+  It covers Defender, the firewall profiles, ports listening on every interface, Remote Desktop, SMBv1, UAC, the
+  Guest account, the age of the newest update and the start-up entries. Before, defend was removed on Windows, so
+  "check the security of this machine" could only reach the website tools.
+- A message about "this machine", "my PC" or "this computer" that does not name the site no longer gets
+  site_status or site_redteam for that turn.
+- A tool that always asks for approval runs one identical call per turn. A second identical call is refused
+  before the user is asked again.
+- A call written in the model's own `<tool_call><function=...>` syntax at the end of an answer, which the
+  server's template parser missed, is now made as a real call. It still goes through approval and the argument
+  checks, and it must name a tool the turn offers with arguments that tool declares. JSON written in prose is
+  still sent back, never run.
+- When every call written as text is to a tool a loop breaker switched off, gnoc no longer asks the model to
+  make it again, and the answer says why nothing ran.
+
 ### Big models: GPU first, then RAM, said plainly
 
 - The engine now reports where a loaded model really is: `gnoc engine ps` and status show "9.0 GB on the GPU,

@@ -84,6 +84,61 @@ def stalled_call(reasoning, tools):
     return {"id": f"call_named_{abs(hash(tail)) % 10**8}", "function": {"name": name, "arguments": args}}
 
 
+# The XML form wrapped in the template's own <tool_call> tags, as the LAST thing in the answer: Qwen3.5/3.6 and
+# Qwen3-Coder write calls this way, and when the server's template parser misses one (a call after prose, odd
+# spacing inside the tags) it arrives as text. 2026-12-10: "Let me run the full security checks: <tool_call>
+# <function=site_status> <parameter=section> all </parameter> </function> </tool_call>" and nothing ran.
+_TRAILING_XML_CALLS = re.compile(r"((?:\s*<tool_call>\s*<function=[A-Za-z_][A-Za-z0-9_]*>.*?</function>\s*</tool_call>)+)"
+                                 r"\s*$", re.S)
+
+
+def _xml_value(raw):
+    """A parameter's text as the value it stands for: JSON numbers, booleans, lists and objects are decoded,
+    anything else stays the string it was (the same rule the Qwen3-Coder template parser uses)."""
+    import json
+    v = raw.strip()
+    if v[:1] in "[{" or v in ("true", "false", "null") or re.fullmatch(r"-?\d+(?:\.\d+)?", v):
+        try:
+            return json.loads(v)
+        except ValueError:
+            return v
+    if v in ("True", "False"):
+        return v == "True"
+    return v
+
+
+def native_xml_calls(text, tools):
+    """([tool_call dicts], text without them) for <tool_call><function=...> blocks that END the answer, or
+    ([], text). Every call must name a tool this turn offers, with only arguments that tool declares (enums
+    respected) and its required-argument check passing; one call that fails any of that and none are made.
+    The calls then go through run_tools like any other, so approval, the repeat breaker and argument hardening
+    still apply. JSON written in prose is never run this way: it is sent back to be made properly."""
+    TOOLS, _PRECHECK = bind("TOOLS", "_PRECHECK")
+    m = _TRAILING_XML_CALLS.search(text or "")
+    if not m:
+        return [], text
+    offered = {((t.get("function") or {}).get("name")) for t in tools or []}
+    calls = []
+    for name, body in _XML_CALL.findall(m.group(1)):
+        if name not in offered or name not in TOOLS:
+            return [], text
+        props = ((TOOLS[name][1].get("function") or {}).get("parameters") or {}).get("properties") or {}
+        args = {}
+        for k, raw in _XML_PARAM.findall(body):
+            if k not in props:
+                return [], text
+            v = _xml_value(raw)
+            enum = props[k].get("enum")
+            if enum and v not in enum:
+                return [], text
+            args[k] = v
+        if name in _PRECHECK and _PRECHECK[name](args):
+            return [], text
+        calls.append({"id": f"call_xml_{abs(hash((name, m.start(), len(calls)))) % 10**8}",
+                      "function": {"name": name, "arguments": args}})
+    return calls, (text[:m.start()].rstrip() if calls else text)
+
+
 # defend actions that only look, and so may be inferred from a stalled lead's own words (see stalled_call)
 _DEFEND_INFERABLE = ("status", "sweep", "journal", "alerts", "triage", "exposure", "processes", "connections",
                      "logins", "services", "persistence", "firewall", "settings", "audit", "onion", "vulnwatch")

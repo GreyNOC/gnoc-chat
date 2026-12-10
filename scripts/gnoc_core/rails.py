@@ -306,6 +306,19 @@ def _reset_turn_rails(s):
         s.pop(k, None)
 
 
+def _always_asks(name):
+    """True for a tool whose approval rule is fixed ('always' / 'unless_auto'), not decided per call. A re-run of
+    a verification tool after an edit is a new call (_VERIFY_TOOLS), seedless pictures are counted apart, and file
+    changes keep their own held-edit rules (a second held edit on a run-only turn says so in its own words)."""
+    if name in _VERIFY_TOOLS or name in ("generate_image", "write_file", "edit_file", "apply_patch", "touch"):
+        return False
+    try:
+        spec = __import__("gnoc_agent").TOOLS.get(name)
+    except Exception:  # noqa: BLE001 - no tool table (a bare import in a test): fall back to the general limit
+        return False
+    return bool(spec) and len(spec) > 2 and spec[2] in ("always", "unless_auto")
+
+
 def _repeat_note(ctx, name, args):
     """The same call with the same arguments a 4th time in a session is a loop, not a probe: refuse it and say so."""
     (
@@ -346,6 +359,11 @@ def _repeat_note(ctx, name, args):
         for k in list(seen)[:200]:
             del seen[k]
     limit = _REPEAT_LIMIT_BY_TOOL.get(name, REPEAT_LIMIT)
+    if name not in _REPEAT_LIMIT_BY_TOOL and _always_asks(name):
+        # A tool that always asks the user first gets ONE identical call a turn: the same site_redteam call was
+        # put to the user for approval four times in one turn (2026-12-10). The second ask is refused before it
+        # reaches them; the first call's result is still in the conversation.
+        limit = 1
     if seen[sig] > limit:
         off = ""
         if seen[sig] > limit + 1:
