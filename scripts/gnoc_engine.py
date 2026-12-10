@@ -3217,7 +3217,7 @@ def start(wait=15):
     os.makedirs(HOME, exist_ok=True)
     # Windows: CREATE_NO_WINDOW, never DETACHED_PROCESS. A detached server has no console at all, so every console
     # program it starts (llama-server, nvidia-smi, the --help probes) got a NEW visible terminal window of its own:
-    # the "terminal keeps popping up" that Brandon saw 2026-12-01. A hidden console is inherited by all of them.
+    # the "terminal keeps popping up" reported 2026-12-01. A hidden console is inherited by all of them.
     kw = {"creationflags": 0x08000000 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
     with open(LOG, "ab") as lf:
         subprocess.Popen([_console_python(), os.path.abspath(__file__), "serve"], stdout=lf, stderr=subprocess.STDOUT,
