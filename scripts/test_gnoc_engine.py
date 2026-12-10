@@ -1397,6 +1397,8 @@ class LocalImages20261123(unittest.TestCase):
         with mock.patch.object(E, "SD_HOME", tmp), mock.patch.object(E, "sd_path", return_value="/x/sd-cli"), \
                 mock.patch.object(E, "image_files", return_value={"model": __file__}), \
                 mock.patch.object(E, "pick_image_model", return_value="sd15"), \
+                mock.patch.object(E, "sd_supports", return_value=False), \
+                mock.patch.object(E, "free_vram_mib", return_value=None), \
                 mock.patch.object(E.subprocess, "run", side_effect=fake_run):
             png, info = E.make_image("a red triangle", width=1024, height=1536)
         self.assertEqual(png, b"\x89PNG fake")
@@ -1409,6 +1411,281 @@ class LocalImages20261123(unittest.TestCase):
         import gnoc_engine as E
         self.assertIn(("POST", "/api/gnoc/image"), E.ROUTES)
         self.assertTrue(E.version().get("images"))
+
+
+class FasterImages20261210(unittest.TestCase):
+    """Pictures took the base model's 25 double-pass steps, through Vulkan on NVIDIA cards under Windows, after
+    unloading the chat model every time. Now: a distilled speed-up LoRA (SDXL-Lightning, LCM-LoRA) in 6-8 single
+    passes, the CUDA build on Windows NVIDIA, and the chat model stays when the card has room for both."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.calls = []
+        self.output = ""
+
+    def _files(self, name, lora=True):
+        img = os.path.join(self.tmp, "image")
+        os.makedirs(os.path.join(img, "lora"), exist_ok=True)
+        m = E.IMAGE_MODELS[name]
+        paths = [os.path.join(img, m["file"])]
+        if m.get("vae"):
+            paths.append(os.path.join(img, m["vae"][1]))
+        if lora:
+            paths.append(os.path.join(img, "lora", m["fast"]["lora"][2]))
+        for p in paths:
+            with open(p, "wb") as f:
+                f.write(b"x" * 1024)
+        return img
+
+    def _run(self, argv, **kw):
+        self.calls.append(argv)
+        out = argv[argv.index("-o") + 1]
+        with open(out, "wb") as f:
+            f.write(b"\x89PNG fake")
+        return mock.Mock(returncode=0, stdout=self.output, stderr="")
+
+    def _draw(self, name="sdxl", supports=True, free=None, lora=True, **kw):
+        img = self._files(name, lora)
+        sup = supports if callable(supports) else (lambda exe, t: supports)
+        with mock.patch.object(E, "SD_HOME", self.tmp), mock.patch.object(E, "IMAGE_DIR", img), \
+                mock.patch.object(E, "sd_path", return_value="/x/sd-cli"), \
+                mock.patch.object(E, "pick_image_model", return_value=name), \
+                mock.patch.object(E, "sd_supports", side_effect=sup), \
+                mock.patch.object(E, "free_vram_mib", return_value=free), \
+                mock.patch.dict(os.environ, {"GNOC_IMAGE_QUALITY": "", "GNOC_IMAGE_BUILD": ""}), \
+                mock.patch.object(E.subprocess, "run", side_effect=self._run):
+            return E.make_image(kw.pop("prompt", "a lighthouse at dusk"), **kw)
+
+    def test_sdxl_draws_with_lightning_in_eight_single_pass_steps(self):
+        _png, info = self._draw(steps=30)
+        argv = self.calls[0]
+        self.assertTrue(argv[argv.index("-p") + 1].endswith("<lora:sdxl_lightning_8step_lora:1>"))
+        self.assertEqual(argv[argv.index("--steps") + 1], "8")          # 30 asked: Lightning is trained for 8
+        self.assertEqual(float(argv[argv.index("--cfg-scale") + 1]), 1.0)
+        self.assertEqual(argv[argv.index("--sampling-method") + 1], "euler")
+        self.assertEqual(argv[argv.index("--scheduler") + 1], "sgm_uniform")
+        self.assertTrue(argv[argv.index("--lora-model-dir") + 1].endswith("lora"))
+        self.assertEqual((info["quality"], info["steps"]), ("fast", 8))
+
+    def test_sd15_draws_with_lcm_lora(self):
+        _png, info = self._draw("sd15")
+        argv = self.calls[0]
+        self.assertIn("<lora:lcm-lora-sdv1-5:1>", argv[argv.index("-p") + 1])
+        self.assertEqual(argv[argv.index("--sampling-method") + 1], "lcm")
+        self.assertNotIn("--scheduler", argv)
+        self.assertEqual(info["steps"], 6)
+
+    def test_full_quality_keeps_the_base_model_steps(self):
+        _png, info = self._draw(quality="full")
+        argv = self.calls[0]
+        self.assertNotIn("<lora:", argv[argv.index("-p") + 1])
+        self.assertNotIn("--lora-model-dir", argv)
+        self.assertEqual((argv[argv.index("--steps") + 1], info["quality"]), ("25", "full"))
+        with mock.patch.dict(os.environ, {"GNOC_IMAGE_QUALITY": "full"}):
+            self.assertEqual(E.image_quality(), "full")
+        self.assertEqual(E.image_quality("nonsense"), E.image_quality(None))
+
+    def test_a_build_without_the_scheduler_draws_full_steps_not_a_smeared_picture(self):
+        _png, info = self._draw(supports=lambda exe, t: t != "sgm_uniform")
+        self.assertEqual(info["quality"], "full")
+        self.assertNotIn("--scheduler", self.calls[0])
+
+    def test_a_lora_tag_in_the_prompt_is_dropped(self):
+        self._draw(prompt="a cat <lora:../../secret:1> on a mat")
+        p = self.calls[0][self.calls[0].index("-p") + 1]
+        self.assertNotIn("secret", p)
+        self.assertEqual(p.count("<lora:"), 1)
+        with self.assertRaises(E.EngineError):
+            self._draw(prompt="<lora:x:1>")
+
+    def test_the_lora_failing_to_download_falls_back_to_full_steps(self):
+        img = self._files("sdxl", lora=False)
+        with mock.patch.object(E, "SD_HOME", self.tmp), mock.patch.object(E, "IMAGE_DIR", img), \
+                mock.patch.object(E, "sd_path", return_value="/x/sd-cli"), \
+                mock.patch.object(E, "pick_image_model", return_value="sdxl"), \
+                mock.patch.object(E, "sd_supports", return_value=True), \
+                mock.patch.object(E, "free_vram_mib", return_value=None), \
+                mock.patch.object(E, "_hf_file", side_effect=E.EngineError("offline", 502)), \
+                mock.patch.dict(os.environ, {"GNOC_IMAGE_QUALITY": ""}), \
+                mock.patch.object(E.subprocess, "run", side_effect=self._run):
+            _png, info = E.make_image("a cat")
+        self.assertEqual(info["quality"], "full")
+
+    def test_flash_attention_is_asked_for_only_on_builds_before_attn_type(self):
+        self._draw(supports=lambda exe, t: t != "--attn-type")
+        self.assertIn("--diffusion-fa", self.calls[-1])
+        self._draw(supports=True)
+        self.assertNotIn("--diffusion-fa", self.calls[-1])    # newer builds pick flash attention themselves
+
+    def test_a_card_with_room_keeps_the_chat_model(self):
+        idle, busy = mock.Mock(active=0), mock.Mock(active=1)
+        with mock.patch.dict(E.POOL.runners, {"chat": idle, "other": busy}, clear=True):
+            _png, info = self._draw(free=12000)
+            self.assertIn("chat", E.POOL.runners)
+        idle.stop.assert_not_called()
+        self.assertFalse(info["chat_model_unloaded"])
+        self.assertNotIn("--offload-to-cpu", self.calls[0])
+
+    def test_a_full_card_unloads_only_idle_chat_models(self):
+        idle, busy = mock.Mock(active=0), mock.Mock(active=1)
+        frees = iter([1000, 9000, 9000])
+        with mock.patch.dict(E.POOL.runners, {"chat": idle, "other": busy}, clear=True):
+            with mock.patch.object(E, "free_vram_mib", side_effect=lambda: next(frees)):
+                free, unloaded = E._free_gpu(4000, wait=1)
+            self.assertNotIn("chat", E.POOL.runners)
+            self.assertIn("other", E.POOL.runners)
+        idle.stop.assert_called_once()
+        busy.stop.assert_not_called()
+        self.assertEqual((free, unloaded), (9000, True))
+
+    def test_a_card_still_short_offloads_from_the_first_try(self):
+        with mock.patch.dict(E.POOL.runners, {}, clear=True):
+            _png, info = self._draw(free=1500)
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("--offload-to-cpu", self.calls[0])
+        self.assertTrue(info["offloaded"])
+
+    def test_the_need_grows_with_the_picture(self):
+        f = os.path.join(self.tmp, "w")
+        with open(f, "wb") as fh:
+            fh.write(b"x" * (2 << 20))
+        self.assertLess(E.image_need_mib({"model": f}, 512, 512), E.image_need_mib({"model": f}, 1024, 1024))
+        self.assertEqual(E.image_need_mib({"model": f, "gone": f + "x"}, 1024, 1024), 2 + 1024 + 2048)
+
+    def test_windows_nvidia_takes_the_cuda_build_until_it_fails(self):
+        with mock.patch.object(E, "SD_HOME", self.tmp), \
+                mock.patch.object(E, "SD_CUDA_FAILED", os.path.join(self.tmp, "cuda-failed")), \
+                mock.patch.object(E.os, "name", "nt"), mock.patch.object(E.sys, "platform", "win32"), \
+                mock.patch.object(E, "on_wsl", return_value=False), \
+                mock.patch.dict(os.environ, {"GNOC_IMAGE_BUILD": ""}):
+            with mock.patch.object(E, "gpu", return_value=("nvidia", 16 << 30)):
+                self.assertEqual(E._sd_wanted(), "win-cuda12-x64")
+                with open(os.path.join(self.tmp, "cuda-failed"), "w") as f:
+                    f.write("x")
+                self.assertEqual(E._sd_wanted(), "win-vulkan-x64")
+            with mock.patch.object(E, "gpu", return_value=("amd", 16 << 30)):
+                self.assertEqual(E._sd_wanted(), "win-vulkan-x64")
+            with mock.patch.object(E, "gpu", return_value=("", 0)):
+                self.assertEqual(E._sd_wanted(), "win-cpu-x64")
+            with mock.patch.dict(os.environ, {"GNOC_IMAGE_BUILD": "cpu"}):
+                self.assertEqual(E._sd_wanted(), "win-cpu-x64")
+
+    def test_linux_nvidia_stays_on_vulkan(self):
+        with mock.patch.object(E.sys, "platform", "linux"), mock.patch.object(E.os, "name", "posix"), \
+                mock.patch.object(E, "on_wsl", return_value=False), \
+                mock.patch.object(E, "gpu", return_value=("nvidia", 16 << 30)), \
+                mock.patch.dict(os.environ, {"GNOC_IMAGE_BUILD": ""}):
+            self.assertEqual(E._sd_wanted(), r"Linux-Ubuntu-(\d+\.\d+)-x86_64-vulkan")
+
+    def test_an_installed_vulkan_build_is_stale_on_windows_nvidia(self):
+        with mock.patch.object(E, "SD_HOME", self.tmp), \
+                mock.patch.object(E, "SD_CUDA_FAILED", os.path.join(self.tmp, "cuda-failed")), \
+                mock.patch.object(E.os, "name", "nt"), mock.patch.object(E.sys, "platform", "win32"), \
+                mock.patch.object(E, "gpu", return_value=("nvidia", 16 << 30)), \
+                mock.patch.dict(os.environ, {"GNOC_IMAGE_BUILD": ""}):
+            self.assertFalse(E.sd_build_stale())          # nothing installed: the first picture installs it
+            with open(os.path.join(self.tmp, "current.json"), "w") as f:
+                json.dump({"asset": "sd-master-abc-bin-win-vulkan-x64.zip"}, f)
+            self.assertTrue(E.sd_build_stale())
+            with open(os.path.join(self.tmp, "current.json"), "w") as f:
+                json.dump({"asset": "sd-master-abc-bin-win-cuda12-x64.zip"}, f)
+            self.assertFalse(E.sd_build_stale())
+
+    def test_the_cuda_install_puts_the_runtime_beside_sd_cli(self):
+        rels = [{"tag_name": "master-9-abc", "assets": [
+            {"name": "sd-master-abc-bin-win-vulkan-x64.zip", "browser_download_url": "https://x/v", "size": 1},
+            {"name": "sd-master-abc-bin-win-cuda12-x64.zip", "browser_download_url": "https://x/c", "size": 1},
+            {"name": "cudart-sd-bin-win-cu12-x64.zip", "browser_download_url": "https://x/r", "size": 1}]}]
+
+        def unpack(arc, dest, label):
+            os.makedirs(dest, exist_ok=True)
+            names = ["cudart64_12.dll", "cublas64_12.dll"] if label.startswith("cudart") else ["sd-cli.exe"]
+            for n in names:
+                open(os.path.join(dest, n), "w").close()
+        fetched = []
+        with mock.patch.object(E, "SD_HOME", self.tmp), mock.patch.object(E.os, "name", "nt"), \
+                mock.patch.object(E, "_sd_wanted", return_value="win-cuda12-x64"), \
+                mock.patch.object(E, "_json", return_value=rels), \
+                mock.patch.object(E, "fetch", side_effect=lambda url, dest, *a, **k: fetched.append(url) or
+                                  open(dest, "w").close()), \
+                mock.patch.object(E, "_unpack", side_effect=unpack):
+            os.makedirs(os.path.join(self.tmp, "master-8-old"))
+            got = E.install_sd()
+            exe_dir = os.path.dirname(got["exe"])
+            self.assertEqual(fetched, ["https://x/c", "https://x/r"])
+            self.assertTrue(os.path.isfile(os.path.join(exe_dir, "cudart64_12.dll")))
+            self.assertIn("cuda12", E.sd_build()["asset"])
+            self.assertFalse(os.path.isdir(os.path.join(self.tmp, "master-8-old")))   # the replaced build went
+
+    def test_a_cuda_build_without_a_cuda_runtime_archive_is_refused(self):
+        rels = [{"tag_name": "t", "assets": [
+            {"name": "sd-master-abc-bin-win-cuda12-x64.zip", "browser_download_url": "https://x/c", "size": 1}]}]
+        with mock.patch.object(E, "SD_HOME", self.tmp), mock.patch.object(E.os, "name", "nt"), \
+                mock.patch.object(E, "_sd_wanted", return_value="win-cuda12-x64"), \
+                mock.patch.object(E, "_json", return_value=rels), \
+                mock.patch.object(E, "fetch", side_effect=lambda url, dest, *a, **k: open(dest, "w").close()), \
+                mock.patch.object(E, "_unpack", side_effect=lambda arc, d, label: os.makedirs(d, exist_ok=True) or
+                                  open(os.path.join(d, "sd-cli.exe"), "w").close()):
+            with self.assertRaises(E.EngineError):
+                E.install_sd()
+
+    def test_a_cuda_build_that_cannot_reach_the_card_is_marked_for_vulkan(self):
+        with open(os.path.join(self.tmp, "current.json"), "w") as f:
+            json.dump({"asset": "sd-master-abc-bin-win-cuda12-x64.zip"}, f)
+        self.output = "ggml_cuda_init: failed to initialize CUDA: CUDA driver version is insufficient"
+        with mock.patch.object(E, "SD_CUDA_FAILED", os.path.join(self.tmp, "cuda-failed")), \
+                mock.patch.object(E, "sd_build_stale", return_value=False):
+            self._draw()
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "cuda-failed")))
+
+    def test_a_lora_that_did_not_load_redraws_with_full_steps(self):
+        self.output = "[WARN ] Only (0 / 722) LoRA tensors have been applied"
+        _png, info = self._draw()
+        self.assertEqual(len(self.calls), 2)
+        self.assertIn("--lora-model-dir", self.calls[0])
+        self.assertNotIn("--lora-model-dir", self.calls[1])
+        self.assertEqual(info["quality"], "full")
+
+    def test_a_cuda_out_of_memory_is_not_a_reason_to_leave_cuda(self):
+        with open(os.path.join(self.tmp, "current.json"), "w") as f:
+            json.dump({"asset": "sd-master-abc-bin-win-cuda12-x64.zip"}, f)
+        self.output = "CUDA error: out of memory"
+        with mock.patch.object(E, "SD_CUDA_FAILED", os.path.join(self.tmp, "cuda-failed")), \
+                mock.patch.object(E, "sd_build_stale", return_value=False):
+            self._draw()
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "cuda-failed")))
+
+    def test_a_failed_build_replacement_keeps_the_old_one(self):
+        said = []
+        with mock.patch.object(E, "sd_path", return_value="/x/sd-cli"), \
+                mock.patch.object(E, "sd_build_stale", return_value=True), \
+                mock.patch.object(E, "install_sd", side_effect=E.EngineError("offline", 502)):
+            self.assertEqual(E._sd_ensure(said.append, None), "/x/sd-cli")
+        self.assertIn("kept the installed build", said[-1]["status"])
+
+    def test_sd_supports_reads_help_once_and_matches_whole_words(self):
+        E._SD_HELP.pop("/x/sd-help", None)
+        helptext = "  --scheduler  one of [discrete, karras, sgm_uniform, simple]\n  --lora-model-dir <string>\n"
+        with mock.patch.object(E.subprocess, "run", return_value=mock.Mock(stdout=helptext, stderr="")) as run:
+            self.assertTrue(E.sd_supports("/x/sd-help", "sgm_uniform"))
+            self.assertTrue(E.sd_supports("/x/sd-help", "--lora-model-dir"))
+            self.assertFalse(E.sd_supports("/x/sd-help", "--lora"))
+            self.assertFalse(E.sd_supports("/x/sd-help", "uniform"))
+        self.assertEqual(run.call_count, 1)
+        self.assertFalse(E.sd_supports(None, "--steps"))
+        E._SD_HELP.pop("/x/sd-help", None)
+
+    def test_the_cli_keeps_option_values_out_of_the_prompt(self):
+        seen = {}
+
+        def fake(prompt, *a, **k):
+            seen["prompt"], seen["quality"] = prompt, a[-1] if a else None
+            return b"\x89PNG", {"label": "x", "width": 1, "height": 1, "seconds": 0}
+        out = os.path.join(self.tmp, "o.png")
+        with mock.patch.object(E, "running", return_value=False), mock.patch.object(E, "make_image", side_effect=fake):
+            E.main(["image", "a", "cat", "--model", "sdxl", "--quality", "full", "-o", out])
+        self.assertEqual((seen["prompt"], seen["quality"]), ("a cat", "full"))
 
 
 class ImageClientFallback20261123(unittest.TestCase):

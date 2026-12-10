@@ -22,6 +22,19 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 - When every call written as text is to a tool a loop breaker switched off, gnoc no longer asks the model to
   make it again, and the answer says why nothing ran.
 
+### Faster pictures
+
+- Pictures draw with a speed-up LoRA by default: SDXL-Lightning (8 steps) on SDXL and LCM-LoRA (6 steps) on
+  Stable Diffusion 1.5, one pass a step instead of 25 steps of two. The LoRA (394 MB for SDXL, 135 MB for SD 1.5)
+  downloads with the first picture. `GNOC_IMAGE_QUALITY=full` (or `gnoc engine image --quality full`) draws the
+  old way.
+- On Windows with an NVIDIA card the engine runs stable-diffusion.cpp's CUDA build instead of Vulkan, and switches
+  back to Vulkan by itself if the card or driver cannot run it. `GNOC_IMAGE_BUILD` picks one by hand.
+- The chat model stays loaded while a picture is drawn when the card has room for both, so the next answer does not
+  wait for it to load again. When the card is still short, the picture starts in low-memory mode at once instead
+  of failing first.
+- `gnoc engine image "a cat" --model sdxl` no longer draws "a cat sdxl".
+
 ### Big models: GPU first, then RAM, said plainly
 
 - The engine now reports where a loaded model really is: `gnoc engine ps` and status show "9.0 GB on the GPU,

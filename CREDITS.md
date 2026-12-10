@@ -37,6 +37,8 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
   markdown with copyable code, approval cards with coloured diffs, settings, shortcuts. See `docs/plans/gui-redesign.md`.
 - gnoc code 0.9.2 support (`claude/huihui-starting-model`, 2026-12-10): the big starting model where it fits, and a
   `team` arrangement in settings.json. See `docs/plans/gnoc-code-092-support.md`.
+- Faster pictures (`claude/image-speed`, 2026-12-10): speed-up LoRAs, the CUDA build on Windows NVIDIA, and the
+  chat model kept loaded when the card has room. See `docs/plans/image-speed.md`.
 
 Design ideas for the Hermes-parity work were taken from the documentation and source of Nous Research's Hermes
 Agent (MIT). No Hermes code was copied.
