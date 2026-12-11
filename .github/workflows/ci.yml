@@ -43,7 +43,7 @@ jobs:
     # Advisory on macOS until the suite is ported: the first full run there (2026-11-29, #8) failed ~30
     # Linux-assumption tests in its first 15% and then hung until the job timeout. Linux is the gate; the
     # macOS row still runs and reports, it just cannot block a merge or a release.
-    timeout-minutes: ${{ (startsWith(matrix.os, 'macos') || startsWith(matrix.os, 'windows')) && 30 || 75 }}
+    timeout-minutes: ${{ (startsWith(matrix.os, 'macos') || startsWith(matrix.os, 'windows')) && 60 || 75 }}
     continue-on-error: ${{ startsWith(matrix.os, 'macos') || startsWith(matrix.os, 'windows') }}
     strategy:
       fail-fast: false
@@ -78,7 +78,8 @@ jobs:
         run: |
           export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
           # Windows (advisory): a test module that assumes Linux at import must not stop the rest from running
-          python -m pytest -q -p no:cacheprovider ${{ startsWith(matrix.os, 'windows') && '--continue-on-collection-errors' || '' }}
+          if [ "$RUNNER_OS" != Linux ]; then python -m pip install pytest-timeout==2.4.0; fi
+          python -m pytest -p no:cacheprovider ${{ runner.os != 'Linux' && format('-v -rfE --timeout=90 --timeout-method={0}', runner.os == 'Windows' && 'thread' || 'signal') || '-q' }} ${{ startsWith(matrix.os, 'windows') && '--continue-on-collection-errors' || '' }}
 
   windows:
     name: Native Windows (install, CLI, window)
