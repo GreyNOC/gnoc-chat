@@ -280,6 +280,14 @@ NO_CONTACTS = ("contact details (address, phone, email): not collected; osint lo
                "none of these come from this lookup")
 
 
+# ownership tokens, not every key=value record: v=spf1 is a mail policy, and the note would be noise on it
+_VERIFY = re.compile(r"verification|verify|^\"?(?:MS|docusign|atlassian|stripe)[=-]", re.I)
+
+
+def _dns_cap(rtype):
+    return 30 if rtype == "TXT" else 12
+
+
 def render(res, max_names=40):
     """Short lines for the model. Values come from outside services (a TXT record is whatever the owner typed),
     so the caller fences this as untrusted text."""
@@ -294,9 +302,16 @@ def render(res, max_names=40):
             continue
         data = part["data"]
         if p == "dns":
+            # 8 a type hid 9 of google.com's TXT records ("plus 9 more that were truncated", drive 2026-12-10):
+            # TXT is where the answer to "anything interesting" lives, so it gets room; the report has every value
             lines.append(f"- dns [{part['source']}]: " + ("; ".join(
-                f"{k} " + ", ".join(v[:8]) + (f" (+{len(v) - 8})" if len(v) > 8 else "") for k, v in data.items())
-                or "no records (the name may not exist)"))
+                f"{k} " + ", ".join(v[:_dns_cap(k)]) + (f" (+{len(v) - _dns_cap(k)})" if len(v) > _dns_cap(k) else "")
+                for k, v in data.items()) or "no records (the name may not exist)"))
+            if any(_VERIFY.search(t) for t in data.get("TXT", ())):
+                # the model read "docusign=..." as DocuSign needing google.com's permission and guessed what each
+                # vendor was; what such a record proves is narrow, and saying so here keeps the answer to it
+                lines.append("  (a TXT record such as name-verification=... or MS=... means the domain's owner proved "
+                             "control of the domain to that service; it does not say how the service is used)")
         elif p == "rdap":
             if not data:
                 lines.append(f"- registration [{part['source']}]: the registry has no RDAP record for it")

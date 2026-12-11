@@ -206,6 +206,27 @@ class ItFindsDomainsNotPeople(unittest.TestCase):
             self.assertIn("NO phone, push or EMAIL", gnoc_modes.defend_rule_for(q) or "", q)
 
 
+class TheDnsAnswer(unittest.TestCase):
+    """OSINT drive 2026-12-10, "anything interesting in the TXT records for google.com?": 8 values a type hid 9
+    records, and the model read verification records as vendors needing google.com's permission."""
+
+    def _res(self, txt):
+        return {"domain": "acme.com", "at": "t", "parts": {"dns": {
+            "ok": True, "source": "cloudflare-dns.com", "at": "t", "data": {"A": ["192.0.2.1"], "TXT": txt}}}}
+
+    def test_txt_records_are_not_cut_at_eight(self):
+        txt = [f'"token-{i}"' for i in range(17)]
+        text = O.render(self._res(txt))
+        self.assertIn('"token-16"', text)
+        self.assertNotIn("(+", text)
+        many = O.render(self._res([f'"t{i}"' for i in range(40)]))
+        self.assertIn("(+10)", many, "past the cap it still says how many it left out")
+
+    def test_a_verification_record_says_what_it_proves(self):
+        self.assertIn("proved control", O.render(self._res(['"MS=ms123"', '"apple-domain-verification=x"'])))
+        self.assertNotIn("proved control", O.render(self._res(['"v=spf1 -all"'])), "a mail policy is not a token")
+
+
 class TheTool(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="gnoc-osint-")
