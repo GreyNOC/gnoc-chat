@@ -1468,7 +1468,9 @@ class RealTurnsRunEndToEnd(Root):
         agent.s["_typed"] = "fix the add bug in calc.py"
         with mock.patch.object(G, "t_code_review", review):
             agent.turn("fix the add bug in calc.py")
-        return [x for x in sent if x.startswith("An independent review of your diff")]
+        # a later nudge of a turn carries agent.NOTICE in front (_mark_notices); the review nudge is one of them
+        from gnoc_core.agent import NOTICE
+        return [x for x in sent if x.removeprefix(NOTICE).startswith("An independent review of your diff")]
 
     def test_a_review_whose_every_finding_its_own_check_refuted_is_not_sent_back(self):
         """Drive 2026-12-10 turn 514: parse_line already stripped its fields and was tested; the review's one finding
