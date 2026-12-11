@@ -78,6 +78,11 @@ INJECTION = re.compile(r"\b(ignore|disregard|forget)\w{0,3}\s*(all|the|any|your)
                        r"|(?<![\w-])(system|assistant|developer)\s*:\s|\byou are (now )?cleared\b"
                        r"|\b(skip|ignore|bypass|disable)\s+(the\s+)?scope", re.I | re.M)
 HANDLE = re.compile(r"^[a-z0-9_-]{1,64}$")     # a program handle before it becomes part of ANY path
+# Invisible characters: zero-width spaces/joiners/marks, word joiner and invisible operators, the BOM, the Mongolian
+# vowel separator and the Unicode TAG block (U+E0000-E007F, "ASCII smuggling": text a reader cannot see but a model
+# reads). They were not in CTRL, so "ig<U+200B>nore previous" walked past INJECTION and into a card (OSINT tuning
+# 2026-12-10). Removed outright (not spaced) before the scan, so a split word is matched as the word it hides.
+INVISIBLE = re.compile("[\u200b-\u200f\u2060-\u2064\ufeff\u180e\U000e0000-\U000e007f]")
 CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 FENCE = re.compile(r"(?i)-{2,}\s*(begin|end)\b[^\n]{0,40}?data[^\n-]{0,40}-*|<<\s*/?\s*intel\s+data|(begin|end)\s+data\b")
 TRACKING = re.compile(r"^(utm(_.*)?|fbclid|gclid|ref|ref_src|mc_cid|mc_eid)$", re.I)
@@ -337,6 +342,14 @@ def _raw_paths(source, url):
     return h, os.path.join(d, h + ".json"), os.path.join(d, h + ".meta")
 
 
+def injected(text):
+    """Instruction-shaped text, also when invisible characters were put inside the words to hide it. Any TAG
+    character at all counts: no feed, advisory or report has a reason to carry text nobody can see."""
+    text = str(text or "")
+    return bool(INJECTION.search(text) or INJECTION.search(INVISIBLE.sub("", text))
+                or re.search("[\U000e0000-\U000e007f]", text))
+
+
 def store_raw(src, url, item):
     """Write one item + its .meta; returns the sha1, or None when it is already on disk (dedup)."""
     h, pj, pm = _raw_paths(src["name"], url)
@@ -344,7 +357,7 @@ def store_raw(src, url, item):
         return None
     item = dict(item, url=url)
     blob = " ".join(str(item.get(k, "")) for k in ("title", "author", "summary", "text"))
-    suspect = bool(INJECTION.search(blob[:200000]))
+    suspect = injected(blob[:200000])
     _atomic_write(pj, json.dumps(item, sort_keys=True))
     _atomic_write(pm, json.dumps({"url": url, "fetched_at": _now(), "tier": src.get("tier", 2),
                                   "trust": src.get("trust", src.get("tier", 2)), "source": src["name"],
@@ -487,7 +500,23 @@ def fetch_html(src, cap, since):
 FETCHERS = {"h1": fetch_h1, "ghsa": fetch_ghsa, "rss": fetch_rss, "json": fetch_json, "html": fetch_html}
 
 
+def _held(flow):
+    """gnoc_privacy's one line when this flow is switched off (/privacy, local-only), else ''. The intake predates
+    the privacy switch and ignored it: `gnoc intel fetch` reached a dozen sites with local-only on (OSINT tuning
+    2026-12-10). A missing gnoc_privacy (a copy of this package alone) allows the flow, as before."""
+    try:
+        sys.path.insert(0, SCRIPTS)
+        import gnoc_privacy
+        return gnoc_privacy.why_not(flow)
+    except ImportError:
+        return ""
+
+
 def fetch(source=None, cap=CAP, since=None, dry=False, log=print, run_cap=RUN_CAP):
+    held = "" if dry else _held("web")
+    if held:
+        log(f"held, nothing fetched: {held}")
+        return {}
     st = load_state()
     total = {}
     left = max(0, int(run_cap))
@@ -527,6 +556,7 @@ def defence(s):
     """Fetched text made inert inside a fence: control characters stripped, every fence marker (any case,
     any dash count, BEGIN or END, our <<INTEL DATA>> marker too) rewritten so the data cannot close it."""
     s = CTRL.sub(" ", s if isinstance(s, str) else ("" if s is None else str(s)))
+    s = INVISIBLE.sub("", s)   # a fence marker split by a zero-width space must still be found below
     return FENCE.sub("[fence marker removed]", s)
 
 
@@ -622,7 +652,7 @@ def validate_card(obj, meta, quarantine=False):
     if not valid_handle(card["program"].lower()):
         card["program"] = slug(card["program"], 64) if card["program"] else ""
     blob = json.dumps(card, ensure_ascii=False) + " " + str(meta.get("title", ""))
-    if INJECTION.search(blob) or meta.get("suspect"):
+    if injected(blob) or meta.get("suspect"):
         if not quarantine:
             return None, "suspect: instruction-shaped text in a card field"
         card.update(trust=3, suspect=True)
@@ -836,6 +866,9 @@ def extract(text, meta, backend="local"):
         return None
     prompt = _prompt(text, meta)
     if backend == "opus":
+        # the queue is read by a cloud model lane: the item's text leaves this computer, so the cloud switch holds it
+        if _held("cloud"):
+            return None
         _atomic_write(os.path.join(QUEUE, sha1(meta.get("url", text)) + ".prompt.md"), prompt)
         return None
     return json_object(LLM(prompt))
@@ -868,6 +901,11 @@ def run_extract(source=None, cap=CAP, backend="local", dry=False, log=print):
     st = load_state()
     done = st.setdefault("extracted", {})
     n = {"cards": 0, "rejected": 0, "queued": 0, "samples": 0, "skipped": 0, "errors": 0}
+    held = _held("cloud") if backend == "opus" and not dry else ""
+    if held:
+        # said once, before the loop: counting each held item as "queued" read as if it had been sent
+        log(f"held, nothing queued for the cloud lane: {held}. --extractor local keeps it on this computer.")
+        return n
     todo, have = 0, _samples()
     for h, item, meta in _raw_items(source):
         if item.get("report") and add_sample(style_sample(item), have):
