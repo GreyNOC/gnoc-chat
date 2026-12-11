@@ -33,6 +33,19 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 - When every call written as text is to a tool a loop breaker switched off, gnoc no longer asks the model to
   make it again, and the answer says why nothing ran.
 
+### A defend run on Windows that looped
+
+- A command naming `$HOME` no longer fails with "bad escape \U" on Windows. The secret check put the home folder
+  into a regular-expression replacement, where `C:\Users` is read as an escape.
+- bg asked for a name that was never started now says nothing was started in the background in this chat,
+  instead of only "no background process named ...".
+- gnoc's own nudges inside a turn (the tools-off guard, the step limit, the retries) are marked as gnoc notices
+  before they reach the model, so a model no longer answers one as if the user had written it. The tools-off
+  guard is written in the third person.
+- A reply that is cut because the model started repeating itself is no longer shown as the answer. The model is
+  asked once more, with tools and thinking off, for the answer alone. If it loops again, the turn ends on a plain
+  line saying so.
+
 ### Faster pictures
 
 - Pictures draw with a speed-up LoRA by default: SDXL-Lightning (8 steps) on SDXL and LCM-LoRA (6 steps) on
