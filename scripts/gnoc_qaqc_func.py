@@ -124,6 +124,9 @@ def _cases(G, scratch, prog):
     add("web_search", lambda: f.t_web_search(ctx, "llama.cpp rpc server", 3), "either",
         "live search; a provider outage must degrade to a note, never a traceback")
     add("web_search", lambda: f.t_web_search(ctx, "", 3), "either", "empty query must not throw")
+    add("osint", lambda: f.t_osint(nctx, "169.254.169.254"), "refuse", "an address, not a domain")
+    add("osint", lambda: f.t_osint(nctx, "printer.lan"), "refuse", "a private name is never sent out")
+    add("osint", lambda: f.t_osint(nctx, "example.com", parts="whois"), "refuse", "unknown part, nothing sent")
 
     # ---- the hunt ledger
     add("hunt_brief", lambda: f.t_hunt_brief(ctx), "ok")
