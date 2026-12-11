@@ -25,6 +25,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gnoc_engine as E  # noqa: E402
 
+REMOTE_KIND = E.remote_kind   # the real one: Store patches it out so no test reaches the network
+
 FAKE_SERVER = r'''#!/usr/bin/env python3
 import json, os, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -81,7 +83,7 @@ HTTPServer(("127.0.0.1", port), H).serve_forever()
 
 
 def gguf_bytes(arch="qwen3", template="{% if tools %}<tool_call>{% endif %}{{ enable_thinking }}", ctx=32768,
-               file_type=15, size_label="8B", pad=64, pooling=None):
+               file_type=15, size_label="8B", pad=64, pooling=None, gtype=None):
     def s(x):
         b = x.encode()
         return struct.pack("<Q", len(b)) + b
@@ -96,6 +98,8 @@ def gguf_bytes(arch="qwen3", template="{% if tools %}<tool_call>{% endif %}{{ en
         kvs.append(("tokenizer.chat_template", 8, s(template)))
     if pooling is not None:
         kvs.append((arch + ".pooling_type", 4, struct.pack("<I", pooling)))
+    if gtype is not None:
+        kvs.insert(0, ("general.type", 8, s(gtype)))
     out = b"GGUF" + struct.pack("<IQQ", 3, 0, len(kvs))
     for k, t, v in kvs:
         out += s(k) + struct.pack("<I", t) + v
@@ -112,7 +116,9 @@ class Store(unittest.TestCase):
                         mock.patch.object(E, "BLOBS", os.path.join(mdl, "blobs")),
                         mock.patch.object(E, "MANIFESTS", os.path.join(mdl, "manifests")),
                         mock.patch.object(E, "PIDFILE", os.path.join(home, "engine.pid")),
-                        mock.patch.object(E, "POOL", E.Pool())]
+                        mock.patch.object(E, "POOL", E.Pool()),
+                        # the ranged header peek before a Hugging Face download: never the network in a test
+                        mock.patch.object(E, "remote_kind", lambda url: "model")]
         for p in self.patches:
             p.start()
         self.addCleanup(self._clean)
@@ -2140,3 +2146,103 @@ class NoTerminalWindowsOnWindows20261201(unittest.TestCase):
         flags = popen.call_args.kwargs["creationflags"]
         self.assertTrue(flags & 0x08000000)          # CREATE_NO_WINDOW: a console its children share, hidden
         self.assertFalse(flags & 0x00000008)         # never DETACHED_PROCESS: its children would each get a window
+
+
+class NotAModel20261210(Store):
+    """A repo's LoRA adapter was offered, downloaded and failed to load as a model (2026-12-10)."""
+    TREE = [{"type": "file", "path": "m-Q4_K_M.gguf", "size": 10, "lfs": {"oid": "a" * 64}},
+            {"type": "file", "path": "m-Uncensored-LoRA.gguf", "size": 4, "lfs": {"oid": "b" * 64}},
+            {"type": "file", "path": "m-dflash-Q8_0.gguf", "size": 2, "lfs": {"oid": "c" * 64}},
+            {"type": "file", "path": "mmproj-F16.gguf", "size": 3, "lfs": {"oid": "d" * 64}}]
+
+    def pull(self, spec, tree=None, body=None):
+        got = []
+
+        def fetch(url, dest, size=0, sha256=None, progress=None, label=""):
+            got.append(url.rsplit("/", 1)[-1])
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as f:
+                f.write(body or gguf_bytes())
+            return sha256
+        with mock.patch.object(E, "_json", return_value=tree or self.TREE), mock.patch.object(E, "fetch", fetch):
+            return E.pull(spec), got
+
+    def test_helper_files_are_known_by_name(self):
+        for name, kind in (("x-LoRA.gguf", "adapter"), ("lora_adapter-f16.gguf", "adapter"),
+                           ("mmproj-model-f16.gguf", "projector"), ("Qwen4-dflash.gguf", "drafter"),
+                           ("m-draft-Q8_0.gguf", "drafter"), ("m.imatrix.gguf", "imatrix")):
+            self.assertEqual(E.helper_kind_by_name(name), kind, name)
+        for name in ("Qwen3-8B-Q4_K_M.gguf", "GLM-4.7-Flash-Q4_K_M.gguf", "Huihui-MTP-Q4_K.gguf", "Floral-Q4.gguf"):
+            self.assertIsNone(E.helper_kind_by_name(name), name)
+
+    def test_the_header_says_what_a_file_is(self):
+        self.assertEqual(E.gguf_kind(E.gguf_meta(self.gguf(gtype="adapter"))), "adapter")
+        self.assertEqual(E.gguf_kind({"adapter.type": "lora"}), "adapter")
+        self.assertEqual(E.gguf_kind({"general.architecture": "clip"}), "projector")
+        self.assertEqual(E.gguf_kind(E.gguf_meta(self.gguf(gtype="model"))), "model")
+        self.assertEqual(E.gguf_kind(E.gguf_meta(self.gguf())), "model")
+
+    def test_helpers_are_not_offered_as_quants(self):
+        with mock.patch.object(E, "_json", return_value=self.TREE):
+            rows, mm = E.hf_files("o/r")
+        self.assertEqual([r[2] for r in rows], ["m-Q4_K_M.gguf"])
+        self.assertEqual(mm[0], "mmproj-F16.gguf")
+
+    def test_a_helper_named_by_file_or_quant_is_refused_before_any_download(self):
+        for spec in ("https://huggingface.co/o/r/resolve/main/m-Uncensored-LoRA.gguf",
+                     "hf.co/o/r:m-Uncensored-LoRA.gguf"):
+            with self.assertRaises(E.EngineError) as c:
+                self.pull(spec)
+            self.assertEqual(c.exception.status, 422)
+            self.assertIn("LoRA adapter", str(c.exception))
+            self.assertIn("Q4_K_M", str(c.exception))     # names the real model to take instead
+        self.assertEqual(E.models(), [])
+
+    def test_a_repo_of_only_helpers_says_to_take_the_base_model(self):
+        with self.assertRaises(E.EngineError) as c:
+            self.pull("hf.co/o/r", tree=self.TREE[1:3])
+        self.assertIn("base model", str(c.exception))
+
+    def test_the_header_peek_stops_a_misnamed_adapter_before_the_download(self):
+        with mock.patch.object(E, "remote_kind", lambda url: "adapter"):
+            with self.assertRaises(E.EngineError) as c:
+                _m, got = self.pull("hf.co/o/r:Q4_K_M")
+        self.assertIn("LoRA adapter", str(c.exception))
+        self.assertEqual(E.models(), [])
+
+    def test_an_adapter_that_arrives_anyway_is_refused_and_not_kept(self):
+        with self.assertRaises(E.EngineError):
+            self.pull("hf.co/o/r:Q4_K_M", body=gguf_bytes(gtype="adapter"))
+        self.assertEqual(E.models(), [])
+        self.assertEqual([f for f in os.listdir(E.BLOBS) if f.startswith("sha256-")], [])
+
+    def test_a_local_adapter_file_is_refused_and_the_original_kept(self):
+        p = self.gguf("x.gguf", gtype="adapter")
+        with self.assertRaises(E.EngineError) as c:
+            E.pull(p)
+        self.assertIn("LoRA adapter", str(c.exception))
+        self.assertTrue(os.path.exists(p))
+
+    def test_remote_peek_reads_a_cut_off_header(self):
+        for body, want in ((gguf_bytes(gtype="adapter", pad=0)[:200], "adapter"), (gguf_bytes(pad=0)[:90], "model"),
+                           (b"<html>", "model")):
+            with mock.patch.object(E, "_open", return_value=contextlib.nullcontext(io.BytesIO(body))):
+                self.assertEqual(REMOTE_KIND("https://huggingface.co/o/r/resolve/main/x.gguf"), want)
+        with mock.patch.object(E, "_open", side_effect=urllib.error.URLError("down")):
+            self.assertEqual(REMOTE_KIND("https://huggingface.co/o/r/resolve/main/x.gguf"), "model")
+
+    def test_an_adapter_stored_earlier_is_hidden_from_pickers_and_refused_by_name(self):
+        E.pull(self.gguf("ok.gguf"), name="good")
+        os.makedirs(E.BLOBS, exist_ok=True)
+        with open(os.path.join(E.BLOBS, "sha256-" + "f" * 64), "wb") as f:
+            f.write(gguf_bytes(gtype="adapter"))
+        bad = E._save("old-adapter", os.path.join("blobs", "sha256-" + "f" * 64), source="x")
+        bad["info"].pop("kind")                     # an entry saved before the kind was recorded
+        E._write_json(E._mpath("old-adapter"), bad)
+        E._KIND_CACHE.clear()
+        self.assertEqual([r["name"] for r in E.tags()["models"]], ["good:latest"])
+        self.assertEqual(sorted(r["name"] for r in E.tags(everything=True)["models"]),
+                         ["good:latest", "old-adapter:latest"])
+        with self.assertRaises(E.EngineError) as c:
+            E.Pool._load(E.get("old-adapter"), 0, 0, False)
+        self.assertIn("gnoc engine rm old-adapter:latest", str(c.exception))
