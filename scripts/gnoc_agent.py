@@ -1220,6 +1220,17 @@ from gnoc_tools.media import (  # noqa: E402,F401
     _vision_model, _image_sanity, _image_vision, _read_reference, _seek_references, _counts,
     count_mismatch, _size_from_brief, _looks_like_brief, t_generate_image
 )
+import gnoc_tools.osint as _osint_tool  # noqa: E402  (passive domain lookups and the OSINT report)
+
+
+def t_osint(ctx, domain, action="lookup", parts=None):
+    # the facade passes its dependencies in (AGENTS.md: the new module takes them explicitly); STATE.ws is read at
+    # call time because /cd-style workspace switches move it
+    import gnoc_privacy
+    return _osint_tool.t_osint(ctx, domain, action, parts, ws=STATE.ws, secrets=gnoc_secrets, comms=gnoc_comms,
+                               taint=taint, intel=gnoc_learn.intel_recall, why_not=gnoc_privacy.why_not)
+
+
 from gnoc_tools.net import (  # noqa: E402,F401
     valid_handle, _program_gate, _destructive_gate, _apply_carrier, _leak_check, _capture,
     _econ_budget, _budget_alternatives, _url_host, _mark_host_down, _host_down_note, _send,
@@ -1595,6 +1606,15 @@ TOOLS = {
         "prior art for a dedup ('site:hackerone.com <program> <endpoint>'). Returns titles + URLs only: "
         "web_fetch the one that matters. For OUR past work use hunt_search / dedup.",
         {"query": S, "n": I}, ("query",)), None),
+    "osint": (t_osint, _fn(
+        "osint", "Passive facts about a DOMAIN, from public services only (nothing is sent to the domain itself): "
+        "DNS records, registration (registrar, created, expires, nameservers), names seen in certificate-"
+        "transparency logs (its subdomains) and the web archive's first and last capture. Use it for 'who runs / "
+        "what is / how old is <domain>' instead of guessing. action=report also writes report.md + report.json "
+        "the user can /download. Domains only: never a person, never an IP address.",
+        {"domain": S, "action": {"type": "string", "enum": ["lookup", "report"]},
+         "parts": {"type": "string", "description": "comma list of dns,rdap,ct,wayback; default all"}},
+        ("domain",)), None),
     "burp_check": (t_burp_check, _fn(
         "burp_check", "Are these raw captures in Burp's Proxy history? Every decisive leg of a filing needs raw "
         "Burp request/response panels taken from Proxy history; this says which legs still need re-sending "
@@ -2081,7 +2101,7 @@ if gnoc_compat.IS_WINDOWS:
 # Each one answers with what to configure when its service is not set up on this machine.
 WORKER_TOOLS = ("read_file", "list_dir", "grep", "find_file",  # find_file: a worker locating a file by name
                 "hunt_search", "dedup", "pay_check", "http_request", "graphql", "probe_matrix", "race",
-                "oast", "web_search", "web_fetch", "identities", "js_mine", "decode", "sast", "find_symbol",
+                "oast", "web_search", "web_fetch", "osint", "identities", "js_mine", "decode", "sast", "find_symbol",
                 "repo_map", "hunt_brief", "hunt_chains", "hunt_phase", "playbook", "site_status",
                 "graph_overview", "asset", "node")  # the dual graph: workers read it and write facts back
 WORKER_TOOLS += gnoc_oracle.WORKER_SAFE  # ORACLE: commit / verify / status / phase / sweep; escalate stays lead-only
@@ -2165,6 +2185,7 @@ HUNT_TOOLS = {
     "http_request", "graphql", "probe_matrix", "race", "sweep", "browser", "js_mine", "recon", "oast", "decode",
     "web_fetch",
     "web_search", "fingerprint", "burp_panels", "burp_check",
+    "osint",  # passive DNS / registration / certificate names / archive for a host's domain (2026-12-10)
     "host_sweep",  # 2026-11-10 04:10Z: added to TOOLS at 02:5xZ but not here, so two hunt sessions were briefed
                    # to call it and never could; the lead fell back to bash greps over a bundle instead
     "hunt_brief", "hunt_model", "hunt_hypothesis", "hunt_edge", "hunt_chains", "hunt_search", "hypothesize",
@@ -2188,7 +2209,7 @@ CODE_TOOLS = {
     "read_file", "write_file", "edit_file", "apply_patch", "list_dir", "grep", "find_symbol", "repo_map", "bash",
     "find_file", "bg", "typecheck",  # 2026-11-19: find_file was never in the code set; bg / typecheck are new
     "run_tests", "lint", "git", "code_review", "sast", "decode", "delegate", "fan_out", "second_opinion",
-    "claude_worker", "jobs", "web_search", "web_fetch", "http_request", "browser", "change_dir", "set_program",
+    "claude_worker", "jobs", "web_search", "web_fetch", "osint", "http_request", "browser", "change_dir", "set_program",
     "goal", "tasks", "defend", "malware", "gnoc", "hunt_search",
     "plan", "team", "site_status",  # the senior-dev layer: plan panels and parallel specialists belong in repos
     "mcp",  # a code turn may use an MCP server (Burp repeater, a filesystem server) too

@@ -1523,6 +1523,19 @@ def handle_slash(agent, line, legacy):
         else:
             say(green("● ") + "exported " + _rel_home(path)
                 + dim(f"  ({len(agent.s.get('history') or [])} messages)"))
+    elif cmd == "osint":
+        # typed by the user, so it runs without a model turn; the same tool function as the model's, so the same
+        # refusals and the /privacy hold apply (gnoc_tools/osint.py)
+        import gnoc_agent
+        from gnoc_tools import osint as _osint
+        words = rest.split()
+        report = bool(words) and words[0].lower() == "report"
+        target = words[1] if report and len(words) > 1 else (words[0] if words and not report else "")
+        if not target:
+            say(dim("  usage: /osint <domain>  ·  /osint report <domain>   (passive: public services only)"))
+        else:
+            say(dim(f"  looking up {target} (DNS, registration, certificate logs, web archive) ..."))
+            say(_osint.plain(gnoc_agent.t_osint(agent.ctx, target, "report" if report else "lookup")))
     elif cmd == "exit":
         say(dim("  leaving the chat"))
         return "exit"  # the REPL loop reads this and leaves the same way q does

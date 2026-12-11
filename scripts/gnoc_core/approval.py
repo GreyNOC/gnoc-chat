@@ -433,7 +433,8 @@ def _told_not_to(ctx, name, args):
 
 # "no network. what should a good impact statement contain" ran web_search and web_fetch (defense batch 5,
 # 2026-11-23). His "no network" holds every tool that sends traffic off this machine for the turn; reads still run.
-NETWORK_TOOLS = frozenset({"web_search", "web_fetch", "http_request", "graphql", "probe_matrix", "race", "browser", "sweep",
+NETWORK_TOOLS = frozenset({"web_search", "web_fetch", "osint", "http_request", "graphql", "probe_matrix", "race",
+                           "browser", "sweep",
                            "escalate", "host_sweep", "provision", "liveness", "site_redteam", "recon", "scan",
                            "fingerprint", "oast", "js_mine"})
 _NO_NET = re.compile(
@@ -454,7 +455,8 @@ def _offline_hold(ctx, name):
     # his /privacy switches: local-only holds every network tool, "web off" holds web_search/web_fetch (2026-11-24)
     try:
         import gnoc_privacy
-        _flow = "web" if name in ("web_search", "web_fetch") else ""
+        # osint asks public lookup services about a name, the same outbound flow as a web search
+        _flow = "web" if name in ("web_search", "web_fetch", "osint") else ""
         _why = gnoc_privacy.why_not(_flow) if _flow else (
             gnoc_privacy.why_not("web") if gnoc_privacy.local_only() else "")
         if _why:

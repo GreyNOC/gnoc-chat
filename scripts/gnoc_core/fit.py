@@ -292,7 +292,8 @@ def turn_tools(small, direct, hunt=False, code=False, general=False, world=False
     if small:
         return []
     if world:
-        return [TOOLS[n][1] for n in ("web_search", "web_fetch") if n in TOOLS]
+        # osint too: "how old is example.com" is world knowledge, and its lookups go to public services only
+        return [TOOLS[n][1] for n in ("web_search", "web_fetch", "osint") if n in TOOLS]
     trim = hunt and os.environ.get("GNOC_HUNT_TOOLS_ALL") != "1"
     ctrim = code and not hunt and os.environ.get("GNOC_CODE_TOOLS_ALL") != "1"
     gtrim = general and not hunt and not ctrim

@@ -9573,7 +9573,9 @@ class DefendAndScanGate20261024(unittest.TestCase):
             # genuine capabilities; a reading turn that names no skill loses one more tool it does not use.
             # 2026-12-09: http_request and browser gained the optional leg= field for the operator-authored
             # exact-host scope exception; one more irrelevant tool is pushed out. The pins above still hold.
-            self.assertLessEqual(len(dropped), 26, f"{query!r} dropped too many: {dropped}")
+            # 2026-12-10: osint (passive domain lookups) joined; a reading turn that names no domain loses two more
+            # tools it does not use. The pins above still hold.
+            self.assertLessEqual(len(dropped), 28, f"{query!r} dropped too many: {dropped}")
 
     def test_core_tools_survive_any_budget(self):
         allt = G.turn_tools(False, False)
@@ -11974,7 +11976,8 @@ class GeneralQuestionsAreAnswered(unittest.TestCase):
 
     def test_a_general_question_gets_only_the_web(self):
         names = {x["function"]["name"] for x in G.turn_tools(False, False, world=True)}
-        self.assertEqual(names, {"web_search", "web_fetch"})
+        # osint joined 2026-12-10: its lookups go to public services only, like a web search
+        self.assertEqual(names, {"web_search", "web_fetch", "osint"})
 
     def test_no_ultra_note_on_a_general_question(self):
         old = G.EFFORT[0]

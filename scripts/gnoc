@@ -5392,6 +5392,7 @@ COMMANDS = ["setup", "privacy", "engine", "pair", "gateway", "split", "chair", "
             "gpus", "soak",  # the agent always advised gpus; soak is the overnight defect battery
             "schedule",  # scheduled tasks: list, and run <id> for the timer (add/rm are typed in the chat)
             "intel",  # INTEL: technique + style intake (scripts/intel/intake.py)
+            "osint",  # passive domain lookups and the OSINT report (scripts/gnoc_tools/osint.py)
             "oracle",  # ORACLE: hash-committed terminal oracles + release phases (scripts/gnoc_oracle.py)
             "company",  # COMPANY: the bots' company, orch-bot as manager (scripts/gnoc_company.py)
             "econ",  # ECON: the proof market (scripts/gnoc_economy.py)
@@ -5604,6 +5605,8 @@ QUICK_HELP = """gnoc chat - a local AI agent for code, security and your own mac
                             with; run <id> is what the timer runs (held approvals are reported, never run)
   gnoc privacy [local-only|web|image-lookup|updates|cloud on|off]   what can leave this computer, and the
                             switch for each (no telemetry, ever); local-only on: nothing leaves it
+  gnoc osint <domain> [--report]   passive facts about a domain from public services (DNS, registration,
+                            certificate-log names, web archive); --report writes report.md + report.json
   gnoc export trajectories --format sharegpt|openai [--since YYYY-MM-DD] [--out PATH]   the chats' tool turns
                             as training data, redacted by default; nothing is uploaded
   gnoc export batch <prompts.jsonl> --out DIR [--workers N]   run prompts headless; anything that needs your
@@ -5670,6 +5673,7 @@ def main(argv):
         # what a /schedule timer runs; add / rm exist only inside the chat, from a typed line
         "schedule": lambda: sys.exit(passthrough([sys.executable, os.path.join(WS, "scripts/gnoc_schedule.py")] + args)),
         "privacy": lambda: print(__import__("gnoc_privacy").command(" ".join(args))),
+        "osint": lambda: sys.exit(__import__("gnoc_tools.osint", fromlist=["cli"]).cli(args, WS)),
         "pair": lambda: sys.exit(do_pair(args)),
         "split": lambda: do_split(args),
         "phone": lambda: do_phone(args),

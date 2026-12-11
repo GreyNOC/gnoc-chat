@@ -35,6 +35,7 @@ def made_files(ctx):
         from gnoc_core.session import _checkpoints
         rows = [r.get("path") for r in _checkpoints(ctx) if r.get("path")]
     rows += list((getattr(ctx, "s", None) or {}).get("_images_made") or [])
+    rows += list((getattr(ctx, "s", None) or {}).get("_reports_made") or [])   # osint(action=report)
     for p in reversed(rows):
         rp = os.path.realpath(os.path.expanduser(str(p)))
         if rp in seen or not os.path.isfile(rp):
