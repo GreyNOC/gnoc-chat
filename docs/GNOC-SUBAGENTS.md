@@ -24,7 +24,11 @@ delegate(tasks=["read src/a.py and ...", "read src/b.py and ...", {"task": "fix 
   `failed`, `cancelled`, `time_limit`, `token_limit`, `step_limit`.
 - A task can be an object: `{"task": ..., "isolated": true, "tokens": 20000, "seconds": 120}`. `tokens` and
   `seconds` can only LOWER the configured budget, never raise it.
-- Every task is validated before any child starts; one bad task refuses the whole call.
+- Every task is validated before any child starts; one bad task refuses the whole call. At most 16 tasks go in
+  one call (`gnoc_subagents.MAX_TASKS`); a longer list is refused whole.
+- `team(brief, members)` members are children too: each takes a pool slot and runs on the read-only toolset
+  under the same token budget and wall, and a call one of them needs approved comes back under
+  `HELD FOR APPROVAL`.
 
 ## The pool
 
@@ -48,7 +52,9 @@ rest wait in the queue. The cap is `GNOC_DELEGATE_CAP`, else `"cap"` in the `"de
 - Its own wall clock (`child_seconds`, default `GNOC_WORKER_WALL` or 210 s; builders 900 s) and token budget
   (`child_tokens`, default 150000). Tokens are counted from the usage the model server reports for each call;
   only a call that reports none is estimated at characters/4. Past either limit the child stops taking steps and
-  writes its digest; that one closing call is allowed past the token budget.
+  writes its digest; that one closing call is allowed past the token budget. It has its own wall (a quarter of the
+  child's, 60 s at least) and is not retried. A child whose model call fails after it has taken steps, or whose
+  closing call fails, hands back the last tool results it saw instead of a bare error.
 - Its tokens are booked on the turn's tally (the footer and `/usage`) as well as its own.
 
 ## What a child can never do

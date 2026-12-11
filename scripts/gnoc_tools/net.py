@@ -1204,7 +1204,11 @@ def t_web_search(ctx, query, n=8):
     except Exception as e:
         return _net_fail("web_search", e)
     if not rows:
-        return note
+        # the model is told plainly that nothing came back and what to do instead: an empty search read as "no such
+        # place", and a small model answered that it did not know what a well-known town was
+        return (f"{note}\nweb_search found nothing to read this time. Do not search the same words again: answer "
+                "from what you already know (say that the web search returned nothing), or try clearly different "
+                "words once.")
     # the note (e.g. "no results, DDG rate-limited") is the only thing that explains an empty page; it used to be
     # dropped whenever rows existed, so a partial answer read as a complete one
     return web_bytes("web_search results", "\n".join(

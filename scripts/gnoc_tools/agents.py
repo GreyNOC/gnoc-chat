@@ -1086,12 +1086,16 @@ def t_team(ctx, brief, members=None):
     or [{"role": "tester", "task": "which suites cover server.js"}]; omitted = picked from the brief.
     Cap is the /reasoning fan-out width."""
     (
-        TEAM_ROLES, TEAM_SYSTEM, _bot_slots, _parallel, _short_model, _team_members,
+        INTERRUPT, TEAM_ROLES, TEAM_SYSTEM, TOOLS, _bot_slots, _cancelled, _parallel, _short_model, _team_members,
         dim, effort, orange, root, run_worker, say,
     ) = bind(
-        "TEAM_ROLES", "TEAM_SYSTEM", "_bot_slots", "_parallel", "_short_model",
+        "INTERRUPT", "TEAM_ROLES", "TEAM_SYSTEM", "TOOLS", "_bot_slots", "_cancelled", "_parallel", "_short_model",
         "_team_members", "dim", "effort", "orange", "root", "run_worker", "say",
     )
+    import gnoc_subagents as SA
+    s = ctx.s if isinstance(getattr(ctx, "s", None), dict) else {}
+    if s.get("_worker"):
+        return SA.child_refusal("team")
     ok, jobs = _team_members(brief, members)
     if not ok:
         return f"bad arguments: {jobs}"
@@ -1103,6 +1107,32 @@ def t_team(ctx, brief, members=None):
                                           + ", ".join(r for r, _ in jobs)))
     repo = root()
     runs = [(i, role, task, slots[i % len(slots)]) for i, (role, task) in enumerate(jobs)]
+    # A team member is a delegated child like any other (docs/GNOC-SUBAGENTS.md): it takes a slot in the one
+    # process-wide pool, runs on the read-only child toolset under the child token budget and wall, and does NOT
+    # inherit the lead's /auto. Before 2026-12-10 the team ran beside the pool on the full worker toolset (graph and
+    # oracle writes, race, oast) with the lead's /auto copied in, so with /auto on a "read-only analyst" could fire
+    # approval-gated probes nobody was asked about, and three team calls in one step ran 3x the configured cap.
+    child_tools = tuple(n for n in SA.CHILD_READ_TOOLS if n in TOOLS)
+    tok_ceiling = SA.child_token_budget()
+    wall = SA.child_seconds(int(os.environ.get("GNOC_WORKER_WALL") or 210))
+
+    def stop():
+        return INTERRUPT.is_set() or _cancelled()
+
+    def member(text, m, h, role, system):
+        requests, usage = [], {"tokens": 0}
+        extra = {"_child": True, "_child_requests": requests, "_child_usage": usage, "_child_budget": tok_ceiling}
+        with SA.POOL.slot(stop) as got:
+            if not got:
+                return None
+            res = run_worker(ctx, text, m, h, f"team {role}", system=system, tool_names=child_tools, extra=extra,
+                             wall=wall)
+        res = res if isinstance(res, str) else str(res)
+        if requests:
+            res += ("\n\nHELD FOR APPROVAL (this member could not approve; run it yourself if it is right, which "
+                    "asks the user):\n" + "\n".join(f"- {r}" for r in requests))
+        return res
+
     funcs = []
     for i, role, task, (m, h) in runs:
         scope = TEAM_ROLES[role]
@@ -1110,8 +1140,7 @@ def t_team(ctx, brief, members=None):
                 + (f"\nYOUR SPECIFIC TASK: {task}" if task else "") + "\n\nWork the brief in your role, in the "
                 "repo shown in your system prompt. Analyse with your tools, then report the senior-level digest.")
         system = TEAM_SYSTEM.format(role=role, repo=repo)
-        funcs.append((lambda t=text, m=m, h=h, r=role, i=i, s=system:
-                      run_worker(ctx, t, m, h, f"team {r}", system=s)))
+        funcs.append((lambda t=text, m=m, h=h, r=role, s=system: member(t, m, h, r, s)))
     got = _parallel(funcs, max_workers=min(len(funcs), 2 * len(slots)))
     out = [f"TEAM OF {len(jobs)} on: {brief[:140]}"]
     for (i, role, task, (m, h)), r in zip(runs, got):
@@ -1165,6 +1194,9 @@ def t_delegate(ctx, task="", worker_note="", isolated=False, tasks=None):
     if not items:
         return ("bad arguments: delegate needs task=<a self-contained job: real paths/hosts and what to report "
                 "back>, or tasks=[...] for several jobs that run at once")
+    if len(items) > SA.MAX_TASKS:
+        return (f"bad arguments: {len(items)} tasks in one call; at most {SA.MAX_TASKS}. Group them into fewer, "
+                "larger self-contained jobs, or delegate the rest in a second call after these report back.")
     if s.get("_walls"):
         # `pip install mypy && mypy ...` waited on approval twice; the lead then delegated "mypy inventory/ tests/"
         # to a worker, which cannot run it either and spent its whole time limit elsewhere (tool drive 2026-11-21)
@@ -1529,7 +1561,9 @@ def run_worker(ctx, task, model=None, host=None, tag="worker", system=None, tool
         # by MON.record, the same numbers the turn's footer adds up, so its tokens are charged to the turn too
         with (MON.tally(usage) if isinstance(usage, dict) else _cl.nullcontext()):
             res = _run_worker(wctx, task, model, host, tag, sid, system=system, tool_names=tool_names, wall=wall)
-        status = "failed" if res.startswith("worker failed") else "done"
+        # the registry (the /agents view and gnoc code's Agents tab) says how the child ended, not just "done"
+        import gnoc_subagents as _SA
+        status = _SA.status_of(res)
         return res
     except KeyboardInterrupt:
         status = "interrupted"
@@ -1571,6 +1605,32 @@ def _book_estimate(mon, model, host, msgs, m):
 
 
 PROBE_TOOLS = frozenset({"http_request", "graphql", "probe_matrix", "race", "sweep", "browser"})
+PARTIAL_RESULTS = 4          # tool results a child hands back when it ends without a digest
+PARTIAL_CHARS = 1500         # characters of each
+
+
+def _partial_work(msgs):
+    """The last few tool results of a child that ended without writing a digest, one block per result, or "". The
+    lead gets what was found instead of a bare error, and can decide what is left to check."""
+    rows = [m for m in msgs if isinstance(m, dict) and m.get("role") == "tool" and str(m.get("content") or "").strip()]
+    out = []
+    for m in rows[-PARTIAL_RESULTS:]:
+        text = str(m.get("content") or "").strip()
+        if len(text) > PARTIAL_CHARS:
+            text = text[:PARTIAL_CHARS] + f" ... [{len(text) - PARTIAL_CHARS} more characters]"
+        out.append(f"- {m.get('tool_name') or 'tool'}: {text}")
+    return "\n".join(out)
+
+
+def _closing_wall(wall):
+    """Seconds the closing digest call may stay silent: a quarter of the child's wall, between 60 s and the tool
+    model-call wall."""
+    from gnoc_core.llm import TOOL_LLM_TIMEOUT
+    try:
+        w = float(wall or os.environ.get("GNOC_WORKER_WALL") or 210)
+    except (TypeError, ValueError):
+        w = 210.0
+    return max(60.0, min(float(TOOL_LLM_TIMEOUT), w / 4))
 
 
 READ_STEPS_BEFORE_PROBE = 4   # D53: tool steps a probe bot may spend reading before it is told to fire
@@ -1653,6 +1713,12 @@ def _run_worker_body(ctx, task, model, host, tag, sid, system=None, tool_names=N
                 _book_estimate(MON, tm, th, msgs, m)
         except Exception as e:
             MON.append(sid, f"model error: {e}")
+            got = _partial_work(msgs)
+            if got:
+                # A slow model (one that spilled out of VRAM) timing out at step 9 threw away eight steps of reads:
+                # the lead got "worker failed: timed out" and redid all of it. What the tools showed comes back too.
+                return (f"worker failed at step {step + 1}: {e}\nWhat its tools showed before that (no digest was "
+                        f"written):\n{got}")
             return f"worker failed: {e}"
         gnoc_hf.touch(tm, th)
         msgs.append(m)
@@ -1707,8 +1773,10 @@ def _run_worker_body(ctx, task, model, host, tag, sid, system=None, tool_names=N
                                                       "the digest now from what your tools showed: found, evidence "
                                                       "paths, what is still unchecked."}]
         before = usage["tokens"] if usage is not None else 0
-        # the one closing call is allowed past a token budget: without it the lead gets raw tool bytes, no digest
-        m = llm_chat(model, host, closing)
+        # the one closing call is allowed past a token budget: without it the lead gets raw tool bytes, no digest.
+        # It has its own short wall and no retry: with the default (a 360 s silence wall, retried once) a child that
+        # had already used its whole wall on a slow model could hold the lead's turn twelve more minutes for it.
+        m = llm_chat(model, host, closing, timeout=_closing_wall(wall), retry=False)
         if usage is not None and usage["tokens"] == before:
             _book_estimate(MON, model, host, closing, m)
         if (m.get("content") or "").strip():
@@ -1718,5 +1786,8 @@ def _run_worker_body(ctx, task, model, host, tag, sid, system=None, tool_names=N
                 ctx.program, sid, task, msgs, m["content"])
     except Exception:   # noqa: BLE001 - fall back to the old partial-work line
         pass
-    return "worker hit its step limit; partial work:\n" + (msgs[-1].get("content") or "") + gnoc_oracle.respawn_tail(
+    # the kind it really hit: a time-limited child whose closing call failed was reported as a STEP limit
+    kind = "token" if out_of_tokens else "time" if out_of_time else "step"
+    partial = _partial_work(msgs) or (msgs[-1].get("content") or "")
+    return f"worker hit its {kind} limit; partial work:\n" + partial + gnoc_oracle.respawn_tail(
         ctx.program, sid, task, msgs, msgs[-1].get("content") or "")  # ORACLE: fresh RESPAWN BRIEF from disk state

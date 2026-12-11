@@ -87,22 +87,65 @@ def fetch(url, in_scope=None):
     return True, f"{r.status_code} {r.url}\n\n{text}"
 
 
-def search(query, n=8):
-    try:
-        r = _get("https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query))
-    except Exception as e:
-        return None, f"search failed: {type(e).__name__}: {e}"
+SEARCH_URL = "https://html.duckduckgo.com/html/"
+# DuckDuckGo answers an automated client it does not trust with a 202 "anomaly" page (a challenge, no results)
+# instead of an error. Read as a results page it gave "no results", and the model then said it did not know what a
+# well-known town was, with nothing telling it the search had been refused.
+_CHALLENGE = re.compile(r"(?i)anomaly-modal|anomaly\.js|challenge-form|unfortunately,? bots use duckduckgo")
+
+
+def _post(url, data, timeout=25):
+    from curl_cffi import requests as creq
+    return creq.post(url, data=data, impersonate="chrome124", timeout=timeout, allow_redirects=False,
+                     headers={"User-Agent": UA, "Referer": SEARCH_URL})
+
+
+def _strip(fragment):
+    return " ".join(html.unescape(re.sub(r"(?s)<[^>]+>", "", fragment)).split())
+
+
+def _results(text, n):
     out = []
     for m in re.finditer(r'(?s)<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>.*?'
-                         r'class="result__snippet"[^>]*>(.*?)</a>', r.text or ""):
+                         r'class="result__snippet"[^>]*>(.*?)</a>', text or ""):
         href = html.unescape(m.group(1))
         q = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
         url = q.get("uddg", [href])[0]
-        strip = lambda x: " ".join(html.unescape(re.sub(r"(?s)<[^>]+>", "", x)).split())
-        out.append((strip(m.group(2)), url, strip(m.group(3))))
+        out.append((_strip(m.group(2)), url, _strip(m.group(3))))
         if len(out) >= n:
             break
-    return out, "" if out else "no results (or the search page changed shape / rate-limited)"
+    return out
+
+
+def _why_empty(r):
+    status = getattr(r, "status_code", None)
+    if _CHALLENGE.search(getattr(r, "text", "") or ""):
+        return f"the search engine refused this automated search (HTTP {status}, a bot challenge page)"
+    if status != 200:
+        return f"the search engine answered HTTP {status}"
+    return "the results page had no results (or changed shape)"
+
+
+def search(query, n=8):
+    """([(title, url, snippet)], note). The GET page first, then the same search as the form POST the page itself
+    sends, which DuckDuckGo serves when it challenges the GET. An empty list comes with a note that says why."""
+    why = []
+    for attempt in ("get", "post"):
+        try:
+            if attempt == "get":
+                r = _get(SEARCH_URL + "?q=" + urllib.parse.quote(query))
+            else:
+                r = _post(SEARCH_URL, {"q": query})
+        except Exception as e:
+            why.append(f"search failed: {type(e).__name__}: {e}")
+            continue
+        out = _results(getattr(r, "text", "") or "", n) if getattr(r, "status_code", None) == 200 else []
+        if out:
+            return out, ""
+        why.append(_why_empty(r))
+    if all(w.startswith("search failed") for w in why):
+        return None, why[-1]
+    return [], "no results: " + "; then ".join(dict.fromkeys(why))
 
 
 # Burp's MCP extension serves the legacy SSE transport at its root; BURP_MCP overrides the address.

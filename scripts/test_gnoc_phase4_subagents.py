@@ -683,3 +683,151 @@ class ClaudeWorkerIsOptionalAndStopsOnCtrlC(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TeamRunsUnderTheChildRules(Base):
+    """team() members are delegated children too: the pool, the read-only toolset, the budget, and no /auto."""
+
+    def setUp(self):
+        super().setUp()
+        self.patches += [mock.patch.object(G, "_bot_slots", lambda: [("fake-model", "local")]),
+                         mock.patch.object(G, "effort", lambda: dict(G.EFFORTS["high"]))]
+        for p in self.patches[-2:]:
+            p.start()
+
+    def test_members_get_the_read_only_child_toolset_budget_and_wall(self):
+        seen = []
+
+        def fake_worker(ctx, task, *a, **kw):
+            with self.lock:
+                seen.append(kw)
+            return "digest"
+
+        with mock.patch.object(G, "run_worker", fake_worker):
+            out = G.t_team(self.ctx, "review the store module for real bugs", members=["reviewer", "tester"])
+        self.assertIn("== reviewer", out)
+        self.assertEqual(len(seen), 2)
+        for kw in seen:
+            names = set(kw["tool_names"])
+            self.assertTrue(names)
+            self.assertFalse(names & SA.FILE_WRITE_TOOLS)
+            self.assertFalse(names & {"node", "asset", "identities", "race", "sweep", "oast"})
+            self.assertTrue(kw["extra"]["_child"])
+            self.assertEqual(kw["extra"]["_child_budget"], SA.DEFAULT_CHILD_TOKENS)
+            self.assertEqual(kw["wall"], SA.DEFAULT_CHILD_SECONDS)
+
+    def test_the_leads_auto_is_not_inherited_and_the_held_call_comes_back(self):
+        self.ctx.s["auto"] = True
+        steps = {"n": 0}
+
+        def llm(m, h, msgs, *a, **k):
+            with self.lock:
+                steps["n"] += 1
+                first = steps["n"] == 1
+            return (_call("http_request", url="https://example.invalid/api/delete", method="POST") if first
+                    else {"role": "assistant", "content": "digest: nothing ran"})
+
+        with mock.patch.object(G, "llm_chat", llm):
+            out = G.t_team(self.ctx, "check the api delete route for auth bugs", members=["security"])
+        self.assertIn("HELD FOR APPROVAL", out)
+        self.assertIn("needs approval: http_request POST https://example.invalid/api/delete", out)
+
+    def test_members_take_slots_in_the_shared_pool(self):
+        peak = {"now": 0, "max": 0}
+
+        def fake_worker(ctx, task, *a, **kw):
+            with self.lock:
+                peak["now"] += 1
+                peak["max"] = max(peak["max"], peak["now"])
+            time.sleep(0.05)
+            with self.lock:
+                peak["now"] -= 1
+            return "digest"
+
+        with mock.patch.object(SA, "POOL", SA.ChildPool(cap=lambda: 1)), \
+                mock.patch.object(G, "run_worker", fake_worker):
+            G.t_team(self.ctx, "review the store module for real bugs", members=["reviewer", "tester", "security"])
+        self.assertEqual(peak["max"], 1)
+
+    def test_a_child_cannot_call_a_team(self):
+        child = G.Ctx({"sid": "p4-test", "_worker": True})
+        self.assertTrue(G.t_team(child, "review the store module for real bugs").startswith("refused"))
+
+
+class DelegateTaskCount(Base):
+    def test_too_many_tasks_are_refused_before_any_child_starts(self):
+        started = []
+        with mock.patch.object(G, "run_worker", lambda *a, **k: started.append(1) or "x"):
+            out = G.t_delegate(self.ctx, tasks=[f"read a.py and report line {i} of it" for i in range(SA.MAX_TASKS + 1)])
+        self.assertTrue(out.startswith("bad arguments"), out)
+        self.assertEqual(started, [])
+
+    def test_the_cap_itself_is_allowed(self):
+        with mock.patch.object(G, "run_worker", lambda *a, **k: _final()["content"]):
+            out = G.t_delegate(self.ctx, tasks=[f"read a.py and report line {i} of it" for i in range(SA.MAX_TASKS)])
+        self.assertEqual(len(_rows(out)), SA.MAX_TASKS)
+
+
+class AChildThatEndsBadlyKeepsItsWork(Base):
+    def test_a_model_timeout_after_some_steps_returns_what_the_tools_showed(self):
+        steps = [_call("read_file", path="a.py")]
+
+        def llm(m, h, msgs, *a, **k):
+            if steps:
+                return steps.pop(0)
+            raise TimeoutError("timed out")
+
+        with mock.patch.object(G, "llm_chat", llm):
+            out = G.t_delegate(self.ctx, tasks=["read a.py and report what x is"])
+        row = _rows(out)[0]
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("worker failed at step 2", row["result"])
+        self.assertIn("read_file", row["result"])
+        self.assertIn("x = 1", row["result"])
+
+    def test_a_timeout_on_the_first_step_is_a_plain_failure(self):
+        def llm(m, h, msgs, *a, **k):
+            raise TimeoutError("timed out")
+
+        with mock.patch.object(G, "llm_chat", llm):
+            out = G.t_delegate(self.ctx, "read a.py and report what x is")
+        self.assertEqual(out, "worker failed: timed out")
+
+    def test_the_closing_digest_call_has_a_short_wall_and_no_retry(self):
+        closing = {}
+
+        def llm(m, h, msgs, *a, **k):
+            if k.get("tools") is None:
+                closing.update(k)
+                return {"role": "assistant", "content": "digest"}
+            return _call("read_file", path="a.py")
+
+        with mock.patch.object(G, "llm_chat", llm), mock.patch.dict(os.environ, {"GNOC_CHILD_SECONDS": "40"}):
+            G.t_delegate(self.ctx, tasks=["read a.py over and over and report"])
+        self.assertIs(closing.get("retry"), False)
+        self.assertEqual(closing.get("timeout"), 60.0)
+
+    def test_a_time_limit_whose_digest_failed_is_not_called_a_step_limit(self):
+        clock = {"t": 1000.0}
+
+        def llm(m, h, msgs, *a, **k):
+            if k.get("tools") is None:
+                raise TimeoutError("timed out")
+            clock["t"] += 100
+            return _call("read_file", path="a.py")
+
+        with mock.patch.object(G, "llm_chat", llm), mock.patch.object(G.time, "time", lambda: clock["t"]):
+            out = G.t_delegate(self.ctx, tasks=[{"task": "read a.py over and over and report", "seconds": 150}])
+        row = _rows(out)[0]
+        self.assertEqual(row["status"], "time_limit")
+        self.assertIn("x = 1", row["result"])
+
+    def test_the_registry_records_how_the_child_ended(self):
+        def llm(m, h, msgs, *a, **k):
+            gnoc_monitor.record(m, h, 3000, 1000, 0.1)
+            return _call("read_file", path="a.py") if k.get("tools") else _final(result="partial")
+
+        with mock.patch.object(G, "llm_chat", llm):
+            G.t_delegate(self.ctx, tasks=[{"task": "read a.py over and over and report", "tokens": 5000}])
+        rows = gnoc_monitor.load_all()
+        self.assertEqual([r["status"] for r in rows], ["token_limit"])
