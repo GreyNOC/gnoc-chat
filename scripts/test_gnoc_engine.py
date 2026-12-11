@@ -2121,7 +2121,7 @@ class TheAnswerSaysItsWindow20261125(ApiCase):
 
 
 class NoTerminalWindowsOnWindows20261201(unittest.TestCase):
-    """Brandon 2026-12-01: "something keeps popping up the terminal". The engine was started under pythonw (no
+    """Reported 2026-12-01: "something keeps popping up the terminal". The engine was started under pythonw (no
     console), so each nvidia-smi / llama-server it ran flashed a terminal window of its own."""
 
     def test_the_server_runs_under_python_not_pythonw(self):
