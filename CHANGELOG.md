@@ -5,6 +5,13 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Local-only covers the vulnerability watch
+
+- With `/privacy local-only on` (or `/offline on`, `GNOC_OFFLINE=1`) the defender's vulnerability watch no
+  longer downloads the CISA KEV and NVD feeds or sends lockfile package names to OSV. A pass still checks the
+  installed packages and pending security updates against the announcements saved by the last pass, and says
+  local-only is on. `/privacy` lists the watch.
+
 ### Files that are not models are refused, not downloaded
 
 - `gnoc engine pull` (and every pull through the engine's API) refuses a LoRA adapter, a vision projector, a draft

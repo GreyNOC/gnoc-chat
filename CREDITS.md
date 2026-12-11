@@ -39,6 +39,8 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
   `team` arrangement in settings.json. See `docs/plans/gnoc-code-092-support.md`.
 - Faster pictures (`claude/image-speed`, 2026-12-10): speed-up LoRAs, the CUDA build on Windows NVIDIA, and the
   chat model kept loaded when the card has room. See `docs/plans/image-speed.md`.
+- Vulnerability watch and local-only (`claude/vulnwatch-local-only`, 2026-12-10): local-only stops the watch's
+  feed downloads and OSV lookups. See `docs/plans/vulnwatch-local-only.md`.
 - Helper agents and long tasks QA (`claude/subagent-longtask-fixes`, 2026-12-10): `team` members under the child
   rules, helpers that keep what they found on a timeout, a task cap per `delegate`, one run for a call repeated in
   a step, and an empty web search that says why.

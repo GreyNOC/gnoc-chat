@@ -254,3 +254,73 @@ class OwnUnitsAreNotDrift(unittest.TestCase):
             json.dump({"initialized": False}, fh)
         self.assertEqual(self.G.vouch_host_files({"/x": "y"}), 0)
         self.assertFalse(json.load(open(self.base)).get("initialized"))
+
+
+class LocalOnly(unittest.TestCase):
+    """Local-only mode stops every download and every package name the watch would send; the local half runs."""
+
+    def setUp(self):
+        import gnoc_privacy as P
+        self.P = P
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = {k: os.environ.get(k) for k in ("GNOC_PRIVACY_FILE", "GNOC_OFFLINE")}
+        os.environ["GNOC_PRIVACY_FILE"] = os.path.join(self.tmp.name, "privacy.json")
+        os.environ.pop("GNOC_OFFLINE", None)
+        P.SESSION_LOCAL[0] = False
+
+    def tearDown(self):
+        for k, v in self.env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.P.SESSION_LOCAL[0] = False
+        self.tmp.cleanup()
+
+    def test_local_only_refuses_the_request_before_it_is_made(self):
+        self.P.save(dict(self.P.DEFAULTS, local_only=True))
+        with mock.patch.object(V.urllib.request, "urlopen") as op:
+            got = V.http_json(V.KEV_URL)
+            got_post = V.http_json(V.OSV_BATCH, {"queries": [{"package": {"name": "left-pad"}}]})
+        op.assert_not_called()
+        self.assertEqual(got, (0, None, "local-only mode is on"))
+        self.assertEqual(got_post[0], 0)
+
+    def test_offline_env_counts_as_local_only(self):
+        os.environ["GNOC_OFFLINE"] = "1"
+        with mock.patch.object(V.urllib.request, "urlopen") as op:
+            self.assertEqual(V.http_json(V.NVD_URL)[0], 0)
+        op.assert_not_called()
+
+    def test_off_by_default_still_fetches(self):
+        class Resp:
+            status = 200
+            headers = {"ETag": "e1"}
+
+            def read(self, n):
+                return b'{"vulnerabilities": []}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        with mock.patch.object(V.urllib.request, "urlopen", return_value=Resp()) as op:
+            self.assertEqual(V.http_json(V.KEV_URL), (200, {"vulnerabilities": []}, "e1"))
+        op.assert_called_once()
+
+    def test_a_pass_in_local_only_mode_says_so_and_still_reads_this_machine(self):
+        self.P.save(dict(self.P.DEFAULTS, local_only=True))
+        saved = G.STATE
+        G.STATE = self.tmp.name
+        inv = _inv(apt={"security": [{"pkg": "openssl", "from": "a", "to": "b"}], "other": 0, "lists_age_h": 2.0, "auto": True})
+        try:
+            with mock.patch.object(V, "inventory", lambda dest=None: inv), \
+                    mock.patch.object(V.urllib.request, "urlopen") as op:
+                findings, notes, summary = V.run()
+        finally:
+            G.STATE = saved
+        op.assert_not_called()
+        self.assertIn(V.LOCAL_ONLY_NOTE, notes)
+        self.assertEqual(summary["security_updates"], 1)
+
