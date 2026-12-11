@@ -5704,7 +5704,7 @@ class TheEnginesWindowIsLearned20261125(unittest.TestCase):
 
 
 class LocalWindowIsOneKnobDefault32k20261210(unittest.TestCase):
-    """GreyNOC 2026-12-10: "make it adjustable but default 32k". The 35B lead ran at 16k, its tools and prompt took
+    """The user, 2026-12-10: "make it adjustable but default 32k". The 35B lead ran at 16k, its tools and prompt took
     ~10k, and each /work round went on re-reading the files the window had just cut. The knob is the engine's own
     (`gnoc engine context`, GNOC_ENGINE_CTX)."""
 

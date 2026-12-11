@@ -9445,8 +9445,8 @@ class DefendAndScanGate20261024(unittest.TestCase):
         self.assertNotIn("_cut_calls", out, "a call that finished is not cut")
 
     def test_a_repetition_cut_is_said_on_screen_and_counted(self):
-        """GreyNOC 2026-12-10: "I'm pulling up a few local options" x5 stopped mid-sentence with no note on screen, and
-        the usage line read "0 in / 0 out" because the stream was broken off before the usage block."""
+        """User's chat 2026-12-10: "I'm pulling up a few local options" x5 stopped mid-sentence with no note on screen,
+        and the usage line read "0 in / 0 out" because the stream was broken off before the usage block."""
         line = {"message": {"content": "I'm pulling up a few local options to see what's worth checking out.\n\n"}}
         out, shown = self._stream([line] * 12 + [{"done": True, "prompt_eval_count": 0, "eval_count": 0}])
         self.assertTrue(out.get("_degenerate"))
