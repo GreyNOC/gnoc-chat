@@ -86,6 +86,67 @@ def _enforce_action(prof, op, target="", endpoint="", pid=0, ttl=1800):
                                 "info", "enforcement", f"operator enforcement: {act['kind']} on {ep}", "", act)}, "")
 
 
+def _lan_devices(st, op=None, target="", seconds=3, dest=None, prof=None):
+    """The LAN device inventory behind defend(action=devices) and /defender devices."""
+    import time
+    import gnoc_lan
+    import gnoc_defender
+
+    sub = str(op or "scan").strip().lower().replace("_", "-")
+    rows = st.get("lan_devices") if isinstance(st.get("lan_devices"), list) else []
+    if sub in ("list", "status", "last"):
+        if not rows:
+            return "no LAN device inventory yet: defend(action=devices) runs one (it asks first)"
+        return gnoc_lan.render(rows, [f"scanned {st.get('lan_at') or 'earlier'}"],
+                               title="LAST LAN DEVICE INVENTORY")
+    if sub in ("show", "detail"):
+        if not str(target or "").strip():
+            return "usage: defend(action=devices, op=show, target=<ip>)"
+        rec = gnoc_lan.find(rows, target)
+        if not rec:
+            return (f"no device {target!r} in the last inventory; run defend(action=devices) first, or use "
+                    "the IP or MAC from that report")
+        return gnoc_lan.render_one(rec)
+    if sub in ("harden", "guide", "secure", "fix"):
+        needle = str(target or "").strip()
+        if not needle:
+            return gnoc_lan.harden_plan(rows)
+        rec = gnoc_lan.find(rows, needle)
+        if rec:
+            return gnoc_lan.render_one(rec, harden=True)
+        kind = needle.lower().replace("-", "").replace(" ", "")
+        alias = {"streamingbox": "streaming", "streamer": "streaming", "smarttv": "tv",
+                 "accesspoint": "router", "ap": "router", "gameconsole": "console"}
+        kind = alias.get(kind, kind)
+        if kind in gnoc_lan.KIND_LABEL:
+            steps = gnoc_lan.harden_steps(kind)
+            return (f"HOW TO SECURE A {gnoc_lan.KIND_LABEL[kind].upper()}:\n"
+                    + "\n".join(f"  - {s}" for s in steps)) if steps else gnoc_lan.harden_plan(rows)
+        return (f"no device {needle!r} in the last inventory and {needle!r} is not a device type. Run "
+                "defend(action=devices) first, then show <ip> or harden <ip>.")
+    if sub not in ("", "scan", "discover", "all", "refresh"):
+        return "devices op is scan|list|show <ip>|harden [ip|type]"
+    listen = max(1.0, min(6.0, float(seconds or 3)))
+    scope = str(target or "").strip() or " ".join((prof or {}).get("subnets") or [])
+    try:
+        text, rows, notes = gnoc_lan.report(scope, seconds=listen, deep=True)
+    except Exception as e:  # noqa: BLE001 - the chat reports a failed scan instead of dying
+        return f"LAN device inventory failed: {type(e).__name__}: {str(e)[:220]}"
+    st["lan_devices"] = rows
+    st["lan_at"] = time.strftime("%Y-%m-%d %H:%M")
+    # The serious device risks join the alert queue; the full list stays in the report. This never acts.
+    try:
+        risky = gnoc_lan.findings(rows)
+        if risky:
+            alerts, _assessment, _case, _new = gnoc_defender.publish(risky, dest, prof)
+            if alerts:
+                text += (f"\n\n{len(alerts)} device risk alert(s) are in /defender alerts (nothing was blocked "
+                         "or changed; enforcement is your call)")
+    except Exception:  # noqa: BLE001 - an alert-store failure must not lose the inventory
+        pass
+    return text
+
+
 def t_defend(ctx, action="sweep", target="", ports="", seconds=8, answers=None, apply=False, ids=None,
              id=None, op=None, note=None, pid=0, endpoint=""):
     """Blue-team defense of this machine, its LAN/WLAN and its gateways (gnoc_defend.py +
@@ -213,8 +274,9 @@ def t_defend(ctx, action="sweep", target="", ports="", seconds=8, answers=None, 
         return gnoc_defender.gateway_report(prof, dest, targets=[target] if target else None)
     if act in ("wlan", "wifi"):
         return gnoc_defender.wlan_report(prof, dest)
-    if act in ("discover", "inventory"):
-        return gnoc_defend.discover(str(target or " ".join(prof.get("subnets") or [])))
+    if act in ("devices", "discover", "inventory", "lan"):
+        with gnoc_defend.on_host(dest):
+            return _lan_devices(st, op, target, seconds, dest, prof)
     if act == "alerts":
         try:
             secs = int(seconds)
@@ -371,8 +433,9 @@ def t_defend(ctx, action="sweep", target="", ports="", seconds=8, answers=None, 
     fn = gnoc_defend.ACTIONS.get(act)
     if not fn:
         return ("action is one of: sweep, answer, respond, undo, journal, status, network, gateway, wlan, "
-                "discover, setup, endpoints, enforce, alerts, triage, audit, exposure, processes, connections, "
-                f"packets, settings, firewall, logins, services, onion, scan, persistence, vulnwatch (got {action!r})")
+                "discover, devices, setup, endpoints, enforce, alerts, triage, audit, exposure, processes, "
+                f"connections, packets, settings, firewall, logins, services, onion, scan, persistence, "
+                f"vulnwatch (got {action!r})")
     with gnoc_defend.on_host(dest):
         out = fn()
     if act in ("logins", "login"):
@@ -450,6 +513,10 @@ def defender_command(agent, rest):
             return t_defend(agent.ctx, "enforce", op="unisolate", endpoint=bits[0])
         ttl = int(bits[1]) if len(bits) > 1 and bits[1].isdigit() else 1800
         return t_defend(agent.ctx, "enforce", op=op, target=bits[0], seconds=ttl)
+    if sub in ("devices", "inventory", "lan"):
+        return t_defend(agent.ctx, "devices", op=arg or "scan", target=arg2)
+    if sub == "discover":
+        return t_defend(agent.ctx, "devices", op="scan", target=arg)
     if sub == "network":
         return gnoc_defender.network_report(prof, dest)
     if sub == "wlan":

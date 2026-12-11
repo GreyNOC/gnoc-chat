@@ -5,6 +5,17 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Devices on the local network
+
+- `defend(action=devices)` inventories the LAN: TVs, streaming boxes, cameras, printers, NAS, routers
+  and IoT. It combines host discovery, SSDP/UPnP and mDNS advertisements, the OUI vendor, a bounded
+  TCP probe and an unauthenticated banner read, then names each device, flags risky services
+  (Telnet, RTSP, SMB, a TV remote-control API, UPnP IGD, an unexpected SSH) and prints a per-device
+  securing checklist. `/defender devices [scan|list|show <ip>|harden [ip|type]]` is the typed form;
+  the scan asks first, `list`/`show`/`harden` read the last stored inventory. `/defender network`
+  now includes a passive device table (the neighbour table with vendor and guessed type) and sends
+  no packet for it.
+
 ### Web search no longer loops
 
 - The same web_search or web_fetch twice in one turn is answered from the first call instead of running again, and

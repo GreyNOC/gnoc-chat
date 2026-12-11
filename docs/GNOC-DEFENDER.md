@@ -5,10 +5,11 @@ it runs on, a Linux box it can reach over SSH, and the LAN/WLAN and gateways aro
 the full guide; the README has the short version.
 
 Code: `scripts/gnoc_defender.py` (sweep, profile, baselines, plan/apply/undo, watcher),
-`scripts/gnoc_defend.py` (the read-only checks), `scripts/gnoc_alerts.py` (alert queue),
+`scripts/gnoc_defend.py` (the read-only checks), `scripts/gnoc_lan.py` (device inventory: SSDP/mDNS,
+OUI/vendor, device type, per-device risk and hardening), `scripts/gnoc_alerts.py` (alert queue),
 `scripts/gnoc_triage.py` (incidents), `scripts/gnoc_enforce.py` (gateway/endpoint enforcement),
-`scripts/gnoc-defender-helper` (the root helper). Tests: `scripts/test_gnoc_defender.py` (the
-private workspace only; not shipped).
+`scripts/gnoc-defender-helper` (the root helper). Tests: `scripts/test_gnoc_defender.py` and
+`scripts/test_gnoc_lan.py` (the private workspace only; not shipped).
 
 ## 1. Quick start
 
@@ -33,7 +34,8 @@ gnoc chat
 | Persistence | `/etc/systemd/system`, user units, cron (`/etc/crontab`, `/etc/cron.*`), shell start-up files, `/etc/profile.d`, XDG autostart, `rc.local`, `/etc/init.d`, `/etc/ld.so.preload` |
 | Settings | allowlisted kernel sysctls, uid-0 accounts, root-equivalent groups, world-writable `/etc` files, odd setuid binaries, crontab lines |
 | Packets | a few seconds of capture (tshark, or `sudo -n tcpdump`): port scans, SYN floods; kernel counters otherwise |
-| LAN | neighbour table: MAC changes (ARP spoof), one MAC claiming several IPv4 addresses, new devices |
+| LAN | neighbour table: MAC changes (ARP spoof), one MAC claiming several IPv4 addresses, new devices; passive device table with vendor/type |
+| LAN devices | `defend(action=devices)`: TVs, streamers, cameras, printers, NAS and IoT with vendor, type, open risky services and a per-device hardening checklist (asks first) |
 | Gateways | MAC pinning and change, reachability, optional admin-port audit (`/defender allow scan`) |
 | DHCP | a short listen for OFFER/ACK from anything but the known gateway (rogue DHCP) |
 | Wi-Fi | SSID/BSSID change, security downgrade, open twins of your network |
@@ -47,7 +49,41 @@ What it cannot see without help: the system journal (join `systemd-journal`), pa
 `wireshark`, or allow passwordless `sudo tcpdump`), root-only files. Each sweep says what it
 skipped and why.
 
-## 3. Baselines and drift
+## 3. LAN devices: TVs, cameras, printers and IoT
+
+`/defender network` prints a passive device table (the kernel's neighbour table with vendor and
+guessed type); it sends nothing. The active inventory is `defend(action=devices)`, and it always
+asks first because it probes every host on the subnet:
+
+```text
+/defender devices                    # scan the LAN (asks first)
+/defender devices list               # the last inventory
+/defender devices show 192.168.1.24  # ports, evidence, risks for one device
+/defender devices harden 192.168.1.24
+/defender devices harden camera      # checklist by device type
+```
+
+A scan combines: `nmap -sn` host discovery (and, without nmap, an ARP-seeding probe of the on-link
+CIDR plus the neighbour table); SSDP/UPnP M-SEARCH and mDNS service queries on the local link, which
+is how most TVs, streaming sticks, printers, NAS boxes and HomeKit devices announce themselves; a
+bounded TCP probe of the service ports that matter on a LAN (22, 23, 80, 443, 445, 554, 631, 2049,
+3000/3001, 8001/8002, 8008/8009, 8554, 9100) on up to 64 devices; and one unauthenticated `GET /` on
+a private web port to read the banner/title. Each device is classified from its OUI vendor, hostname,
+UPnP device type, mDNS service and open ports.
+
+Nothing here sends a credential, follows a redirect off the LAN, or probes a public address. A
+device risk is a read-only finding (`lan:<ip>:<slug>`) and can raise an alert at the profile's alert
+level, but it is never auto-blocked: to isolate a device use `/defender enforce` (always an ASK) or
+the router's own client list. `/defender devices list|show|harden` read only the last stored
+inventory.
+
+The checklist is **router-first**: put TVs, cameras, printers and smart-home gadgets on a guest SSID
+or IoT VLAN that cannot reach your computers, NAS or admin pages; turn off UPnP, WPS, WAN
+administration and TR-069 on the router; then update each device's firmware and remove the cloud,
+P2P and remote-control features you do not use. Cameras get an extra rule: block their internet
+access and view them through the NVR or a VPN.
+
+## 4. Baselines and drift
 
 The first sweep on a host records:
 
@@ -69,7 +105,7 @@ check a change and it was yours:
 
 A pass that cannot read the files (SSH down, a timeout) never records or replaces a baseline.
 
-## 4. The profile: answers that change verdicts
+## 5. The profile: answers that change verdicts
 
 Each host has a profile under the workspace (`.claude/state/defender/`, owner-only). The defender
 asks for what a scan cannot know and stores the answers:
@@ -84,7 +120,7 @@ asks for what a scan cannot know and stores the answers:
 A model cannot grant itself permissions: an `allow_*` answer counts only when you typed it in reply
 to that exact question, or set it with `/defender allow|deny ...`.
 
-## 5. Acting: auto-defense, proposals, enforcement
+## 6. Acting: auto-defense, proposals, enforcement
 
 **Auto-defense (on by default, local, reversible, journalled):**
 
@@ -114,7 +150,7 @@ Every gateway and endpoint action is an **ASK**, even with auto-defense on: gnoc
 the exact target and waits for your yes. Blocks on pf, hostapd and controller APIs have no expiry
 on those platforms and stay until `/defender undo`; the proposal says so.
 
-## 6. Anti-lockout
+## 7. Anti-lockout
 
 Enforced twice, in the chat and in the root helper:
 
@@ -130,7 +166,7 @@ Enforced twice, in the chat and in the root helper:
 - the address of a failed login is taken from what sshd appends last, so a username crafted to look
   like an IP cannot get that IP blocked.
 
-## 7. The root helper
+## 8. The root helper
 
 `/defender install` checks the target first and prints five numbered steps. Each step has its command
 on its own line and what you should see afterwards, and is marked `[done]`, `[todo]` or `[wait]` (waiting
@@ -158,7 +194,7 @@ timeout, pause/resume/kill a pid, isolate/unisolate this endpoint, set an allowl
 status, and flush its own tables. Everything it does is logged. Without it the defender still
 sweeps, alerts and triages; it just cannot act.
 
-## 8. Hourly vulnerability watch (`scripts/gnoc_vulnwatch.py`)
+## 9. Hourly vulnerability watch (`scripts/gnoc_vulnwatch.py`)
 
 `/defender vulnwatch on` installs a systemd user timer (`gnoc-vulnwatch.timer`: hourly, 5 min after
 boot, catches up after sleep) that runs `gnoc_vulnwatch.py run --quiet`. Also: `run`, `status`,
@@ -193,7 +229,7 @@ Rules that keep it quiet and right:
 State: `vulnwatch.json` (cursor, caches, tracked CVEs), `vulnwatch-config.json`, `vulnwatch-kev.json`,
 and the last report in `vulnwatch-latest.txt`, all in the defender's state folder.
 
-## 9. Alerts and triage
+## 10. Alerts and triage
 
 Alerts are a persistent queue deduplicated by finding: open → ack → resolved, or suppressed for a
 while. A repeat raises the count and the severity, and reopens an acknowledged alert only when the
@@ -212,7 +248,7 @@ Escalation restarts the clock at the new priority. Phases move forward only (tri
 /defender triage note IR-20261118-0001 isolated the laptop at 14:02
 ```
 
-## 10. Command reference
+## 11. Command reference
 
 `/defender` alone prints the status and this list.
 
@@ -222,6 +258,7 @@ Escalation restarts the clock at the new priority. Phases move forward only (tri
 | `target local\|<user@host>` | which machine the checks run on |
 | `admin <ip/cidr>` | never lock these out |
 | `gateway [add\|rm <ip>]`, `subnet [add\|rm <cidr>]`, `network`, `wlan` | scope and the network view |
+| `devices [scan\|list\|show <ip>\|harden [ip\|type]]` | LAN inventory of TVs, cameras, printers, NAS and IoT, and how to secure each |
 | `baseline accept [network\|host]` | accept reviewed drift |
 | `watch on\|off [secs]`, `auto on\|off [secs]` | the watcher, alert-only or defending |
 | `allow\|deny block\|contain\|sysctl\|quarantine\|scan\|auto` | permissions |
@@ -234,4 +271,4 @@ Escalation restarts the clock at the new priority. Phases move forward only (tri
 
 The model uses the same machinery through the `defend` tool (`action=sweep`, `persistence`,
 `processes`, `connections`, `packets`, `settings`, `firewall`, `logins`, `services`, `onion`,
-`network`, `gateway`, `wlan`, `alerts`, `triage`, ...).
+`network`, `devices`, `gateway`, `wlan`, `alerts`, `triage`, ...).

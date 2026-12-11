@@ -68,6 +68,8 @@ def _defend_reads(a):
         return op not in ("run", "on", "off", "enable", "disable", "start", "stop")
     if act in ("gateway", "gateways", "router"):
         return not op                     # no op is the read-only report; any op configures or probes
+    if act in ("devices", "lan", "inventory"):
+        return op in ("list", "show", "harden", "guide", "secure", "last", "status")
     return False                          # sweep, respond, answer, undo, enforce, auto, scan, discover, packets, ...
 
 
@@ -229,6 +231,11 @@ def _approval_required(name, args, ctx):
         return True  # scanning another machine on the LAN: his call every time, even his own network
     if name == "defend" and str(args.get("action") or "").lower() in ("discover", "gateway", "wlan"):
         return True  # an active probe of the subnet/gateway/Wi-Fi: his call every time
+    if name == "defend" and str(args.get("action") or "").lower() in ("devices", "lan", "inventory"):
+        return str(args.get("op") or "").lower() not in ("list", "show", "harden", "guide", "secure",
+                                                         "last", "status")
+        # the inventory itself probes every host on the subnet: his call every time. Looking at the
+        # last inventory, one device, or a checklist reads only what the earlier scan already wrote.
     if name == "defend" and str(args.get("action") or "").lower() in ("endpoint", "endpoints") \
             and str(args.get("op") or "").lower() in ("test", "check", "sweep", "scan"):
         return True  # ssh into a configured/unconfigured endpoint and inspect it: his call

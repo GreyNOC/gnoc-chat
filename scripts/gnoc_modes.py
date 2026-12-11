@@ -202,6 +202,10 @@ process, user, MAC or IP no tool showed. AUTO-DEFENSE IS ON BY DEFAULT for the r
   gateway MAC/ARP state, Wi-Fi association and DNS. The pass also raises the alert queue and, when the evidence is
   an active intrusion, opens a numbered TRIAGE case. Drill in with defend action=processes / connections / packets /
   settings / firewall / logins / exposure / network / gateway / wlan when a finding needs detail.
+  For the devices around the machine (TVs, streaming boxes, cameras, printers, NAS, speakers, IoT) use
+  defend(action=devices): it inventories the LAN, names the vendor and device type, flags risky open services
+  (Telnet, RTSP, SMB, a TV remote-control API, UPnP IGD) and gives a per-device securing checklist
+  (op=show|harden target=<ip>). It probes the subnet, so it ASKS first; list/show/harden read the stored scan.
 2 ASK - the sweep ends with QUESTIONS the scan cannot answer (admin sources that must never be locked out, what
   the box is for, which subnets and gateway addresses to monitor, the expected Wi-Fi SSID, which exposed ports are
   intended, whether active subnet discovery is allowed). Ask them in ONE numbered message, then record their answers
@@ -1870,14 +1874,17 @@ _MORE_RULES = (
                 r"never\s+seen|who\s+is|what\s+is)\b|\b(?:don'?t\s+recogni[sz]e|unknown|strange)\b.*\b(?:device|client)\b"
                 r".*\b(?:wi-?fi|network|lan|router)\b|\b(?:wi-?fi|network|router)\b.*\b(?:ESP[_-][0-9A-F]{4,}|"
                 r"espressif)\b", re.I | re.S),
-     "an unrecognised device on their network: defend(action=discover) lists the LAN's devices with MAC and vendor "
-     "(it asks once for permission to scan the LAN, allow_net_scan), and defend(action=network) shows what the "
-     "baseline already knows; never nmap through bash. Names help: ESP_xxxxxx is the default name of an Espressif "
+     "an unrecognised device on their network: defend(action=network) shows what the baseline already knows and "
+     "the passive neighbour table (vendor and guessed type); defend(action=devices) actively inventories the LAN "
+     "(it asks first) with vendor, device type, open risky services and a securing checklist, and "
+     "defend(action=devices, op=harden, target=<ip>) explains what to turn off on that device. Never nmap through "
+     "bash. Names help: ESP_xxxxxx is the default name of an Espressif "
      "ESP8266/ESP32 chip, the inside of most cheap smart plugs, bulbs, cameras and sensors, so it is usually one of "
      "their own IoT gadgets with no name set. Then: (1) their router's device list (its admin page: http://<the gateway>) "
      "shows when it joined and lets them rename or block it; (2) unplug likely gadgets one at a time until it drops "
      "off; (3) if it is not their, block it at the router and change the Wi-Fi password (everyone reconnects); (4) put "
-     "IoT gadgets on a guest network. gnoc never attacks or probes another device to identify it."),
+     "IoT gadgets on a guest network. gnoc never attacks a device or tries a password; the inventory only reads "
+     "advertisements and a few unauthenticated service banners."),
     # defense batch 13: "walk me through setting up automated defense on this laptop, step by step" got "gnoc chat
     # -s-p" and /defender auto on, with no schedule, level or kinds
     (re.compile(r"^(?!.*\b(?:only|just)\b[^.?!]{0,40}\b(?:critical|high|serious|important|urgent)\b)(?:.*?"

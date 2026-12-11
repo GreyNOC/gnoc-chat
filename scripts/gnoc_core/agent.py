@@ -1260,7 +1260,8 @@ class Agent:
                 user_text += (f"\n\n[gnoc: defend(action={_act}) reads this from the machine and needs no approval. "
                               "Call it first and answer from its output; reach for bash only for what it does "
                               "not show."
-                              + (" An active look at the Wi-Fi or the gateway (action=wlan / gateway / discover) is "
+                              + (" An active look at the Wi-Fi, the gateway or the devices on the subnet "
+                                 "(action=wlan / gateway / discover / devices) is "
                                  "The user's call and asks them first: say what it would add and let them decide."
                                  if _act == "network" else "") + "]")
         self._turn_rule = None

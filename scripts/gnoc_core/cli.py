@@ -698,7 +698,8 @@ def program_origin(agent):
     return src.get("how") or "origin not recorded"
 
 
-DEFENDER_USAGE = ("usage: /defender [status|sweep|respond|setup] · network · gateway [add|rm <ip>|ssh <dst>|"
+DEFENDER_USAGE = ("usage: /defender [status|sweep|respond|setup] · network · devices [scan|list|show <ip>|"
+                  "harden [ip|type]] · gateway [add|rm <ip>|ssh <dst>|"
                   "platform <name>|iface <name>|api <url>|test] · subnet [add|rm <cidr>] · baseline accept [network|host] · vulnwatch [run|on|off] · wlan · "
                   "endpoint [list|add|rm|test|sweep <user@host>] · enforce block-ip|block-mac|deauth <ip|mac> | "
                   "isolate <dst> | pause|kill <dst> <pid> · alerts [ack|resolve|suppress <id>] · "

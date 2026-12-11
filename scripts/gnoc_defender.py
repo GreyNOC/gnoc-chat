@@ -1429,6 +1429,14 @@ def network_report(profile=None, dest=None, full=False):
     if b.get("wifi"):
         lines.append("  last Wi-Fi: " + ", ".join(f"{k}={v.get('ssid') or ''}/{v.get('bssid') or ''}"
                                                   for k, v in sorted(b["wifi"].items())))
+    # The passive device table answers "what is on my network" without sending a packet: the neighbour
+    # table, with the vendor and guessed device type. The active scan is defend(action=devices).
+    try:
+        import gnoc_lan
+        lines.append("")
+        lines.append(gnoc_lan.render_passive(scope.get("neighbors") or []))
+    except Exception:  # noqa: BLE001 - the scope report stands without the inventory table
+        pass
     return "\n".join(lines)
 
 
