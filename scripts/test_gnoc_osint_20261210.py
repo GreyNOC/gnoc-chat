@@ -286,6 +286,14 @@ class ItIsWiredIn(unittest.TestCase):
         self.assertNotIn("osint", G.GENERAL_EXCLUDE)
         self.assertIn("osint", G.HUNT_TOOLS)
 
+    def test_the_web_switch_says_it_covers_domain_lookups(self):
+        """/privacy and gnoc code's Settings > Privacy describe each switch from this text: a switch that also holds
+        osint must say so, or turning web off reads as if it only stopped search."""
+        import gnoc_privacy
+        what = dict(gnoc_privacy.FLOWS)["web"]
+        for name in ("osint", "rdap.org", "crt.sh", "Cert Spotter", "Wayback", "threat-intel"):
+            self.assertIn(name, what)
+
     def test_web_off_holds_it_like_web_search(self):
         from gnoc_core import approval
         import gnoc_privacy

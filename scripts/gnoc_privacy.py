@@ -21,7 +21,9 @@ import os
 
 FLOWS = (
     ("web", "web search and page fetches by the model (queries go to DuckDuckGo, or to your GNOC_SEARXNG_URL, and "
-            "to Wikipedia when those return nothing; pages are fetched directly)"),
+            "to Wikipedia when those return nothing; pages are fetched directly), domain lookups by osint (the "
+            "domain name goes to Cloudflare DNS, rdap.org, crt.sh, Cert Spotter and the Wayback Machine) and the "
+            "threat-intel feed fetch"),
     ("image-lookup", "picture reference lookup (the first words of a picture request are searched on DuckDuckGo "
                      "and a few pages read, to describe the subject)"),
     ("updates", "update checks (your IP address and the user agent 'gnoc-chat-updater' go to {update_host}, at "
