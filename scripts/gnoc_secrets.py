@@ -467,7 +467,10 @@ def shell_reads_secret(cmd, cwd=None):
     if SHELL_SECRET.search(cmd):
         return True
     flat = re.sub(r"\\(.)", r"\1", cmd).replace('"', "").replace("'", "")
-    flat = re.sub(r"\$\{?HOME\}?", os.path.expanduser("~"), flat)
+    # a function, never the path itself, as the replacement: on Windows the home folder is C:\Users\..., and as a
+    # replacement string its "\U" is a bad escape that failed every PowerShell command naming $HOME (2026-12-10)
+    home = os.path.expanduser("~")
+    flat = re.sub(r"\$\{?HOME\}?", lambda _m: home, flat)
     if flat != cmd and SHELL_SECRET.search(flat):
         return True
     # a names/sizes listing (find/ls/tree/du into head/sort/...) opens no file: walking ~ is not reading ~/.ssh.

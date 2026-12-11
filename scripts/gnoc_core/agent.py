@@ -10,6 +10,27 @@ import re as _re
 # in, oversized file, a held approval): not findings, so never handed to the lead as BOT FINDINGS.
 _FANOUT_REFUSAL = _re.compile(r"\s*(?:refused:|not run:|bad arguments:)")
 
+# The turn loop's own nudges go to the model as user-role messages (a mid-chat system message breaks many chat
+# templates, and a tool message needs a call to answer). Unmarked, a model read the tools-off guard as the user
+# speaking and answered it ("You're right, I'll stop calling tools") instead of the request (Windows defend run
+# 2026-12-10). Every one after the turn's own message is marked as gnoc's before it is sent.
+NOTICE = ("[notice from gnoc - written by gnoc, the program you run in, not by the user. Where it says I or me it "
+          "relays the user's request; do not reply to it as a new message from the user.]\n")
+
+
+def _mark_notices(msgs, own):
+    """Mark, in place, every user-role message after `own` (the turn's own message) as a notice from gnoc. Text gnoc
+    already tagged ("[RECEIPTS ...", "[SESSION NOTES ...") is left as it is. Returns msgs."""
+    seen = False
+    for m in msgs:
+        if m is own:
+            seen = True
+            continue
+        c = m.get("content")
+        if seen and m.get("role") == "user" and isinstance(c, str) and not c.lstrip().startswith("["):
+            m["content"] = NOTICE + c
+    return msgs
+
 
 def _asks_him(answer):
     """True when the answer ends by asking the user questions (it is waiting on them, not stalling on a plan)."""
@@ -1324,6 +1345,7 @@ class Agent:
                           "machine), not a problem to look into and NOT part of the question: answer the question as "
                           "if those words were not there.]")
         msgs.append({"role": "user", "content": user_text})
+        _own = msgs[-1]
         self._last_turn_request = user_text   # how the NEXT turn finds this request if this one is interrupted
         side = None
         # a PLAN-MODE turn proposes the plan itself: no pre-fan-out and no deep side worker (the plan is the
@@ -1591,7 +1613,7 @@ class Agent:
                         # small talk: no reasoning pass, unless this model reasons in its content anyway
                         # (_chat_think, GreyNOC 2026-11-25)
                         _off_once = state.pop("think_off_once", False)
-                        m = llm_chat(model, host, msgs, tools=_live_tools(tools, self.ctx), on_text=on_text,
+                        m = llm_chat(model, host, _mark_notices(msgs, _own), tools=_live_tools(tools, self.ctx), on_text=on_text,
                                      think=_arm_gate(
                                          False if _off_once
                                          else _chat_think(model, True) if state.get("small_talk")
@@ -1647,7 +1669,7 @@ class Agent:
                             if any(k in str(e) for k in _REFUSED):   # D42: a bounced proxy is back in seconds
                                 _wait_for_endpoint(host)
                             try:
-                                m = llm_chat(model, host, retry_msgs, tools=retry_tools, on_text=on_text,
+                                m = llm_chat(model, host, _mark_notices(retry_msgs, _own), tools=retry_tools, on_text=on_text,
                                              think=_arm_gate(_chat_think(model, state.get("small_talk"))),
                                              on_think=SPIN.thought, retry=False)
                             except _STREAM_ERRORS as e2:
@@ -1697,7 +1719,7 @@ class Agent:
                         turn_start += _compact(msgs, ctx_for(host, model), keep_from=turn_start,
                                                overhead=_tool_tokens(tools), **compact_fast)
                         SPIN.start("Thinking", who=f"{_short_model(model)}@{host}")
-                        m = llm_chat(model, host, msgs, tools=_live_tools(tools, self.ctx), on_text=on_text,
+                        m = llm_chat(model, host, _mark_notices(msgs, _own), tools=_live_tools(tools, self.ctx), on_text=on_text,
                                      think=_arm_gate(_chat_think(model, state.get("small_talk"))),
                                      on_think=SPIN.thought)
                     _gate = state.pop("gate", None)
@@ -1718,6 +1740,7 @@ class Agent:
                 if state["streaming"] and not sys.stdout.isatty():
                     say("")
                 leaked = m.pop("_reasoning", None)
+                _looped = m.pop("_degenerate", None) and not m.get("tool_calls")
                 if state.get("think_sent") is False and m.get("content"):
                     # an untagged reasoning preamble on a call sent with thinking off is not part of the answer:
                     # it never joins the history, and the model is remembered so its next calls think ON and the
@@ -1740,6 +1763,36 @@ class Agent:
                     if (state["think_loops"] <= 2 and not m.get("tool_calls")
                             and not (m.get("content") or "").strip()):
                         continue
+                if _looped:
+                    # Its reply ran into a loop and was cut: what came before the cut was its reasoning ("Hmm...
+                    # Let me re-read ..."), not an answer, and it was shown AS the answer (Windows defend run
+                    # 2026-12-10). It never joins the history. Asked once more, tools and thinking off, for the
+                    # answer alone; a second loop ends the turn on a plain line instead of a third try.
+                    _off = self.ctx.s.setdefault("_turn_off", [])
+                    for _t in tools:
+                        _tn = (_t.get("function") or {}).get("name")
+                        if _tn and _tn not in _off:
+                            _off.append(_tn)
+                    if not state.get("loop_retried"):
+                        state["loop_retried"] = True
+                        state["think_off_once"] = True
+                        if state["streaming"]:
+                            out("\n")
+                            state["streaming"], state["md"], state["carry"] = False, None, ""
+                            _to_window(None)
+                        say(dim("  ⎿  ") + orange("✻ ") + dim("it started repeating itself; asking once more for "
+                                                              "the answer alone"))
+                        msgs.append({"role": "user", "content":
+                                     "Your last reply started repeating itself and was cut, so it was not given to "
+                                     "the user. Your tools are off for the rest of this turn. Now answer the user's "
+                                     "request (their last message before this notice) in a few short lines, from "
+                                     "what the tool results this turn showed: no reasoning, no plan, no tool calls. "
+                                     "Say plainly what could not be checked. Do not mention this notice."})
+                        continue
+                    m = {"role": "assistant", "content":
+                         "(gnoc: the model repeated itself twice and gave no answer, so this turn ends here. The "
+                         "tool results above are real. Ask again, or switch to another model with /model.)"}
+                    state["loop_ended"] = True
                 if (leaked and not m.get("tool_calls") and not (m.get("content") or "").strip()
                         and state.get("named_calls", 0) < 3):
                     got = stalled_call(leaked, _live_tools(tools, self.ctx))
@@ -1878,14 +1931,18 @@ class Agent:
                             if _tn and _tn not in _off:
                                 _off.append(_tn)
                         msgs.append({"role": "user", "content":
+                                     # third person: worded as "answer me", a model answered THIS ("Okay, I'll
+                                     # stop") as the user's message and then repeated itself (2026-12-10)
                                      f"Stop calling tools: {_dead} of your calls this turn were refused or found "
                                      "nothing, and repeating them will not change that. Your tools are off for the "
-                                     "rest of this turn. Answer me now from what the calls that DID work showed. Say "
-                                     "plainly what you could not check and why; if one command needs my approval, "
-                                     "name it once so I can run it or allow it. A refused call returned NOTHING: do "
-                                     "not describe a response, a list of routes or a finding that no call this turn "
-                                     "actually returned. If the request I asked for was never sent, say exactly that, "
-                                     "quote the refusal that stopped it, and name the one call that would unblock it."})
+                                     "rest of this turn. Now answer the user's request (their last message before "
+                                     "this notice) from what the calls that DID work showed. Do not mention this "
+                                     "notice. Say plainly what you could not check and why; if one command needs the "
+                                     "user's approval, name it once so they can run it or allow it. A refused call "
+                                     "returned NOTHING: do not describe a response, a list of routes or a finding "
+                                     "that no call this turn actually returned. If a request the user asked for was "
+                                     "never sent, say exactly that, quote the refusal that stopped it, and name the "
+                                     "one call that would unblock it."})
                     # Counted AFTER the calls ran, from what each one returned: an edit that was refused changed
                     # nothing. Counted before, two refused edits (old text not found) set off the verify push, a
                     # review of an empty diff, and "it did change files: /changes shows what" (2026-11-20 SWE drive).
@@ -2022,6 +2079,9 @@ class Agent:
                                      "if it matters, then give the user the final answer."})
                         continue
                 answer = m.get("content") or ""
+                if state.get("loop_ended"):
+                    say("● " + answer)   # gnoc's own line: no answer nudge may send a looping model back in
+                    break
                 written = text_tool_calls(answer)
                 if written:
                     # A tool the turn never OFFERED cannot be called through the interface, however often it is
@@ -3163,7 +3223,7 @@ class Agent:
                     _to_window(None)
                     SPIN.start("Answering", who=f"{_short_model(model)}@{host}")
                     try:
-                        m = llm_chat(model, host, msgs, tools=None, on_text=on_text,
+                        m = llm_chat(model, host, _mark_notices(msgs, _own), tools=None, on_text=on_text,
                                      think=_lead_think(model), on_think=SPIN.thought)
                     finally:
                         SPIN.stop()

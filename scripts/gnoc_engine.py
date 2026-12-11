@@ -69,6 +69,7 @@ import contextlib
 import hashlib
 import hmac
 import http.client
+import io
 import json
 import os
 import platform
@@ -84,6 +85,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import types
 import time
 import urllib.error
 import urllib.parse
@@ -202,45 +204,110 @@ _FILE_TYPES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 8: "Q5_0", 9
 def gguf_meta(path, limit=4000):
     """The scalar and string metadata of a GGUF file (arrays are skipped: the vocabulary is not wanted here).
     Raises ValueError when the file is not GGUF."""
-    out = {}
     with open(path, "rb") as f:
-        if f.read(4) != b"GGUF":
-            raise ValueError(f"{os.path.basename(path)} is not a GGUF file")
-        ver, = struct.unpack("<I", f.read(4))
-        if ver < 2:
-            raise ValueError(f"GGUF version {ver} is too old (re-download a current build of this model)")
-        _tensors, n_kv = struct.unpack("<QQ", f.read(16))
+        return gguf_meta_stream(f, limit, os.path.basename(path))
 
-        def rstr():
-            n, = struct.unpack("<Q", f.read(8))
-            if n > 64 << 20:
-                raise ValueError("corrupt GGUF: a string longer than 64 MB")
-            return f.read(n)
 
-        def rval(t, keep=True):
-            if t in _GG_FIXED:
-                fmt = "<" + _GG_FIXED[t]
-                return struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
-            if t == 8:
-                s = rstr()
-                return s.decode("utf-8", "replace") if keep else None
-            if t == 9:
-                it, n = struct.unpack("<IQ", f.read(12))
-                if it in _GG_FIXED:
-                    f.seek(n * struct.calcsize("<" + _GG_FIXED[it]), 1)
-                else:
-                    for _ in range(n):
-                        rval(it, keep=False)
-                return None
-            raise ValueError(f"corrupt GGUF: unknown value type {t}")
+class _Short(Exception):
+    """The bytes ran out before the header did (a partial download of the header)."""
 
-        for _ in range(min(n_kv, limit)):
-            key = rstr().decode("utf-8", "replace")
-            t, = struct.unpack("<I", f.read(4))
-            v = rval(t)
-            if v is not None:
-                out[key] = v
+
+def gguf_meta_stream(f, limit=4000, label="file", partial=False):
+    """gguf_meta over an open binary stream. partial: the stream is only the first part of the file (a ranged
+    download), so running out of bytes ends the read and returns what was read so far."""
+    out = {}
+    if partial:
+        raw_read = f.read
+
+        def _read(n):
+            b = raw_read(n)
+            if len(b) < n:
+                raise _Short()
+            return b
+        f = types.SimpleNamespace(read=_read, seek=lambda n, w=0: _read(n) if w == 1 else None)
+    try:
+        _gguf_scan(f, limit, label, out)
+    except (_Short, struct.error):
+        if not partial:
+            raise ValueError(f"{label} is a cut-off GGUF file") from None
     return out
+
+
+def _gguf_scan(f, limit, label, out):
+    if f.read(4) != b"GGUF":
+        raise ValueError(f"{label} is not a GGUF file")
+    ver, = struct.unpack("<I", f.read(4))
+    if ver < 2:
+        raise ValueError(f"GGUF version {ver} is too old (re-download a current build of this model)")
+    _tensors, n_kv = struct.unpack("<QQ", f.read(16))
+
+    def rstr():
+        n, = struct.unpack("<Q", f.read(8))
+        if n > 64 << 20:
+            raise ValueError("corrupt GGUF: a string longer than 64 MB")
+        return f.read(n)
+
+    def rval(t, keep=True):
+        if t in _GG_FIXED:
+            fmt = "<" + _GG_FIXED[t]
+            return struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
+        if t == 8:
+            s = rstr()
+            return s.decode("utf-8", "replace") if keep else None
+        if t == 9:
+            it, n = struct.unpack("<IQ", f.read(12))
+            if it in _GG_FIXED:
+                f.seek(n * struct.calcsize("<" + _GG_FIXED[it]), 1)
+            else:
+                for _ in range(n):
+                    rval(it, keep=False)
+            return None
+        raise ValueError(f"corrupt GGUF: unknown value type {t}")
+
+    for _ in range(min(n_kv, limit)):
+        key = rstr().decode("utf-8", "replace")
+        t, = struct.unpack("<I", f.read(4))
+        v = rval(t)
+        if v is not None:
+            out[key] = v
+
+
+# Files a GGUF repo carries beside its models, which llama-server cannot run on their own: a LoRA adapter (needs its
+# base model), a vision projector (mmproj, rides with a model) and a speculative-decoding drafter. The 2026-12-10
+# report: a repo's "-LoRA.gguf" was offered, downloaded (1 GB) and then failed to load as a model.
+_HELPER_NAME = (("adapter", re.compile(r"(?i)(?:^|[-_.])(?:q?lora|adapter)(?:[-_.]|$)")),
+                ("projector", re.compile(r"(?i)mmproj|(?:^|[-_.])(?:clip|projector|vision[-_]?proj)(?:[-_.]|$)")),
+                ("drafter", re.compile(r"(?i)(?:^|[-_.])(?:dflash|draft(?:er)?)(?:[-_.]|$)")),
+                ("imatrix", re.compile(r"(?i)imatrix")))
+_HELPER_WORDS = {"adapter": "a LoRA adapter (it changes a base model and needs that model to run)",
+                 "projector": "a vision projector (mmproj: it adds images to a model and is not one itself)",
+                 "drafter": "a draft model for speculative decoding (it helps a bigger model and is not one itself)",
+                 "imatrix": "an importance matrix (a quantising aid, not a model)"}
+
+
+def helper_kind_by_name(path):
+    """'adapter' | 'projector' | 'drafter' | 'imatrix' when a repo file's NAME says it is not a model, else None."""
+    base = os.path.basename(str(path or ""))
+    return next((k for k, rx in _HELPER_NAME if rx.search(base)), None)
+
+
+def gguf_kind(md):
+    """What a GGUF's header says it is: 'model', 'adapter' or 'projector'. A header that says nothing either way
+    is a model (most do not set general.type)."""
+    t = str(md.get("general.type") or "").strip().lower()
+    if t == "adapter" or any(str(k).startswith("adapter.") for k in md):
+        return "adapter"
+    if t in ("mmproj", "clip", "projector") or str(md.get("general.architecture") or "").lower() == "clip" \
+            or any(str(k).startswith("clip.") for k in md):
+        return "projector"
+    return "model"
+
+
+def not_a_model(kind, file, models=()):
+    """The refusal for a helper file, naming what it is and the real models to take instead."""
+    alt = (" This repo's models: " + ", ".join(models[:8]) + "." if models else
+           " This repo has no full model file: take the base model it was made for from its own repo.")
+    return f"{os.path.basename(str(file))} is {_HELPER_WORDS.get(kind, 'not a model')}, so it cannot run as a model.{alt}"
 
 
 def describe(model_path, mmproj=None):
@@ -263,7 +330,8 @@ def describe(model_path, mmproj=None):
     quant = _FILE_TYPES.get(md.get("general.file_type"), "")
     return {"family": arch, "parameter_size": str(md.get("general.size_label") or ""),
             "quantization_level": quant or "unknown", "context_length": int(md.get(arch + ".context_length") or 0),
-            "name": str(md.get("general.name") or ""), "capabilities": caps, "has_template": bool(tpl)}
+            "name": str(md.get("general.name") or ""), "capabilities": caps, "has_template": bool(tpl),
+            "kind": gguf_kind(md)}
 
 
 # ------------------------------------------------------------------ the store
@@ -542,8 +610,9 @@ def _link(src, dest):
 
 
 # ------------------------------------------------------------------ where a model comes from
-def hf_files(repo):
-    """[(quant, bytes, path, sha256, [every part])] for the GGUF weights in a Hugging Face repo, and its mmproj."""
+def hf_files(repo, helpers=None):
+    """[(quant, bytes, path, sha256, [every part])] for the GGUF weights in a Hugging Face repo, and its mmproj.
+    helpers, a list, gets the paths of the .gguf files left out because they are not models."""
     tree = _json(f"https://huggingface.co/api/models/{repo}/tree/main?recursive=true")
     ggufs = [f for f in tree if f.get("type") == "file" and str(f.get("path", "")).lower().endswith(".gguf")]
     oid = lambda f: (f.get("lfs") or {}).get("oid") or None   # noqa: E731
@@ -552,7 +621,9 @@ def hf_files(repo):
     rows = []
     for f in ggufs:
         p = f["path"]
-        if "mmproj" in p.lower():
+        if "mmproj" in p.lower() or helper_kind_by_name(p):
+            if helpers is not None and helper_kind_by_name(p):
+                helpers.append(p)
             continue
         sp = SPLIT_RE.search(p)
         if sp and sp.group(1) != "00001":
@@ -777,10 +848,18 @@ def _choose_hf_row(repo, rows, quant, want_file, progress):
     Returns (row, quant or None)."""
     if want_file:
         row = next((r for r in rows if r[2] == want_file), None)
+        if not row and helper_kind_by_name(want_file):
+            raise EngineError(not_a_model(helper_kind_by_name(want_file), want_file, sorted(_by_quant(rows))), 422)
         if not row:
             raise EngineError(f"{repo} has no file {want_file}", 404)
         return row, quant
     by = _by_quant(rows)
+    if quant and quant not in by and helper_kind_by_name(quant):
+        # hf.co/owner/repo:<a helper file's name>, the way a picker that lists every file writes it
+        raise EngineError(not_a_model(helper_kind_by_name(quant), quant, sorted(by)), 422)
+    if not by:
+        raise EngineError(f"{repo} has only files that are not models (adapters, projectors or drafters). "
+                          "Take the base model it was made for from its own repo.", 422)
     pick, note = (quant, "") if quant else pick_quant(by)
     if note and progress:
         progress({"status": note})
@@ -791,11 +870,18 @@ def _choose_hf_row(repo, rows, quant, want_file, progress):
 
 def _pull_hf(spec, progress):
     repo, quant, want_file = parse_hf(spec)
-    rows, mm = hf_files(repo)
+    helpers = []
+    rows, mm = hf_files(repo, helpers)
+    if not rows and helpers:
+        raise EngineError(not_a_model(helper_kind_by_name(want_file or quant or helpers[0]) or
+                                      helper_kind_by_name(helpers[0]), want_file or quant or helpers[0]), 422)
     if not rows:
         raise EngineError(f"{repo} has no .gguf files (search Hugging Face for a GGUF build of it)", 404)
     (_q, _size, path, sha, parts), quant = _choose_hf_row(repo, rows, quant, want_file, progress)
     base = f"https://huggingface.co/{repo}/resolve/main/"
+    kind = remote_kind(base + urllib.parse.quote(parts[0][0]))
+    if kind != "model":     # named like a model, but its header says otherwise: nothing is downloaded
+        raise EngineError(not_a_model(kind, path, sorted(k for k, r in _by_quant(rows).items() if r[2] != path)), 422)
     name_key = hashlib.sha256((repo + path).encode()).hexdigest()
     if len(parts) == 1:
         rel, sha = _fetch_blob(base + urllib.parse.quote(path), parts[0][1], sha, progress, os.path.basename(path),
@@ -808,12 +894,43 @@ def _pull_hf(spec, progress):
             fetch(base + urllib.parse.quote(part), os.path.join(d, os.path.basename(part)), size, part_sha, progress,
                   os.path.basename(part))
         rel = os.path.join("blobs", f"sha256-{sha}.d", os.path.basename(path))
+    _refuse_helper(rel, path)    # before the projector is fetched for it
     mm_rel = None
     if mm:
         mm_path, mm_size, mm_sha = mm
         mm_rel, _ = _fetch_blob(base + urllib.parse.quote(mm_path), mm_size, mm_sha, progress,
                                 os.path.basename(mm_path), key="mm-" + (mm_sha or "x")[:24])
     return Pulled(f"hf.co/{repo}:{quant}" if quant else f"hf.co/{repo}/{path}", rel, mm_rel, {}, sha)
+
+
+def _refuse_helper(rel, label):
+    """Raise when the stored file at rel is not a model, after removing the store's own copy (or link) of it.
+    Nothing outside the store is touched: a local file that was linked in stays where it was."""
+    try:
+        kind = gguf_kind(gguf_meta(blob_path(rel), limit=64))
+    except (OSError, ValueError, struct.error):
+        return
+    if kind == "model":
+        return
+    full = os.path.realpath(blob_path(rel))
+    if full.startswith(os.path.realpath(BLOBS) + os.sep):
+        with contextlib.suppress(OSError):
+            os.remove(blob_path(rel))
+    raise EngineError(not_a_model(kind, label), 422)
+
+
+HEADER_PEEK = 8 << 20   # the metadata of a GGUF comes first; general.* keys are in its first kilobytes
+
+
+def remote_kind(url):
+    """'model' | 'adapter' | 'projector' from the first HEADER_PEEK bytes of a remote GGUF (a ranged request).
+    'model' when the header cannot be read: the check after the download still runs."""
+    try:
+        with _open(url, {"Range": f"bytes=0-{HEADER_PEEK - 1}"}, timeout=30) as r:
+            head = r.read(HEADER_PEEK)
+        return gguf_kind(gguf_meta_stream(io.BytesIO(head), limit=64, label="header", partial=True))
+    except (OSError, ValueError, EngineError, urllib.error.URLError):
+        return "model"
 
 
 def _manifest_layers(man):
@@ -937,6 +1054,7 @@ def pull(source, name=None, params=None, progress=None, local_ok=True):
         got = _pull_source(src, progress, local_ok)
     except ValueError as e:
         raise EngineError(str(e), 400)
+    _refuse_helper(got.model, got.source)
     if progress:
         progress({"status": "writing manifest"})
     man = _save(name or _default_name(got.source), got.model, got.mmproj, dict(got.params, **(params or {})),
@@ -2219,6 +2337,9 @@ class Pool:
         fixed for this GPU, else auto (fitted to the GPU), else DEFAULT_CTX; never under what the request asked."""
         def cap(n):
             return min(n, trained) if trained else n
+        if _kind_of(man) != "model":   # an adapter or projector stored before pulls refused them: say what it is
+            raise EngineError(f"{shown(man['name'])}: " + not_a_model(_kind_of(man), man.get("source") or man["name"])
+                              + f" Remove it with: gnoc engine rm {shown(man['name'])}", 422)
         free = free_vram_mib()
         why = memory_refusal(shown(man["name"]), int(man.get("size") or 0),
                              (free << 20) if free is not None else gpu()[1], avail_ram_bytes())
@@ -2544,13 +2665,34 @@ def _details(man):
     info = man.get("info") or {}
     return {"parent_model": "", "format": "gguf", "family": info.get("family") or "",
             "families": [info.get("family") or ""], "parameter_size": info.get("parameter_size") or "",
-            "quantization_level": info.get("quantization_level") or "unknown"}
+            "quantization_level": info.get("quantization_level") or "unknown", "kind": _kind_of(man)}
 
 
-def tags():
-    return {"models": [{"name": shown(m["name"]), "model": shown(m["name"]), "modified_at": m.get("modified_at"),
-                        "size": m.get("size") or 0, "digest": m.get("digest") or "", "details": _details(m)}
-                       for m in models()]}
+_KIND_CACHE = {}
+
+
+def _kind_of(man):
+    """'model' or what else a stored entry is. Entries saved before the kind was recorded are read once."""
+    k = (man.get("info") or {}).get("kind")
+    if k:
+        return k
+    rel = man.get("model") or ""
+    if rel not in _KIND_CACHE:
+        try:
+            _KIND_CACHE[rel] = gguf_kind(gguf_meta(blob_path(rel), limit=64))
+        except (OSError, ValueError, struct.error):
+            _KIND_CACHE[rel] = "model"
+    return _KIND_CACHE[rel]
+
+
+def tags(everything=False):
+    """The models, as Ollama lists them. A stored file that is not a model (a LoRA adapter or projector pulled
+    before pulls refused them) is left out, so no picker offers it; everything=True (/api/tags?all=1) lists it
+    too, with details.kind, so it can still be found and removed."""
+    rows = [{"name": shown(m["name"]), "model": shown(m["name"]), "modified_at": m.get("modified_at"),
+             "size": m.get("size") or 0, "digest": m.get("digest") or "", "details": _details(m)}
+            for m in models()]
+    return {"models": [r for r in rows if everything or r["details"]["kind"] == "model"]}
 
 
 def ps():
@@ -2994,7 +3136,8 @@ ROUTES = {("GET", "/"): Handler.h_root,
           ("GET", "/api/version"): lambda h: h._send(version()),
           ("POST", "/api/gnoc/update"): Handler.h_gnoc_update,
           ("POST", "/api/gnoc/image"): Handler.h_gnoc_image,
-          ("GET", "/api/tags"): lambda h: h._send(tags()),
+          ("GET", "/api/tags"): lambda h: h._send(tags(
+              "all=1" in (urllib.parse.urlsplit(h.path).query or "").split("&"))),
           ("GET", "/api/machine"): lambda h: h._send(machine()),
           ("GET", "/api/ps"): lambda h: h._send(ps()),
           ("POST", "/api/show"): Handler.h_show,
@@ -3217,7 +3360,7 @@ def start(wait=15):
     os.makedirs(HOME, exist_ok=True)
     # Windows: CREATE_NO_WINDOW, never DETACHED_PROCESS. A detached server has no console at all, so every console
     # program it starts (llama-server, nvidia-smi, the --help probes) got a NEW visible terminal window of its own:
-    # the "terminal keeps popping up" that Brandon saw 2026-12-01. A hidden console is inherited by all of them.
+    # the "terminal keeps popping up" reported 2026-12-01. A hidden console is inherited by all of them.
     kw = {"creationflags": 0x08000000 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
     with open(LOG, "ab") as lf:
         subprocess.Popen([_console_python(), os.path.abspath(__file__), "serve"], stdout=lf, stderr=subprocess.STDOUT,

@@ -390,7 +390,8 @@ def quants(repo):
     out = []
     for f in hf(f"/api/models/{repo}/tree/main?recursive=true"):
         p = f.get("path", "")
-        if p.endswith(".gguf") and "mmproj" not in p:
+        # adapters, projectors and drafters are not models: never listed as a quant to pull
+        if p.endswith(".gguf") and "mmproj" not in p and not gnoc_engine.helper_kind_by_name(p):
             m = re.search(r"((?:I?Q\d[_A-Z0-9]*)|F16|BF16|F32)(?:-\d+-of-\d+)?\.gguf$", p, re.I)
             out.append((m.group(1).upper() if m else p, f.get("size", 0), p))
     return out

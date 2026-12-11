@@ -30,7 +30,7 @@ WIN = os.name == "nt"
 class OnWindows(unittest.TestCase):
     def test_a_windowless_process_starts_console_programs_hidden(self):
         # pythonw (the gnoc window, the engine) has no console: without CREATE_NO_WINDOW every git, nvidia-smi or
-        # llama-server it starts flashes a terminal window of its own (Brandon, 2026-12-01)
+        # llama-server it starts flashes a terminal window of its own (reported 2026-12-01)
         pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
         if not os.path.isfile(pyw):
             self.skipTest("no pythonw.exe")

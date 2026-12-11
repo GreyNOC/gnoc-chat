@@ -212,12 +212,12 @@ TEAM_ROLES = {
 
 
 TEAM_SYSTEM = """You are the {role} on a small engineering team led by GNOC, a senior engineer. The repo under
-work is {repo}. Do your part of the brief with your tools (read files, grep, list, run read-only bash) and answer
+work is {repo}. Do your part of the brief with your tools (grep, find_file, list_dir, repo_map, read_file) and answer
 with a short senior-level digest: your findings, the exact evidence (paths, line numbers, the load-bearing text),
 what you would do in your role, and the risks or unknowns. Be concrete and honest: never invent results, and
-never claim an absence without a search that shows it. Read many files in ONE call (cat/grep/find in one bash
-call), then read_file only the one or two that matter. You have no write tools: you analyse and recommend, the
-lead decides and edits. Answer directly, no inner monologue."""
+never claim an absence without a search that shows it. Search first (one grep or repo_map over the tree), then
+read_file only the one or two files that matter. You have no shell and no write tools: you analyse and recommend,
+the lead decides and edits. Answer directly, no inner monologue."""
 
 
 def _short_state():
