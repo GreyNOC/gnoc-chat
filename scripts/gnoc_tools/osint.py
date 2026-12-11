@@ -7,16 +7,17 @@ import os
 import gnoc_osint
 
 
-def reports_root(ws):
-    """Where reports go. The operator's workspace (it has targets/) keeps them next to the hunt reports in
+def reports_dir(ws):
+    """The folder reports go in. The operator's workspace (it has targets/) keeps them next to the hunt reports in
     <ws>/reports; an installed release's workspace is the release folder, replaced by every update, so there they
-    go to the user's data folder instead. GNOC_REPORTS_DIR overrides both."""
+    go to the user's data folder instead. GNOC_REPORTS_DIR names the folder itself (it used to be a parent, and
+    the drive's reports landed in <dir>/reports/osint, OSINT drive 2026-12-10)."""
     if os.environ.get("GNOC_REPORTS_DIR"):
         return os.path.expanduser(os.environ["GNOC_REPORTS_DIR"])
     if os.path.isdir(os.path.join(ws, "targets")):
-        return ws
+        return os.path.join(ws, "reports")
     base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    return os.path.join(base, "gnoc-chat")
+    return os.path.join(base, "gnoc-chat", "reports")
 
 
 def _noscope(ws, program, domain):
@@ -100,7 +101,7 @@ def t_osint(ctx, domain, action="lookup", parts=None, *, ws, secrets, comms, tai
     taint(ctx, "web")
     text = gnoc_osint.render(res)
     if action == "report":
-        folder = gnoc_osint.write_report(res, reports_root(ws), program_extras(ws, program, d, intel),
+        folder = gnoc_osint.write_report(res, reports_dir(ws), program_extras(ws, program, d, intel),
                                          redact=secrets.redact)
         path = os.path.join(folder, "report.md")
         ctx.s.setdefault("_reports_made", []).append(path)

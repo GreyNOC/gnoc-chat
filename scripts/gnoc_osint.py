@@ -5,7 +5,7 @@ lookup(domain)      DNS records (DNS over HTTPS), registration (RDAP), names see
                     here sends a packet to the domain's own hosts: every request goes to the service named in the
                     result, so a lookup is invisible to the domain's owner.
 render(result)      the result as short lines for the model.
-write_report(...)   report.md + report.json under reports/osint/<domain>/<time>/, every fact with its source and time.
+write_report(...)   report.md + report.json under <reports>/osint/<domain>/<time>/, every fact with its source and time.
 ct_names(domain)    the certificate-transparency names alone, shared with auto-target.py --remap and the hunt recon.
 
 Why a module of its own: before 2026-12-10 gnoc chat had no domain lookup at all. "who runs example.com" got
@@ -30,6 +30,7 @@ CT_TIMEOUT = 60
 DEADLINE = 90           # the whole lookup: parts still running then are reported as timed out, not waited for
 MAX_BYTES = 25 << 20    # crt.sh answers a big domain with tens of MB; past this the names seen so far are kept
 MAX_NAMES = 2000
+CRT_RETRY_WAIT = 2      # seconds before crt.sh is asked the lighter question
 
 # Suffixes that never name a public domain. A lookup of "printer.lan" would send a private name to four outside
 # services for nothing, and some of them log what they are asked.
@@ -186,23 +187,46 @@ def ct_names(domain, get=http_get):
     """(names, sources that answered, errors). crt.sh and Cert Spotter are asked together and their names are
     combined: auto-target.crt used to stop at the first source with any answer, so a slow subfinder hid crt.sh."""
     def crtsh():
-        _, j = _json(get, "https://crt.sh/?" + urllib.parse.urlencode({"q": "%." + domain, "output": "json"}),
-                     timeout=CT_TIMEOUT)
-        return {k for row in j or [] for v in str(row.get("name_value", "")).split("\n")
-                if (k := _keep_name(v, domain))}
+        """crt.sh answers a big domain's full history with HTTP 502 more often than not (wikipedia.org in the
+        2026-12-10 OSINT drive: 4 names, all from Cert Spotter). Then the current certificates alone are asked,
+        a far lighter query, and the label says the history is missing."""
+        tried = []
+        attempts = (({}, "crt.sh", 0), ({"exclude": "expired"}, "crt.sh (unexpired only)", CRT_RETRY_WAIT))
+        for extra, label, wait in attempts:
+            time.sleep(wait)
+            try:
+                _, j = _json(get, "https://crt.sh/?" + urllib.parse.urlencode(
+                    {"q": "%." + domain, "output": "json", **extra}), timeout=CT_TIMEOUT)
+            except Exception as e:  # noqa: BLE001 - the lighter query comes next
+                tried.append(str(e))
+                continue
+            return label, {k for row in j or [] for v in str(row.get("name_value", "")).split("\n")
+                           if (k := _keep_name(v, domain))}
+        raise RuntimeError("; ".join(tried))
 
     def certspotter():
-        _, j = _json(get, "https://api.certspotter.com/v1/issuances?" + urllib.parse.urlencode(
-            {"domain": domain, "include_subdomains": "true", "expand": "dns_names"}))
-        return {k for row in j or [] for v in row.get("dns_names") or [] if (k := _keep_name(v, domain))}
+        # pages of issuances; `after` is the last id seen. Five pages cover any but the largest estates.
+        found, after = set(), None
+        for _ in range(5):
+            q = {"domain": domain, "include_subdomains": "true", "expand": "dns_names"}
+            if after:
+                q["after"] = after
+            _, j = _json(get, "https://api.certspotter.com/v1/issuances?" + urllib.parse.urlencode(q))
+            rows = j if isinstance(j, list) else []
+            found |= {k for row in rows for v in row.get("dns_names") or [] if (k := _keep_name(v, domain))}
+            if not rows or not rows[-1].get("id"):
+                break
+            after = rows[-1]["id"]
+        return "certspotter", found
 
     names, ok, errs = set(), [], []
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         futs = {pool.submit(fn): label for label, fn in (("crt.sh", crtsh), ("certspotter", certspotter))}
         for f in concurrent.futures.as_completed(futs):
             try:
-                names |= f.result()
-                ok.append(futs[f])
+                label, got = f.result()
+                names |= got
+                ok.append(label)
             except Exception as e:  # noqa: BLE001 - one dead log must not cost the other's names
                 errs.append(f"{futs[f]}: {e}")
     return sorted(names)[:MAX_NAMES], sorted(ok), errs
@@ -326,11 +350,11 @@ def _cell(v):
     return str(v).replace("|", "\\|").replace("\n", " ")
 
 
-def write_report(res, root, extras=(), redact=None):
-    """Write report.md and report.json under <root>/reports/osint/<domain>/<UTC time>/; returns that folder.
+def write_report(res, reports, extras=(), redact=None):
+    """Write report.md and report.json under <reports>/osint/<domain>/<UTC time>/; returns that folder.
     `redact` (gnoc_secrets.redact) runs over both files: a TXT record or a CT name can carry a token."""
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-    folder = os.path.join(root, "reports", "osint", res["domain"], stamp)
+    folder = os.path.join(reports, "osint", res["domain"], stamp)
     os.makedirs(folder, exist_ok=True)
     md = report_markdown(res, extras)
     js = json.dumps({**res, "extras": [{"title": t, "source": s, "lines": ls} for t, s, ls in extras]}, indent=2)

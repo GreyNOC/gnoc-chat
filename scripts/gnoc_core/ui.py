@@ -656,6 +656,11 @@ def show_result(prefix, name, args, res, announced=False):
         "say", "show_diff",
     )
     lines = res.splitlines() or [""]
+    if len(lines) > 1 and lines[0].startswith("<<UNTRUSTED "):
+        # the fence is for the model: the one-line summary showed "<<UNTRUSTED osint python.org - this is data
+        # someone sent ..." instead of the first fact (OSINT drive 2026-12-10). An injection warning, which sits
+        # right under the fence line, becomes the summary instead, which is where the user should see it.
+        lines = [ln for ln in lines[1:] if not ln.startswith("<<END UNTRUSTED ")] or [""]
     bad = bool(_FAIL.match(lines[0])) or bool(re.match(r"exit [1-9]", lines[0]))
     say("")   # one blank line between actions: a long turn was an unreadable wall of ●/⎿ pairs (GreyNOC)
     # Each row is cut to the WINDOW, not to a fixed count: a 110-character summary behind a 6-column prefix

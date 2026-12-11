@@ -1531,11 +1531,17 @@ def handle_slash(agent, line, legacy):
         words = rest.split()
         report = bool(words) and words[0].lower() == "report"
         target = words[1] if report and len(words) > 1 else (words[0] if words and not report else "")
+        import gnoc_osint
+        name, why = gnoc_osint.normalize(target) if target else (None, "")
         if not target:
             say(dim("  usage: /osint <domain>  ·  /osint report <domain>   (passive: public services only)"))
+        elif not name:
+            # refused before the "looking up" line: "looking up 8.8.8.8 ..." then a refusal read as if it had tried
+            say(red(f"  refused: {why}"))
         else:
-            say(dim(f"  looking up {target} (DNS, registration, certificate logs, web archive) ..."))
-            say(_osint.plain(gnoc_agent.t_osint(agent.ctx, target, "report" if report else "lookup")))
+            say(dim(f"  looking up {name} (DNS, registration, certificate logs, web archive) ..."))
+            out = _osint.plain(gnoc_agent.t_osint(agent.ctx, name, "report" if report else "lookup"))
+            say(red("  " + out) if out.startswith(("refused", "held")) else out)
     elif cmd == "exit":
         say(dim("  leaving the chat"))
         return "exit"  # the REPL loop reads this and leaves the same way q does

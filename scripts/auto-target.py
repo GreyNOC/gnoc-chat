@@ -172,7 +172,7 @@ def crt(domain, ct=None, subfinder=None):
         names |= {k for k in (_keep(n, domain) for n in got) if k}
         log(f"ct logs {domain}: {len(got)} names from {', '.join(answered) or 'none'}"
             + (f" ({'; '.join(e[:60] for e in errs)})" if errs else ""))
-        if "crt.sh" in answered or attempt:
+        if any(a.startswith("crt.sh") for a in answered) or attempt:
             break
         time.sleep(10)
     return sorted(names)
