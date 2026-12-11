@@ -2246,6 +2246,8 @@ def drive_goal(agent, first_prompt=None, why=""):
                 say(yellow("  global STOP is set; the goal waits") + dim("  (/stop off clears it, then /goal resume)"))
                 break
             if cap and turns >= cap:
+                # the user's budget: held, so their next message does not buy another unbounded run
+                agent.s["_goal_hold"] = True
                 say(yellow(f"  goal turn budget reached ({cap}, GNOC_GOAL_TURNS)") + dim("  ·  /goal resume continues"))
                 break
             agent.interrupted = False
@@ -2256,6 +2258,10 @@ def drive_goal(agent, first_prompt=None, why=""):
             elif stall >= 2:
                 prompt = GOAL_STALL_NUDGE.format(n=stall) + prompt
             before = _goal_fingerprint(d)
+            # a WORK goal is code in a repo: its turns are measured by the files they change, like /work's (L-B12).
+            # A hunt's probes change no file and are still progress, so only WORK goals get the tree check.
+            work_goal = str(d.get("text") or "").startswith("WORK:")
+            tree = __import__("gnoc_tools.plan", fromlist=["_tree_print"])._tree_print() if work_goal else None
             ans = agent.turn(prompt)
             turns += 1
             if agent.interrupted:
@@ -2268,6 +2274,7 @@ def drive_goal(agent, first_prompt=None, why=""):
             if not (ans or "").strip():
                 empty += 1
                 if empty >= GOAL_EMPTY_MAX:
+                    agent.s["_goal_hold"] = True   # "the goal waits": a question must not restart it on a dead lead
                     say(red(f"  {empty} turns in a row with no answer (lead model down?); the goal waits")
                         + dim("  ·  /goal resume when it is back"))
                     break
@@ -2282,10 +2289,14 @@ def drive_goal(agent, first_prompt=None, why=""):
                 break
             moved = _goal_fingerprint(after) != before
             tools = int(agent.s.get("_turn_tools_last") or 0)
-            stall = 0 if (moved or tools) else stall + 1
+            # long-horizon drive 2026-12-10, LT7: 55 calls in 16 minutes with one 1-line edit, resumed after the
+            # user's message, and the count stayed 0 because each turn had called a tool
+            still = tree is not None and __import__("gnoc_tools.plan", fromlist=["_tree_print"])._tree_print() == tree
+            stall = 0 if (moved or (tools and not still)) else stall + 1
             said_done = bool(_SAID_DONE.search(ans)) and not moved
             if stall >= GOAL_STALL_MAX:
-                say(yellow(f"  {stall} turns with no tool call and no progress on the goal; handing back to you")
+                say(yellow(f"  {stall} turns with no progress on the goal"
+                           + (" and no file changed" if still else " and no tool call") + "; handing back to you")
                     + dim("  ·  give it a new angle, or /goal resume"))
                 break
     except KeyboardInterrupt:

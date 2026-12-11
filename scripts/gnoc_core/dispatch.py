@@ -405,6 +405,11 @@ def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
         except Exception:  # noqa: BLE001
             fixed = {"_raw": args["_raw"]}
         args = fixed if "_raw" not in fixed else {MALFORMED_ARGS: str(args["_raw"])[:300]}
+    if isinstance(args, dict) and "_cut_at_output_limit" in args:
+        return (name, args, f"not run: your reply reached the output limit while you were still writing this {name} "
+                "call, so its arguments were cut off part-way and nothing was done. Send smaller pieces: write a file "
+                "in parts (write_file the first part, then edit_file to add each next part after its last lines), "
+                "or one shorter call.")
     if MALFORMED_ARGS in args:
         return (name, args, f"not run: the arguments of your {name} call were not valid JSON "
                 f"({args[MALFORMED_ARGS][:120]!r}). Send the call again with a valid JSON object.")

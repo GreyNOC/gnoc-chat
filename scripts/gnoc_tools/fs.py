@@ -6,6 +6,7 @@ import re as _re
 import stat as _stat
 import threading as _threading
 
+from gnoc_core import llmwire as _llmwire
 from gnoc_core.runtime import bind
 
 
@@ -213,7 +214,9 @@ def t_read_file(ctx, path, offset=1, limit=250, question=""):
     chunk = lines[offset - 1: offset - 1 + limit]
     whole = offset == 1 and offset - 1 + limit >= len(lines)
     seen = ctx.s.setdefault("_whole_files", {}) if isinstance(getattr(ctx, "s", None), dict) else {}
-    stamp = (_file_sig(p), len(lines))
+    # the cut count: once anything has been trimmed or folded out of the window since the read, the earlier copy may
+    # be gone, and a refusal would leave the model with no way to see the file (LT10, see llmwire.WINDOW_CUTS)
+    stamp = (_file_sig(p), len(lines), _llmwire.WINDOW_CUTS[0])
     if whole and seen.get(p) == stamp:
         # launch #18 read a 37-line capture four times with limit 200, 300, 350: the whole file was in the window
         # after the first call

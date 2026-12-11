@@ -447,6 +447,38 @@ class AChangedFileIsNotHiddenByTheReadCache(Repo):
         self.assertIn("already shown in full", third)
 
 
+class AReadCutFromTheWindowCanBeReadAgain(Repo):
+    """Long-horizon drive 2026-12-10 LT10: SPEC.md's first read was trimmed out of a 16k window, the trim note said
+    "re-run the tool", and read_file refused the re-run three times as "already shown in full"."""
+
+    def _read_twice(self, cut):
+        self.write("SPEC.md", "# spec\nadd prints the new id\n")
+        G._exec("read_file", {"path": "SPEC.md"}, self.ctx)
+        cut()
+        return G._exec("read_file", {"path": "SPEC.md"}, self.ctx)
+
+    def test_a_read_trimmed_by_compaction_is_served_again(self):
+        msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "build it"},
+                {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "read_file",
+                                                                                  "arguments": {"path": "SPEC.md"}}}]},
+                {"role": "tool", "content": "SPEC " * 4000}] + [
+                {"role": "tool", "content": "x"} for _ in range(7)]
+        again = self._read_twice(lambda: G._compact(msgs, 2000, keep_from=1, hunt=False))
+        self.assertIn("add prints the new id", again)
+        self.assertNotIn("already shown in full", again)
+
+    def test_a_read_cut_from_an_overflowing_request_is_served_again(self):
+        body = {"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "go"}]
+                + [{"role": "tool", "content": "y" * 9000} for _ in range(3)]
+                + [{"role": "user", "content": "z"} for _ in range(6)]}
+        again = self._read_twice(lambda: self.assertTrue(G._ctx_overflow_fix("local", body, 30000, cap=4096)))
+        self.assertIn("add prints the new id", again)
+
+    def test_with_nothing_cut_the_re_read_is_still_refused(self):
+        again = self._read_twice(lambda: None)
+        self.assertIn("already shown in full", again)
+
+
 class PatchRenamesAreChecked(Repo):
     def test_a_rename_onto_a_hook_is_refused(self):
         self.write(".claude/hooks/h.sh", "h\n")

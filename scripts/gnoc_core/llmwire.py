@@ -7,6 +7,13 @@ import socket
 import llm_endpoints
 
 
+# How many times anything has been cut out of what the model sees (compaction here or in gnoc_core.compact). read_file
+# answers a re-read of a whole file with "already shown in full" only when nothing was cut since that read: the lead
+# was refused SPEC.md three times after its first read had been trimmed away, told by the trim note itself to
+# "re-run the tool", and spent ten minutes catting files through bash (long-horizon drive 2026-12-10, LT10).
+WINDOW_CUTS = [0]
+
+
 def _ctx_overflow_fix(host, body, n_tokens, cap=None):
     """Repair an exceed_context_size refusal in place. Returns True when the request changed and is worth a retry.
     Within the host's ceiling (llm_endpoints.CTX_MAX) the window grows to the prompt plus reply room; at the ceiling
@@ -102,6 +109,8 @@ def _ctx_overflow_fix(host, body, n_tokens, cap=None):
             msgs.insert(note_at, {"role": "assistant", "content": f"({dropped} earlier tool step(s) of this work were "
                                   "cut from this request to fit the context window; re-run one if its result is needed)"})
             trimmed += dropped
+    if trimmed:
+        WINDOW_CUTS[0] += 1
     return trimmed > 0
 
 

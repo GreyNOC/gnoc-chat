@@ -1035,6 +1035,35 @@ class Plan(Tmp):
         d, n = PLAN.progress(p)
         self.assertEqual((d, n), (0, 2))
 
+    def test_a_one_word_action_is_completed_from_its_why(self):
+        """Long-horizon drive 2026-12-10: steps {"action": "add", "why": "implement the add command with amount,
+        category, date, note"} were refused six times and /work stopped with no plan."""
+        plan = {"goal": "build the ledger CLI from SPEC.md",
+                "steps": [{"action": "add", "verify": "python3 ledger.py add 5 food",
+                           "why": "implement the add command with amount, category, date, note"},
+                          {"action": "rm", "why": "implement rm with id lookup and exit 1 on unknown"},
+                          {"action": "", "why": "write tests for every command"}]}
+        ok, err = PLAN.validate(plan)
+        self.assertTrue(ok, err)
+        steps = PLAN.normalize(plan)["steps"]
+        self.assertEqual(steps[0]["action"], "add: implement the add command with amount, category, date, note")
+        self.assertEqual(steps[1]["action"], "rm: implement rm with id lookup and exit 1 on unknown")
+        self.assertEqual(steps[2]["action"], "write tests for every command")
+        self.assertEqual(PLAN.normalize(self.good)["steps"][0]["action"], "compress the hero images",
+                         "an action that says enough is left as written")
+        one_word = PLAN.normalize({"goal": "build the ledger CLI from SPEC.md",
+                                   "steps": [{"action": "read", "why": "see all 7 command handlers"},
+                                             {"action": "refactor", "why": "tidy"}]})["steps"]
+        self.assertEqual(one_word[0]["action"], "read: see all 7 command handlers", "LT3: one word plus its why")
+        self.assertEqual(one_word[1]["action"], "refactor", "a why too thin to add anything leaves it as written")
+
+    def test_a_short_action_with_no_usable_why_is_refused_and_told_why(self):
+        for step in ({"action": "rm"}, {"action": "rm", "why": "do it"}, {"action": "", "why": ""}):
+            ok, err = PLAN.validate({"goal": "build the ledger CLI from SPEC.md", "steps": [step]})
+            self.assertFalse(ok, step)
+            self.assertIn("says too little", err)
+            self.assertIn("e.g. action=", err)
+
     def test_save_load_one_line_next_block(self):
         p = PLAN.normalize(self.good)
         PLAN.save("sid-1", p)

@@ -110,6 +110,11 @@ def _asks_picture_questions(answer):
                               r"artwork|sticker|portrait|render|painting|sketch)s?\b", a))
 
 
+DEGENERATE_RETRY = ("Your last answer repeated one sentence over and over and was cut off, so it said nothing. Do not "
+                    "describe what you are about to do. If a search answers this (a place, a business, a fact, a "
+                    "price), call web_search now. Otherwise answer in a few sentences.")
+
+
 def _dedupe_table_rows(answer):
     """Markdown table rows that repeat an earlier row's first cell (or only say "Already listed" / "Duplicate entry") are dropped, and a stray lone "|" line at the end: "which services could I safely turn off" put
     `sysstat.service` in its table five times (defense batch 20)."""
@@ -298,6 +303,19 @@ def _other_gpu_for_worker(lead_host):
 # the tool-free answer after a step limit: "a few lines" (see Agent._turn's step-limit branch)
 CLOSING_MAX_TOKENS = 3072
 
+def _spinning(fn, spin, label):
+    """fn, with the status line running for as long as it does. The end-of-turn notes summary is a worker call of
+    66-96 s that printed nothing and froze the spinner, so every /work turn ended in a dead-looking screen for
+    a minute and a half (long-horizon drive 2026-12-10, turn 4)."""
+    def call(*args, **kwargs):
+        spin.start(label)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            spin.stop()
+    return call
+
+
 class Agent:
     """One chat. Settings live in session.json and carry over; the conversation itself is per launch: every
     `gnoc chat` starts fresh and saves its history to sessions/<sid>.json, which /resume (or gnoc chat -c) loads."""
@@ -403,6 +421,21 @@ class Agent:
             head = lin.head() if lin else None
             if head:
                 doc.update(parent=head, segments=len(lin.numbers()), turns_archived=lin.turns_archived())
+                # the request that names the chat was compacted into a segment: name it from there, or /resume
+                # called a long /work chat "how far along are you?" (long-horizon drive 2026-12-10, LT3). Not
+                # always the FIRST segment: mid-turn compaction archives trimmed tool output first, and LT11's
+                # request was in segment 14 of 16, so /resume said "(no message)". The segments are read in order
+                # until one names the chat, once per chat; the name is kept so later saves read nothing.
+                kept = self.s.get("_archived_title")
+                if not (isinstance(kept, tuple) and kept[0] == self.s.get("sid")):
+                    kept = (self.s.get("sid"), "")
+                    for n in lin.numbers()[:200]:
+                        t = _title_of((lin.read(n) or {}).get("messages") or [])
+                        if t != "(no message)" and not t.startswith("/"):
+                            kept = (self.s.get("sid"), t)
+                            break
+                    self.s["_archived_title"] = kept
+                doc["title"] = kept[1] or _title_of(history)
             _atomic_json(_session_path(self.s["sid"]), doc)
 
     def reset(self):
@@ -527,8 +560,9 @@ class Agent:
             if not ok:
                 say(hang(red("  ⎿  ") + T.byellow("unverified: ") + yellow(why), indent=5))
                 _activity({"ev": "tool", "phase": "end", "name": "done_gate", "ok": False, "out": why[:200]})
+            return ok
         except Exception:   # noqa: BLE001 - a warning is never worth a failed turn
-            pass
+            return True
 
     def turn(self, user_text, deep=False):
         """One exchange; returns the answer, or "" when there is none. _turn handles the model and tool errors
@@ -928,7 +962,13 @@ class Agent:
             _activity({"ev": "turn", "phase": "end", "sid": self.s.get("sid"), "ok": True,
                        "secs": round(time.time() - t0, 2),
                        "text": re.sub(r"\s+", " ", str(answer or "")).strip()[:120]})
-            self._done_gate(user_text, answer)
+            gate_ok = self._done_gate(user_text, answer)
+            hint, self._skill_hint = getattr(self, "_skill_hint", ""), ""
+            if hint and gate_ok:
+                # after the gate, never above it: "that took 11 steps and finished clean ... save that as a skill"
+                # sat over the gate's "unverified: the last run of run_tests reported a real failure" (long-horizon
+                # drive 2026-12-10, turn 11). The turn's own flags had cleared; the gate reads what really ran.
+                say(dim("  ⎿  " + hint))   # a suggestion only: nothing is proposed or saved by this line
             _turn_done_alert(time.time() - t0, answer)   # a long turn rings, so it never needs babysitting
             return answer
         except KeyboardInterrupt:
@@ -1021,6 +1061,8 @@ class Agent:
         # notes they leave are rewritten from the archived originals before the turn's history is saved.
         compact_kw = _compact_kwargs(_STATE.sessions_dir, self.s.get("sid"), hunt_stance(self.ctx, user_text),
                                      llm_chat=llm_chat, resolve=resolve)
+        if compact_kw.get("summarize"):
+            compact_kw["summarize"] = _spinning(compact_kw["summarize"], SPIN, "Writing session notes")
         compact_fast = dict(compact_kw, summarize=None)
         if pre_pct > 88:
             say(dim("  ⎿  ") + yellow(f"context near full ({pre_pct}%); compacting older turns first"))
@@ -1815,6 +1857,15 @@ class Agent:
                         if note_reasons_in_content(model):
                             MON.append(self.s.get("sid"), f"{model}: reasons in its content with thinking off; "
                                                           "thinking stays on for it from now on")
+                if m.pop("_cut_calls", None) and m.get("tool_calls"):
+                    # The reply hit its output limit while it was still writing its last call, so that call's
+                    # arguments are cut off. It used to run anyway: a 35B lead's write_file of a whole test file
+                    # (11 minutes of output) landed as 53 lines ending mid-statement, and the suite died on a
+                    # SyntaxError (long-horizon drive 2026-12-10, LT9). Its arguments are replaced by a marker the
+                    # dispatcher refuses, so nothing half-written reaches the disk and the model is told why.
+                    _fn = m["tool_calls"][-1].setdefault("function", {})
+                    _fn["arguments"] = {"_cut_at_output_limit": str(_fn.get("name") or "the call")}
+                    say(dim("  ⎿  ") + orange("✻ ") + dim("its last call was cut off at the output limit; not run"))
                 if m.pop("_think_loop", None):
                     # It looped at this depth and will again: the rest of the turn thinks shallower (gpt-oss takes
                     # a depth word, the others on/off). And THIS step is simply asked again, at once: it used to
@@ -1827,6 +1878,24 @@ class Agent:
                     if (state["think_loops"] <= 2 and not m.get("tool_calls")
                             and not (m.get("content") or "").strip()):
                         continue
+                if (_looped and world and not state.get("loop_retried") and _live_tools(tools, self.ctx)
+                        and not any(hm.get("role") == "tool" for hm in msgs[turn_start:])):
+                    # In place of the answer-alone retry below, for a WORLD question nothing has been looked up for
+                    # yet: "can you recommend a local restaurant" had web_search on offer, and the answer was "let me
+                    # search" then "I'm pulling up a few local options ..." five times, cut, with nothing searched;
+                    # the next message read that loop back and lost the question (GreyNOC 2026-12-10, Qwen3.6-35B
+                    # MTP). With its tools off it could only say it had not checked, so this one retry keeps the web
+                    # tools and tells it to make the call. It IS the turn's one retry: a second loop ends the turn
+                    # on the plain line below, never a third ask. A question about this machine keeps the
+                    # answer-alone retry (Windows defend run 2026-12-10).
+                    state["loop_retried"] = True
+                    if state["streaming"]:
+                        out("\n")
+                        state["streaming"], state["md"], state["carry"] = False, None, ""
+                        _to_window(None)
+                    say(dim("  ⎿  ") + orange("✻ ") + dim("its answer was one line on repeat; cut, asking again"))
+                    msgs.append({"role": "user", "content": DEGENERATE_RETRY})
+                    continue
                 if _looped:
                     # Its reply ran into a loop and was cut: what came before the cut was its reasoning ("Hmm...
                     # Let me re-read ..."), not an answer, and it was shown AS the answer (Windows defend run
@@ -3476,8 +3545,7 @@ class Agent:
         if self.s.get("learn", True) and (state.get("used_tools") or is_directive) and not self.interrupted \
                 and not os.environ.get("GNOC_NO_LEARN"):   # a test drive must not write GreyNOC's lesson book
             start_reflection(msgs[turn_start:], self.ctx.program)
-        if skill_hint:
-            say(dim("  ⎿  " + skill_hint))   # a suggestion only: nothing is proposed or saved by this line
+        self._skill_hint = skill_hint   # turn() says it once the done gate has passed
         say(hang(dim("  ⎿  " + MON.turn_summary(ctx_pct=ctx_pct_of(self.s["history"], host))), indent=5))   # 99 columns folded at 80 (2026-10-24)
         nb = len(T.code_blocks(answer))
         if nb and self.interactive:
@@ -3743,10 +3811,18 @@ class Agent:
             "WORK_DONE_CRITERION", "_goal_program", "_work_loop", "dim", "gnoc_goal",
             "note_program_source", "re", "red", "say", "warn_goal_excluded", "white", "yellow",
         )
+        import gnoc_plan
         task = " ".join(str(task or "").split())
         sid = self.s.get("sid")
         cur = gnoc_goal.load()
         active_like = bool(cur and cur.get("status") in ("active", "paused"))
+        carried = False
+        if not task and active_like and str(cur.get("text") or "").startswith("WORK: "):
+            # /work alone under a standing WORK goal carries that task on. With no plan it printed its usage line and
+            # did nothing after a restart and /resume (long-horizon drive 2026-12-10, LT2 turn 13); with a plan its
+            # first round was "The user asked for: " and nothing, and the lead threw the plan away (LT5, 15:39).
+            task, carried = cur["text"][len("WORK: "):].strip(), True
+            say(dim(f"  carrying on the standing goal: {task[:90]}"))
         same = bool(active_like and task and cur.get("text") in (task, f"WORK: {task}"))
         if task and active_like and not force and not same:
             say(red("  refused: a goal is already active - ") + white(repr(cur.get("text", "")[:120]))
@@ -3772,4 +3848,4 @@ class Agent:
             say(gnoc_goal.resume(owner=sid))
         elif task and no_goal:
             say(dim("  plan-only run: no standing goal will be set or closed (--no-goal)"))
-        _work_loop(self, task, cap=cap, close_goal=not no_goal)
+        _work_loop(self, task, cap=cap, close_goal=not no_goal, carried=carried and bool(gnoc_plan.load(sid)))

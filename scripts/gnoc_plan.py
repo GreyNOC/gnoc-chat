@@ -28,6 +28,19 @@ def plan_path(sid):
     return os.path.join(PLAN_DIR, f"{sid}.json")
 
 
+def _step_action(s):
+    """The step's action, with a too-short one completed from its why. The 9B wrote one-word actions ("add",
+    "rm") and put the real work in why ("implement the add command with amount, category, date, note"); the
+    refusal sent the same shape back six times and /work stopped on "no plan document after two turns"
+    (long-horizon drive 2026-12-10). A one-word action is completed the same way: a stored plan read "read",
+    "read", "run_tests", "update" with the meaning only in why (LT3)."""
+    action = " ".join(str(s.get("action") or "").split())
+    why = " ".join(str(s.get("why") or "").split())
+    if (len(action) < 4 or " " not in action) and len(why) >= 8:
+        return f"{action}: {why}" if action else why
+    return action
+
+
 def validate(plan):
     """(ok, err). Shape and sanity, before anything is written or shown. Steps need an ACTION; verify/why
     default to '' (the model must not be forced to invent a check it does not know yet)."""
@@ -45,9 +58,10 @@ def validate(plan):
     for i, s in enumerate(steps, 1):
         if not isinstance(s, dict):
             return False, f"step {i} is not a dict"
-        action = " ".join(str(s.get("action") or "").split())
+        action = _step_action(s)
         if len(action) < 4:
-            return False, f"step {i} needs action=<what to DO, concretely>"
+            return False, (f"step {i} needs action=<what to DO, concretely>: {action!r} says too little. Write "
+                           f"the work itself, e.g. action='implement the rm command; an unknown id exits 1'")
         status = str(s.get("status") or "pending").lower()
         if status not in STEP_STATUS:
             return False, f"step {i} status {status!r} is not one of {', '.join(STEP_STATUS)}"
@@ -58,7 +72,7 @@ def normalize(plan):
     """The stored shape: trimmed text, defaults filled, exactly the fields the panel reads."""
     steps = []
     for s in plan.get("steps") or []:
-        steps.append({"action": " ".join(str(s.get("action") or "").split())[:_TEXT_MAX],
+        steps.append({"action": _step_action(s)[:_TEXT_MAX],
                       "verify": " ".join(str(s.get("verify") or "").split())[:_TEXT_MAX],
                       "why": " ".join(str(s.get("why") or "").split())[:_TEXT_MAX],
                       "status": str(s.get("status") or "pending").lower(),

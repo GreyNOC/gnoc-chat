@@ -13,6 +13,7 @@ import os
 import re
 
 from . import lineage as _lineage
+from . import llmwire as _llmwire
 from . import summary as _summary
 from .runtime import bind
 from .session import _own_text
@@ -149,6 +150,7 @@ def _trim_tool(m, cap, tag, hunt=True):
     if len(c) > cap and "tool output trimmed]" not in c:
         keep = _paths(c, hunt)
         m["content"] = c[:cap] + f"\n[{tag}]" + (("\nfiles: " + ", ".join(keep[:8])) if keep else "")
+        _llmwire.WINDOW_CUTS[0] += 1   # a whole-file read in it is no longer on screen (read_file checks this)
 
 
 def _tool_tokens(tools):
@@ -302,6 +304,8 @@ def _compact(msgs, ctx_tokens, keep_from=None, overhead=0, hunt=True, lineage=No
             dropped.append(msgs.pop(first))
             limit -= 1
     shift = -len(dropped)
+    if dropped:
+        _llmwire.WINDOW_CUTS[0] += 1
     old_note = msgs[start]["content"] if has_note else ""
     seg, archive_err = 0, None
     if before is not None and originals is not None:

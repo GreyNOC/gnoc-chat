@@ -315,6 +315,29 @@ class Sessions(unittest.TestCase):
         self.assertEqual(G._title_of([{"role": "user", "content": "Your last test run has failures (test_a), and"},
                                       {"role": "user", "content": "add a sqlite backend"}]), "add a sqlite backend")
 
+    def test_a_work_chat_is_named_by_its_task_never_by_a_work_prompt(self):
+        """Long-horizon drive 2026-12-10 LT2 turn 9: /resume named the chat "You have worked on this without a plan
+        document, and /work tracks the" once compaction had dropped the user's request."""
+        import gnoc_tools.plan as PL
+        from gnoc_core.session import NOTES_TAG
+        task = "build everything in SPEC.md, with the tests it asks for"
+        first = {"role": "user", "content": G.WORK_PROMPT.format(task=task)}
+        self.assertEqual(G._title_of([first]), task)
+        later = [{"role": "user", "content": NOTES_TAG + "\nnotes"},
+                 {"role": "user", "content": PL.WORK_NEED_PLAN},
+                 {"role": "user", "content": G.WORK_CONTINUE},
+                 {"role": "user", "content": G.WORK_STALL_NUDGE.format(n=3) + G.WORK_CONTINUE},
+                 {"role": "user", "content": "Call plan(action=set, goal=..., steps=[{action, verify, why}, ...]) with "
+                                             "your steps NOW - do not describe them in prose - then start step 1."}]
+        import gnoc_tools.plan as PLN
+        later += [{"role": "user", "content": PLN.WORK_CHURN_NUDGE.format(n=3) + G.WORK_CONTINUE},
+                  {"role": "user", "content": PLN.WORK_AUDIT.format(task=task)}]
+        self.assertEqual(G._title_of(later), "(no message)", "every /work prompt is gnoc's, not the user's")
+        self.assertEqual(G._title_of(later + [{"role": "user", "content": "how far along are you?"}]),
+                         "how far along are you?")
+        self.assertEqual(G._title_of([{"role": "user", "content": "Continue the parser work please"}]),
+                         "Continue the parser work please", "his own 'Continue ...' is still his")
+
     def test_sessions_show_times_on_the_local_clock(self):
         import datetime as dt
         from gnoc_core.commands import _local_stamp
@@ -4471,6 +4494,34 @@ class PlanTool(unittest.TestCase):
         self.assertTrue(G.t_plan(self.ctx, action="clear").startswith("plan cleared"))
         self.assertIn("no plan yet", G.t_plan(self.ctx, action="show"))
 
+    def test_two_updates_in_one_reply_both_land(self):
+        """LT11 19:27: "step 1 -> done" and "step 2 -> doing" ran in parallel; each saved its own copy of the plan
+        and step 1 was back to doing. The load is slowed so the two calls overlap whenever nothing serializes them."""
+        import threading
+        G.t_plan(self.ctx, action="set", goal="make the site faster",
+                 steps=[{"action": "do one", "verify": "check one", "why": "w"},
+                        {"action": "do two", "verify": "check two", "why": "w2"}])
+        real = self.P.load
+
+        def slow_load(sid):
+            got = real(sid)
+            time.sleep(0.2)
+            return got
+        self.P.load = slow_load
+        try:
+            calls = [threading.Thread(target=G.t_plan, args=(self.ctx,),
+                                      kwargs={"action": "update", "index": 1, "status": "done", "evidence": "ok"}),
+                     threading.Thread(target=G.t_plan, args=(self.ctx,),
+                                      kwargs={"action": "update", "index": 2, "status": "doing"})]
+            for t in calls:
+                t.start()
+            for t in calls:
+                t.join(5)
+        finally:
+            self.P.load = real
+        steps = self.P.load("plan-test-sid")["steps"]
+        self.assertEqual([st["status"] for st in steps], ["done", "doing"])
+
     def test_bad_arguments_change_nothing(self):
         self.assertIn("bad arguments", G.t_plan(self.ctx, action="set", goal="short"))
         self.assertIn("no plan to update", G.t_plan(self.ctx, action="update", status="done"))
@@ -4628,11 +4679,274 @@ class WorkLoop(unittest.TestCase):
         self.assertEqual(rounds, 2, "the first turn plus one strict retry, then stop")
         self.assertTrue(any("no plan document after two turns" in s for s in self.said))
 
+    def test_a_planless_round_that_ran_tools_is_asked_for_a_plan_not_told_to_continue_one(self):
+        """Long-horizon drive 2026-12-10 turn 5: round 2 got "Continue the plan" with no plan, then the loop stopped."""
+        a = self.Stub()   # tools ran in round 1, and no plan was set
+        G._work_loop(a, "build the spec", cap=6)
+        self.assertEqual(len(a.calls), 2)
+        self.assertIn("without a plan document", a.calls[1])
+        self.assertNotIn("Continue the plan", a.calls[1])
+        self.assertTrue(any("no plan document after two turns" in s for s in self.said), "still planless: it stops")
+
+    def test_the_plan_set_after_the_demand_carries_the_work_on(self):
+        a = self.Stub()
+
+        def turn(text):
+            a.calls.append(text)
+            if "without a plan document" in text:
+                self.P.save("work-sid", self._plan(2))
+            elif "Continue the plan" in text:
+                plan = self.P.load("work-sid")
+                for st in plan["steps"]:
+                    st["status"] = "done"
+                self.P.save("work-sid", plan)
+            return "ok"
+        a.turn = turn
+        G._work_loop(a, "build the spec", cap=6)
+        self.assertEqual(len(a.calls), 3)
+        self.assertIn("Continue the plan", a.calls[2], "with a plan in place, round 3 continues it")
+        self.assertTrue(any("all 2 plan step(s) done" in s for s in self.said))
+
+    def test_a_stop_that_says_work_continues_holds_the_goal(self):
+        """Long-horizon drive 2026-12-10 turn 9: after /work stopped, a question restarted the goal loop unbounded."""
+        a = self.Stub()
+        self.P.save("work-sid", self._plan(5))
+        G._work_loop(a, "big job", cap=2)
+        self.assertTrue(a.s.get("_goal_hold"), "the user's work budget holds the goal")
+        b = self.Stub("other-sid")
+        G._work_loop(b, "planless job", cap=6)
+        self.assertTrue(b.s.get("_goal_hold"), "so does a stop for want of a plan")
+
+    def test_a_finished_or_needs_stop_does_not_hold_and_work_clears_an_old_hold(self):
+        a = self.Stub()
+        self.P.save("work-sid", self._plan(3))
+        a.s["_goal_hold"] = True
+        a.turn = lambda text: (a.calls.append(text) or "NEEDS: pick a domain")
+        G._work_loop(a, "blocked job", cap=6)
+        self.assertNotIn("_goal_hold", a.s, "/work clears the old hold, and NEEDS: is answered, not held")
+
     def test_work_alone_without_a_plan_refuses(self):
         a = self.Stub()
         self.assertEqual(G._work_loop(a, "", cap=6), 0)
         self.assertEqual(a.calls, [])
         self.assertTrue(any("/work <task> starts a long task" in s for s in self.said))
+
+    def _bare_work(self, goal_text, with_plan=False, status="active"):
+        """Agent.work("") over a goal file in the temp dir, with the loop replaced by a recorder."""
+        import types
+        import gnoc_goal
+        saved_path, saved_loop = gnoc_goal.PATH, G._work_loop
+        gnoc_goal.PATH = os.path.join(self.tmp, "goal.json")
+        seen = []
+        G._work_loop = lambda agent, task, cap=None, close_goal=True, carried=False: seen.append((task, carried))
+        try:
+            if goal_text:
+                d, why = gnoc_goal.set_goal(goal_text, None, owner="work-sid", acceptance=["plan completion"])
+                self.assertTrue(d, why)
+                if status != "active":
+                    d["status"] = status
+                    gnoc_goal.save(d)
+            if with_plan:
+                self.P.save("work-sid", self._plan(2))
+            a = self.Stub()
+            a.ctx = types.SimpleNamespace(program=None)
+            a.save = lambda: None
+            G.Agent.work(a, "")
+            return seen, gnoc_goal.load()
+        finally:
+            gnoc_goal.PATH, G._work_loop = saved_path, saved_loop
+
+    def test_work_alone_carries_on_a_standing_work_goal_that_has_no_plan(self):
+        """Long-horizon drive 2026-12-10 LT2 turn 13: after a restart and /resume, /work printed its usage line and
+        did nothing, though the WORK goal held the task word for word (its plan had never been stored)."""
+        seen, goal = self._bare_work("WORK: build the ledger CLI from SPEC.md")
+        self.assertEqual(seen, [("build the ledger CLI from SPEC.md", False)])
+        self.assertEqual(goal.get("text"), "WORK: build the ledger CLI from SPEC.md", "the same goal, not a second one")
+        self.assertTrue(any("carrying on the standing goal" in s for s in self.said))
+
+    def test_work_alone_resumes_a_paused_work_goal(self):
+        seen, goal = self._bare_work("WORK: build the ledger CLI from SPEC.md", status="paused")
+        self.assertEqual(seen, [("build the ledger CLI from SPEC.md", False)])
+        self.assertEqual(goal.get("status"), "active")
+
+    def test_work_alone_over_a_plan_carries_the_task_and_continues_the_plan(self):
+        """LT5 15:39: /work alone over a stored plan sent "The user asked for: " and nothing; the lead replaced
+        the plan. The goal's task rides along (the audit needs it) and the plan is continued, not replanned."""
+        seen, _goal = self._bare_work("WORK: build the ledger CLI from SPEC.md", with_plan=True)
+        self.assertEqual(seen, [("build the ledger CLI from SPEC.md", True)])
+        seen, goal = self._bare_work("find an idor on the lab app")
+        self.assertEqual(seen, [("", False)], "a /goal the user set is not turned into a /work task")
+        self.assertEqual(goal.get("text"), "find an idor on the lab app")
+        seen, _goal = self._bare_work("")
+        self.assertEqual(seen, [("", False)])
+
+    def test_every_later_round_restates_the_task_as_the_authority(self):
+        """LT5 15:39-16:07: after compaction the lead served its own tests ("./ledg", a "get" command) over SPEC.md
+        for half an hour; the continue prompt never named the task."""
+        a = self.Stub()
+        self.P.save("work-sid", self._plan(3))
+        G._work_loop(a, "build everything in SPEC.md", cap=3)
+        self.assertNotIn("The task, in the user's words", a.calls[0], "the first round carries the task already")
+        for later in a.calls[1:]:
+            self.assertIn("The task, in the user's words: build everything in SPEC.md", later)
+            self.assertIn("change them, not the task", later)
+        b = self.Stub()
+        self.P.save("work-sid", self._plan(3))
+        G._work_loop(b, "", cap=2)
+        self.assertFalse(any("The task, in the user's words" in c for c in b.calls), "no task, nothing to restate")
+
+    def test_the_first_round_asks_for_a_new_plan_only_for_a_task_given_now(self):
+        firsts = []
+        # Agent.work passes carried=True only when the goal's task meets a stored plan
+        for task, carried, with_plan in (("", False, True), ("build the ledger", True, True),
+                                         ("build the ledger", False, False), ("build the ledger", False, True)):
+            a = self.Stub()
+            if with_plan:
+                self.P.save("work-sid", self._plan(2))
+            else:
+                self.P.clear("work-sid")
+            G._work_loop(a, task, cap=1, carried=carried)
+            firsts.append(a.calls[0])
+        self.assertTrue(firsts[0].startswith("Continue the plan"), "bare /work over a plan, no goal")
+        self.assertNotIn("The user asked for: \n", firsts[0])
+        self.assertTrue(firsts[1].startswith("Continue the plan"), "the goal's task over its existing plan")
+        self.assertTrue(firsts[2].startswith("WORK THIS TASK"), "the goal's task with no plan yet: plan it")
+        self.assertIn("The user asked for: build the ledger", firsts[2])
+        self.assertTrue(firsts[3].startswith("WORK THIS TASK"), "/work <task> given now plans it, plan or not")
+
+    def _audited_run(self, on_audit):
+        """A 1-step plan that the first turn finishes, under a live WORK goal; on_audit(n) runs inside the n-th
+        audit turn. Returns (prompts the model got, how often the loop closed the work)."""
+        a = self.Stub()
+        self.P.save("work-sid", self._plan(1))
+        closed, audits = [], [0]
+        saved = G._goal_live, G._work_resolved, G.drive_goal
+        G._goal_live = lambda agent: {"text": "WORK: build the ledger"}
+        G._work_resolved = lambda agent, plan, task, close_goal: closed.append(plan["goal"])
+        G.drive_goal = lambda agent, why="": 0
+        try:
+            def turn(text):
+                a.calls.append(text)
+                if text.startswith("Every step of your plan is marked done"):
+                    audits[0] += 1
+                    on_audit(audits[0])
+                    return "checked"
+                plan = self.P.load("work-sid")
+                i, _s = self.P.next_step(plan)
+                if i:
+                    plan["steps"][i - 1]["status"] = "done"
+                    self.P.save("work-sid", plan)
+                return "done"
+            a.turn = turn
+            G._work_loop(a, "build everything in SPEC.md", cap=12)
+        finally:
+            G._goal_live, G._work_resolved, G.drive_goal = saved
+        return a.calls, closed
+
+    def test_a_finished_plan_is_checked_against_the_task_before_the_goal_closes(self):
+        """Long-horizon drive 2026-12-10 LT3: the stored plan for "build everything in SPEC.md" was "read, read,
+        run_tests, update"; finishing it would have closed the goal with 2 of 12 acceptance checks passing."""
+        calls, closed = self._audited_run(lambda n: None)
+        audit = [c for c in calls if c.startswith("Every step of your plan is marked done")]
+        self.assertEqual(len(audit), 1)
+        self.assertIn("The user asked for: build everything in SPEC.md", audit[0])
+        self.assertIn("Re-read every document the task names", audit[0])
+        self.assertEqual(len(closed), 1, "an audit that finds nothing missing closes the work")
+        self.assertTrue(any("checking the work against the task" in s for s in self.said))
+
+    def test_a_gap_the_audit_finds_carries_the_work_on_and_the_audits_are_capped(self):
+        def gap(n):
+            self.P.save("work-sid", G.gnoc_plan.normalize({"goal": f"the missing part {n}",
+                                                           "steps": [{"action": "add the budget command"}]}))
+        calls, closed = self._audited_run(gap)
+        audits = [c for c in calls if c.startswith("Every step of your plan is marked done")]
+        self.assertEqual(len(audits), G.WORK_AUDITS_MAX if hasattr(G, "WORK_AUDITS_MAX") else 2)
+        self.assertEqual(len(closed), 1, "after the last audit the work closes instead of looping")
+        self.assertEqual(closed[0], "the missing part 2", "the gap the audit found was worked before closing")
+
+    def test_no_audit_without_a_live_work_goal(self):
+        a = self.Stub()
+        self.P.save("work-sid", self._plan(1))
+
+        def turn(text):
+            a.calls.append(text)
+            plan = self.P.load("work-sid")
+            plan["steps"][0]["status"] = "done"
+            self.P.save("work-sid", plan)
+            return "done"
+        a.turn = turn
+        G._work_loop(a, "tidy the readme", cap=5, close_goal=False)
+        self.assertFalse(any(c.startswith("Every step of your plan is marked done") for c in a.calls),
+                         "a plan-only run (--no-goal) has no goal to close, so nothing to audit")
+
+    def _churn(self, write_each_turn):
+        """A plan that never advances, under a lead that calls tools every turn; the working tree is a temp dir."""
+        import gnoc_tools.plan as PL
+        root = os.path.join(self.tmp, "repo")
+        os.makedirs(root)
+        with open(os.path.join(root, "app.py"), "w") as fh:
+            fh.write("x = 1\n")
+        saved = PL._work_root
+        PL._work_root = lambda: root
+        a = self.Stub()
+        a.s["_turn_tools_last"] = 9
+        self.P.save("work-sid", self._plan(2))
+
+        def turn(text):
+            a.calls.append(text)
+            if write_each_turn:
+                with open(os.path.join(root, f"f{len(a.calls)}.py"), "w") as fh:
+                    fh.write("y = 2\n")
+            return "still looking"
+        a.turn = turn
+        try:
+            G._work_loop(a, "build the ledger", cap=10)
+        finally:
+            PL._work_root = saved
+        return a
+
+    def test_busy_turns_that_change_nothing_are_a_stall(self):
+        """Long-horizon drive 2026-12-10 LT4: 80 calls over five turns (ls, readlink, the same failing test, re-reads),
+        no edit and no step, and the stall count stayed 0 because each turn had called tools."""
+        a = self._churn(write_each_turn=False)
+        self.assertLess(len(a.calls), 10, "it hands back before the budget")
+        self.assertTrue(any("without finishing a step or changing a single file" in c for c in a.calls))
+        self.assertTrue(any("handing back to you" in s for s in self.said))
+        self.assertTrue(a.s.get("_goal_hold"), "a stalled /work holds the goal (L-B4)")
+
+    def test_one_busy_turn_that_changed_nothing_is_told_at_once(self):
+        """LT11: a 35B turn is 15-20 minutes, and waiting three of them let a re-read loop run for most of an hour."""
+        a = self._churn(write_each_turn=False)
+        nudged = [i for i, c in enumerate(a.calls) if "without finishing a step or changing a single file" in c]
+        self.assertEqual(nudged[0], 2, "turn 1 sets the baseline, turn 2 changes nothing, turn 3 is told")
+        self.assertIn("re-reading files you already read", a.calls[2])
+
+    def test_turns_with_no_tool_call_still_wait_three_before_the_stall_nudge(self):
+        a = self.Stub()
+        self.P.save("work-sid", self._plan(2))
+        a.s["_turn_tools_last"] = 0
+        G._work_loop(a, "stalling job", cap=5)
+        first = next(i for i, c in enumerate(a.calls) if "has not advanced" in c)
+        self.assertEqual(first, 4)
+
+    def test_busy_turns_that_change_files_are_work(self):
+        a = self._churn(write_each_turn=True)
+        self.assertEqual(len(a.calls), 10, "a turn that changed a file is progress even with no step marked")
+        self.assertFalse(any("without finishing a step" in c for c in a.calls))
+
+    def test_a_tree_it_cannot_fingerprint_is_never_called_still(self):
+        import gnoc_tools.plan as PL
+        self.assertIsNone(PL._tree_print(os.path.join(self.tmp, "missing")))
+        saved = PL._TREE_MAX
+        PL._TREE_MAX = 1
+        try:
+            root = os.path.join(self.tmp, "big")
+            os.makedirs(root)
+            for i in range(3):
+                open(os.path.join(root, f"{i}.py"), "w").close()
+            self.assertIsNone(PL._tree_print(root), "past the cap there is no print, so no stall from it")
+        finally:
+            PL._TREE_MAX = saved
 
     def test_stall_nudge_after_three_unadvanced_turns(self):
         a = self.Stub()
@@ -4735,6 +5049,29 @@ class CommandSurface(unittest.TestCase):
         with __import__("contextlib").redirect_stdout(buf):
             G.handle_slash(agent, line, self.legacy)
         return re.sub(r"\x1b\[[0-9;]*m", "", buf.getvalue()), agent
+
+    def test_bare_work_reaches_the_agent_when_a_work_goal_stands(self):
+        """LT2 turn 13 (long-horizon drive 2026-12-10): the command layer printed the usage line before Agent.work
+        could carry the standing WORK goal on."""
+        import gnoc_goal
+        import gnoc_plan
+        tmp = tempfile.mkdtemp()
+        saved = gnoc_goal.PATH, gnoc_plan.PLAN_DIR
+        gnoc_goal.PATH, gnoc_plan.PLAN_DIR = os.path.join(tmp, "goal.json"), os.path.join(tmp, "plans")
+        try:
+            agent = self.Stub()
+            got = []
+            agent.work = lambda task="", **k: got.append(task)
+            out, _ = self._run("/work", agent)
+            self.assertIn("/work <task> starts a long task", out, "no goal and no plan: the usage line")
+            self.assertEqual(got, [])
+            gnoc_goal.set_goal("WORK: build the ledger CLI from SPEC.md", None, owner="x", acceptance=["c"])
+            out, _ = self._run("/work", agent)
+            self.assertNotIn("/work <task> starts a long task", out)
+            self.assertEqual(got, [""])
+        finally:
+            gnoc_goal.PATH, gnoc_plan.PLAN_DIR = saved
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_handled_legacy_and_help_sets_agree(self):
         handled, legacy = self._handled(), self._legacy_keys()
@@ -6349,6 +6686,170 @@ class EngineHardening(unittest.TestCase):
     def test_a_plain_step_limit_answer_gets_no_not_run_note(self):
         ans = self._limited_turn(2, "The bug is `a - b` in calc.py; the fix is `a + b`. Unchecked: the test.")
         self.assertNotIn("did NOT run", ans)
+
+    # ---- long-horizon drive 2026-12-10 turn 4: the end-of-turn notes summary (66-96 s on the worker) froze the screen
+    def test_spinning_runs_the_status_line_for_as_long_as_the_call(self):
+        from gnoc_core.agent import _spinning
+        log = []
+
+        class Spin:
+            def start(self, label, *a, **k):
+                log.append(("start", label))
+
+            def stop(self):
+                log.append(("stop",))
+
+        def work(x, y=1):
+            log.append(("work", x, y))
+            return x + y
+        self.assertEqual(_spinning(work, Spin(), "Writing session notes")(2, y=3), 5)
+        self.assertEqual(log, [("start", "Writing session notes"), ("work", 2, 3), ("stop",)])
+        log.clear()
+
+        def boom(_m):
+            raise TimeoutError("worker timed out")
+        with self.assertRaises(TimeoutError):
+            _spinning(boom, Spin(), "x")([])
+        self.assertEqual(log[-1], ("stop",), "a failing summary still stops the spinner")
+
+    def test_the_turns_notes_summary_runs_under_the_spinner(self):
+        from gnoc_core import agent as A
+        G.resolve = lambda role, quiet=False: ("m", "local")
+        seen, spin_log = [], []
+
+        def summarize(messages):
+            spin_log.append("summary")
+            return "notes"
+        real_kwargs, real_compact, real_spin = A._compact_kwargs, G._compact, G.SPIN
+
+        class Spin:
+            on = False
+
+            def start(self, label="", *a, **k):
+                spin_log.append(("start", label))
+
+            def stop(self, *a, **k):
+                spin_log.append("stop")
+
+            def __getattr__(self, name):
+                return lambda *a, **k: None
+        A._compact_kwargs = lambda *a, **k: {"hunt": False, "lineage": None, "summarize": summarize}
+        G._compact = lambda msgs, ctx, **kw: seen.append(kw.get("summarize")) or 0
+        G.SPIN = Spin()
+        G.llm_chat = lambda model, host, msgs, *a, **k: {"role": "assistant", "content": "hello there"}
+        try:
+            self._agent().turn("hi")
+        finally:
+            A._compact_kwargs, G._compact, G.SPIN = real_kwargs, real_compact, real_spin
+        given = [f for f in seen if f is not None]
+        self.assertTrue(given, "the end-of-turn compaction gets the summarizer")
+        self.assertIsNot(given[-1], summarize, "it is wrapped, not the bare worker call")
+        spin_log.clear()
+        self.assertEqual(given[-1]([]), "notes")
+        self.assertEqual(spin_log, [("start", "Writing session notes"), "summary", "stop"])
+
+    def test_the_last_call_of_a_reply_cut_at_the_limit_never_runs_with_its_cut_arguments(self):
+        """LT9: the cut write_file must not write half a file; the call before it was complete and still runs."""
+        G.resolve = lambda role, quiet=False: ("m", "local")
+        replies = [{"role": "assistant", "content": "", "_cut_calls": True, "tool_calls": [
+                        {"function": {"name": "read_file", "arguments": {"path": "SPEC.md"}}},
+                        {"function": {"name": "write_file", "arguments": {"path": "tests/t.py",
+                                                                          "content": "assert x =="}}}]},
+                   {"role": "assistant", "content": "I will write it in parts."}]
+        G.llm_chat = lambda *a, **k: dict(replies.pop(0)) if replies else {"role": "assistant", "content": "ok"}
+        seen = []
+
+        def run_tools(calls_, ctx, interactive, **k):
+            seen.extend(calls_)
+            return [{"role": "tool", "tool_name": c["function"]["name"], "content": "x"} for c in calls_]
+        G.run_tools = run_tools
+        self._agent().turn("write the tests")
+        args = [c["function"]["arguments"] for c in seen]
+        self.assertEqual(args[0], {"path": "SPEC.md"}, "the complete call is left as it was")
+        self.assertEqual(args[1], {"_cut_at_output_limit": "write_file"}, "the cut one carries no content")
+        self.assertTrue(any("cut off at the output limit" in s for s in self.said))
+
+    def _looped_turn(self, tools_offered):
+        G.resolve = lambda role, quiet=False: ("m", "local")
+        loop = {"role": "assistant", "content": "I'm pulling up a few local options.\n\n[cut: ...]", "_degenerate": True}
+        call = {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "web_search", "arguments": {"query": "restaurants in Springfield"}}}]}
+        # with no tools on offer the answer-alone retry (Windows defend loop fix) asks again; it answers in words
+        replies = ([loop, call, {"role": "assistant", "content": "Here are three places."}] if tools_offered
+                   else [loop, {"role": "assistant", "content": "I can't look that up here."}])
+        seen = []
+
+        def chat(model, host, msgs, *a, **k):
+            seen.append([dict(x) for x in msgs])
+            return dict(replies.pop(0)) if replies else {"role": "assistant", "content": "ok"}
+        G.llm_chat = chat
+        ran = []
+        G.run_tools = lambda calls_, ctx, interactive, **k: [
+            ran.append(c["function"]["name"]) or {"role": "tool", "tool_name": c["function"]["name"], "content": "x"}
+            for c in calls_]
+        if not tools_offered:
+            G.turn_tools = lambda *a, **k: []
+        a = self._agent()
+        answer = a.turn("can you recommend a local restaurant in springfield?")
+        return a, answer, seen, ran
+
+    def test_a_looping_answer_with_tools_on_offer_is_dropped_and_asked_again_once(self):
+        saved = G.turn_tools
+        try:
+            a, answer, seen, ran = self._looped_turn(True)
+        finally:
+            G.turn_tools = saved
+        self.assertEqual(ran, ["web_search"], "asked again, it made the call it had been narrating")
+        self.assertIn("Your last answer repeated one sentence", seen[1][-1]["content"])
+        self.assertFalse(any("pulling up" in str(m.get("content")) for m in a.s["history"]), "the loop is not kept")
+        self.assertTrue(any("one line on repeat" in s for s in self.said))
+
+    def test_a_second_loop_after_the_make_the_call_retry_ends_the_turn(self):
+        """The make-the-call retry is the turn's ONE retry: looping again ends on gnoc's plain line, no third ask."""
+        G.resolve = lambda role, quiet=False: ("m", "local")
+        loop = {"role": "assistant", "content": "I'm pulling up a few local options.\n\n[cut: ...]", "_degenerate": True}
+        seen = []
+
+        def chat(model, host, msgs, *a, **k):
+            seen.append(1)
+            return dict(loop)
+        G.llm_chat = chat
+        G.run_tools = lambda calls_, ctx, interactive, **k: []
+        answer = self._agent().turn("can you recommend a local restaurant in springfield?")
+        self.assertEqual(len(seen), 2)
+        self.assertIn("repeated itself twice", answer)
+
+    def test_a_looping_answer_on_a_toolless_turn_stands_with_its_cut_note(self):
+        saved = G.turn_tools
+        try:
+            a, answer, seen, ran = self._looped_turn(False)
+        finally:
+            G.turn_tools = saved
+        self.assertEqual(ran, [])
+        self.assertFalse(any("Your last answer repeated one sentence" in str(m.get("content"))
+                             for call in seen for m in call), "nothing to call: no make-the-call retry")
+        self.assertTrue(any("Your last reply started repeating itself" in str(m.get("content"))
+                            for call in seen for m in call), "the answer-alone retry still applies")
+
+    def _hint_turn(self, gate_ok):
+        import gnoc_skills
+        G.resolve = lambda role, quiet=False: ("m", "local")
+        G.llm_chat = lambda model, host, msgs, *a, **k: {"role": "assistant", "content": "done"}
+        real_hint, real_gate = gnoc_skills.hint, G.Agent._done_gate
+        gnoc_skills.hint = lambda *a, **k: "HINT: that finished clean; save that as a skill"
+        G.Agent._done_gate = lambda self, user_text, answer=None: gate_ok
+        try:
+            self._agent().turn("add a helper")
+        finally:
+            gnoc_skills.hint, G.Agent._done_gate = real_hint, real_gate
+        return " ".join(self.said)
+
+    def test_the_skill_hint_waits_for_the_done_gate(self):
+        """Long-horizon drive 2026-12-10 turn 11: "that took 11 steps and finished clean ... save that as a skill"
+        printed above the gate's "unverified: the last run of run_tests reported a real failure"."""
+        self.assertNotIn("finished clean", self._hint_turn(gate_ok=False))
+        self.said.clear()
+        self.assertIn("finished clean", self._hint_turn(gate_ok=True))
 
     # ---- a failing test run is not "verified" (SWE gauntlet 2026-10-24: answered "done" on 0/1 passed)
     def test_a_failing_test_run_blocks_the_done_answer(self):
@@ -8932,6 +9433,33 @@ class DefendAndScanGate20261024(unittest.TestCase):
         self.assertIn("[cut: the model hit its output limit here", out["content"])
         self.assertIn("[cut:", shown, "a streamed answer shows the cut too")
 
+    def test_a_tool_call_cut_at_the_length_limit_is_flagged(self):
+        """Long-horizon drive 2026-12-10 LT9: a write_file of a whole test file ran into the output limit and was run
+        anyway; 53 lines ending mid-statement landed on disk."""
+        call = {"function": {"name": "write_file", "arguments": {"path": "t.py", "content": "assert x =="}}}
+        out, _ = self._stream([{"message": {"content": "", "tool_calls": [call]}},
+                               {"done": True, "done_reason": "length", "prompt_eval_count": 10, "eval_count": 5}])
+        self.assertTrue(out.get("_cut_calls"))
+        out, _ = self._stream([{"message": {"content": "", "tool_calls": [call]}},
+                               {"done": True, "done_reason": "stop", "prompt_eval_count": 10, "eval_count": 5}])
+        self.assertNotIn("_cut_calls", out, "a call that finished is not cut")
+
+    def test_a_repetition_cut_is_said_on_screen_and_counted(self):
+        """GreyNOC 2026-12-10: "I'm pulling up a few local options" x5 stopped mid-sentence with no note on screen, and
+        the usage line read "0 in / 0 out" because the stream was broken off before the usage block."""
+        line = {"message": {"content": "I'm pulling up a few local options to see what's worth checking out.\n\n"}}
+        out, shown = self._stream([line] * 12 + [{"done": True, "prompt_eval_count": 0, "eval_count": 0}])
+        self.assertTrue(out.get("_degenerate"))
+        self.assertIn("[cut: the model started repeating itself", shown)
+        u = G.last_usage()
+        self.assertGreater(sum(v for v in u.values() if isinstance(v, int)), 0, f"no tokens counted: {u}")
+
+    def test_a_plain_answer_is_not_flagged_as_a_loop(self):
+        out, shown = self._stream([{"message": {"content": "Try the corner diner on Main Street.\n"}},
+                                   {"done": True, "done_reason": "stop", "prompt_eval_count": 50, "eval_count": 9}])
+        self.assertNotIn("_degenerate", out)
+        self.assertNotIn("[cut:", shown)
+
     def test_a_normal_stop_or_a_cut_tool_call_gets_no_cut_note(self):
         out, _ = self._stream([{"message": {"content": "All 13 tests pass."}},
                                {"done": True, "done_reason": "stop", "prompt_eval_count": 10, "eval_count": 5}])
@@ -8984,6 +9512,11 @@ class DefendAndScanGate20261024(unittest.TestCase):
 
     # ---- the tool list has to FIT the host, or the fallback model overflows before it starts
     def test_the_whole_registry_does_not_fit_the_fallback_model(self):
+        # a machine on a 16k window (`gnoc engine context 16k`); the local default became 32k on 2026-12-10
+        with unittest.mock.patch.dict(G.CTX, {"local": 16384}):
+            self._test_the_whole_registry_does_not_fit_the_fallback_model()
+
+    def _test_the_whole_registry_does_not_fit_the_fallback_model(self):
         """The premise. If this ever stops being true the fitting can be simplified away."""
         allt = G.turn_tools(False, False)
         self.assertGreater(G._tool_tokens(allt), G.ctx_for("local"),
@@ -9512,6 +10045,11 @@ class DefendAndScanGate20261024(unittest.TestCase):
             self.assertEqual(dead, [], f"{listname} names tools that do not exist: {dead}")
 
     def test_a_long_hunt_still_fits_the_fallback_model(self):
+        # a machine on a 16k window (`gnoc engine context 16k`); the local default became 32k on 2026-12-10
+        with unittest.mock.patch.dict(G.CTX, {"local": 16384}):
+            self._test_a_long_hunt_still_fits_the_fallback_model()
+
+    def _test_a_long_hunt_still_fits_the_fallback_model(self):
         """The property the whole tool-fitting change exists for: system prompt + fitted tools + a
         compacted history must fit a 16k context. Before tonight the fixed overhead alone was 22,012
         tokens against 16,384, so the request overflowed before any history was added."""
@@ -9572,6 +10110,11 @@ class DefendAndScanGate20261024(unittest.TestCase):
         self.assertGreaterEqual(seen["timeout"], 20.0, "never below the 20s floor")
 
     def test_slash_tools_shows_what_is_loaded_and_what_is_not(self):
+        # a machine on a 16k window (`gnoc engine context 16k`); the local default became 32k on 2026-12-10
+        with unittest.mock.patch.dict(G.CTX, {"local": 16384}):
+            self._test_slash_tools_shows_what_is_loaded_and_what_is_not()
+
+    def _test_slash_tools_shows_what_is_loaded_and_what_is_not(self):
         """Once the tool list is fitted per turn, what the model can call is no longer obvious."""
         self.assertIn("/tools", G.AGENT_HELP)
         import types

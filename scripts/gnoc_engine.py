@@ -101,9 +101,11 @@ BLOBS = os.path.join(MODELS, "blobs")
 MANIFESTS = os.path.join(MODELS, "manifests")
 PIDFILE = os.path.join(HOME, "engine.pid")
 LOG = os.path.join(HOME, "engine.log")
-DEFAULT_CTX = 16384   # the CPU, an embedding runner, or a llama.cpp too old to fit the window to the GPU
+# 32k, not 16k (GreyNOC 2026-12-10, "default 32k"): at 16k a coding lead's tools and system prompt left it ~5k tokens
+# to work in. `gnoc engine context` still sets any other size.
+DEFAULT_CTX = 32768   # the CPU, an embedding runner, or a llama.cpp too old to fit the window to the GPU
 with contextlib.suppress(ValueError):
-    DEFAULT_CTX = max(2048, int(os.environ.get("GNOC_ENGINE_CTX", "16384")))
+    DEFAULT_CTX = max(2048, int(os.environ.get("GNOC_ENGINE_CTX", "32768")))
 # CONTEXT PER GPU (GreyNOC 2026-11-25: "can we have the harness assign context allotments based on the user's
 # hardware? or give the user the choice of how much context on each gpu"). "auto", the default, starts llama-server
 # with -c 0 and llama.cpp's own fit: the biggest window that keeps EVERY layer on the GPU with FIT_MARGIN MiB left
@@ -111,7 +113,7 @@ with contextlib.suppress(ValueError):
 # where the fixed 16,384 left most of the card idle, and a fixed 131,072 silently put 8 of 33 layers on the CPU.
 # `gnoc engine context` sets a fixed window per GPU instead (context.json, keyed by the GPU's name).
 FIT_MARGIN = int(os.environ.get("GNOC_ENGINE_FIT_MARGIN", "1024") or 1024)
-AUTO_MIN = 16384      # auto never goes below this: under it llama.cpp keeps the window and moves layers instead
+AUTO_MIN = 32768      # auto never goes below this (the 32k default above): under it llama.cpp moves layers instead
 AUTO_MAX = int(os.environ.get("GNOC_ENGINE_AUTO_MAX", "131072") or 131072)
 # Speculative decoding from n-grams already in the prompt: no draft model, no extra memory. An answer that repeats
 # code it was shown (an edit, a patch) came out 1.9x faster (40.1 -> 75.5 tok/s, 228 of 250 drafts accepted) and

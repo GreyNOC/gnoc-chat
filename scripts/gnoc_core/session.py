@@ -50,7 +50,17 @@ INJECTED = (NOTES_TAG, "[HUNT ", "BOT EVENTS", "BOT FINDINGS", "Now answer me di
             # the end-of-turn request receipts (gnoc_core/receipts.py TAG), a harness note, never his words
             "[RECEIPTS (harness)",
             # every later nudge of a turn carries agent.NOTICE in front (gnoc_core/agent.py _mark_notices)
-            "[notice from gnoc")
+            "[notice from gnoc",
+            # /work's own turn prompts (gnoc_tools/plan.py): a resumed chat was named "You have worked on this without
+            # a plan document, and /work tracks the" once compaction dropped his request (long-horizon drive
+            # 2026-12-10, LT2 turn 9)
+            "You have worked on this without a plan document", "Continue the plan. Work the next unfinished step",
+            "Your plan has not advanced for ", "Call plan(action=set, goal=..., steps=", "You have run tools for ",
+            "Every step of your plan is marked done. Before this task closes",
+            # the turn loop's retry after a repetition cut (agent.DEGENERATE_RETRY)
+            "Your last answer repeated one sentence over and over")
+# /work's first turn wraps his task: the task is his, the rest is gnoc's
+_WORK_WRAP = "WORK THIS TASK AUTONOMOUSLY TO COMPLETION. The user asked for: "
 # preambles gnoc puts IN FRONT of GreyNOC's own words; the words after the first blank line are still his
 _PREAMBLES = ("BOT EVENTS since my last message:", "[I interrupted my previous request on purpose",
               "[the user ran /undo since my last message")
@@ -229,6 +239,8 @@ def _own_text(content):
     c = str(content or "").strip()
     while c.startswith(_PREAMBLES):
         c = c.split("\n\n", 1)[1].strip() if "\n\n" in c else ""
+    if c.startswith(_WORK_WRAP):
+        c = c[len(_WORK_WRAP):].split("\n\n", 1)[0]
     # ... and the notes gnoc appends AFTER them: /sessions listed a chat as "do you remember what we found in the
     # lab? [gnoc: this asks about an EA" (drive 2026-12-10, turn 549)
     c = c.split("\n\n[gnoc:", 1)[0]

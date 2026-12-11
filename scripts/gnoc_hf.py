@@ -376,7 +376,7 @@ def _pull(on, src, name, label, ui=None):
     try:
         gnoc_engine.remote_pull(host, src, on_row=on_row)
         prog.row({"status": "registering it with the model server"})
-        gnoc_engine.remote_create(host, name, src, {"num_ctx": 16384, "temperature": 0.2}, show=False)
+        gnoc_engine.remote_create(host, name, src, {"num_ctx": 32768, "temperature": 0.2}, show=False)
     except gnoc_engine.EngineError as e:
         prog.stop()
         raise RuntimeError(f"the download did not finish: {e}")
@@ -437,7 +437,7 @@ def _create_from_safetensors(repo, name, on, ui=None):
     dest = os.path.join(CACHE, repo.replace("/", "__"))
     _download(repo, files, dest, ui)
     with tempfile.NamedTemporaryFile("w", suffix=".Modelfile", delete=False) as tf:
-        tf.write(f"FROM {dest}\nPARAMETER num_ctx 16384\nPARAMETER temperature 0.2\n")
+        tf.write(f"FROM {dest}\nPARAMETER num_ctx 32768\nPARAMETER temperature 0.2\n")
     prog = Progress(ui)
     prog.start(f"Converting {name} to q4_K_M (a few minutes)")
     try:

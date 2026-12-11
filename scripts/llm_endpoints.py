@@ -570,7 +570,37 @@ def failover(role, default=DEFAULT):
 # orch-bot brain 16384 for the same 35B; Ollama starts a new runner when num_ctx changes, so the model unloaded and
 # reloaded 14 times in five minutes (08:35Z-08:40Z) while the two alternated, and two of the lead's calls got a 500
 # that read as "cannot start". One table, imported by gnoc_agent.CTX and orch_brain.
-CTX = {"local": 16384, "desktop": 32768, "split": 16384}
+# The local engine's window is the user's to set, with ONE knob: `gnoc engine context N` (or GNOC_ENGINE_CTX), the
+# same setting the engine itself reads. With nothing set, 32768. GreyNOC 2026-12-10, after a 35B lead with a 16k
+# window spent most of each /work round re-reading the files the window had just cut: "make it adjustable but
+# default 32k". gnoc chat asks the engine for at least this much; the engine loads max(model num_ctx, request).
+LOCAL_CTX_DEFAULT = 32768
+
+
+def local_ctx():
+    """The window gnoc asks the local engine for: GNOC_ENGINE_CTX, else the number `gnoc engine context` saved (the
+    one saved for every GPU, or the only one saved), else LOCAL_CTX_DEFAULT. 'auto' counts as not set: the engine may
+    fit more, and gnoc learns that from its answers. Never fails: a missing or broken engine module means the
+    default."""
+    try:
+        import gnoc_engine
+        env = gnoc_engine.parse_ctx(os.environ.get("GNOC_ENGINE_CTX", ""))
+        if isinstance(env, int):
+            return env
+        saved = gnoc_engine.ctx_settings()
+        nums = {gnoc_engine.parse_ctx(v) for v in saved.values()}
+        nums = {n for n in nums if isinstance(n, int)}
+        every = gnoc_engine.parse_ctx(saved.get("*"))
+        if len(nums) == 1:
+            return nums.pop()
+        if isinstance(every, int):
+            return every
+    except Exception:  # noqa: BLE001 - the window setting must never be what stops a model call
+        pass
+    return LOCAL_CTX_DEFAULT
+
+
+CTX = {"local": local_ctx(), "desktop": 32768, "split": 16384}
 
 
 def ctx_for_host(host):
@@ -580,7 +610,7 @@ def ctx_for_host(host):
 # for a bigger window (prompt + 2048, up to 65536). On the desktop's 16 GB card the 35B at 32768 already holds ~14 GB;
 # the bigger runner died at start ("exit status 0xc0000409 ... CUDA error: shared object initialization failed"),
 # the lead read it as "cannot start" and fell to the 9B. Past this ceiling the prompt is trimmed, not the window grown.
-CTX_MAX = {"local": 16384, "desktop": 32768, "split": 16384}
+CTX_MAX = {"local": CTX["local"], "desktop": 32768, "split": 16384}   # local: the window the user set
 
 
 def ctx_max(host):

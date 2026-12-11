@@ -57,7 +57,10 @@ def _slash_remembered(agent, line, legacy):
     finally:
         sys.stdout = real
         agent._slash_capturing = False
-        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", "".join(tee.buf)).strip()
+        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", "".join(tee.buf))
+        # the prompt bar is redrawn while a command runs mid-turn, and the tee kept it: the model read "[output of
+        # /tasks] T1 ... ┌─[gnoc]─[<folder>]─[◎ goal]─[ctx 24%]└──╼ $" (long-horizon drive 2026-12-10, turn 6)
+        text = re.sub(r"(?s)┌─\[gnoc\].*?└──╼ \$ ?", "", text.replace("\x01", "").replace("\x02", "")).strip()
         s = getattr(agent, "s", None)
         if isinstance(s, dict) and s.get("_one_shot") and not s.get("history") \
                 and __import__("os").environ.get("GNOC_KEEP_SLASH_ONESHOT") != "1":
@@ -403,7 +406,9 @@ def handle_slash(agent, line, legacy):
             if cap < 1:
                 say(red("  --turns must be at least 1"))
                 return
-        if not task and not gnoc_plan.load(agent.s.get("sid")):
+        cur = gnoc_goal.load()
+        work_goal = cur.get("status") in ("active", "paused") and str(cur.get("text") or "").startswith("WORK: ")
+        if not task and not gnoc_plan.load(agent.s.get("sid")) and not work_goal:
             say(red("  /work <task> starts a long task; /work alone continues the active plan")
                 + dim("  (--turns N caps the loop, --accept \"criterion\" gates the goal, --no-goal plans only)"))
             return

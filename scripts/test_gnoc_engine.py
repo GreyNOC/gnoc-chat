@@ -2106,7 +2106,8 @@ class ContextPerGpu20261125(Store):
 
     def test_auto_is_the_default_and_learns_the_window_it_got(self):
         r, made = self.load({"name": "m", "model": "x"}, want=16384)
-        self.assertEqual((made, r.ctx), ([(16384, True)], 61696))
+        self.assertEqual((made, r.ctx), ([(E.AUTO_MIN, True)], 61696), "auto starts at no less than AUTO_MIN")
+        self.assertEqual(E.AUTO_MIN, 32768, "the 32k default (GreyNOC 2026-12-10)")
 
     def test_a_request_bigger_than_the_gpu_holds_gets_its_window_as_ollama_would(self):
         r, made = self.load({"name": "m", "model": "x"}, want=100000)

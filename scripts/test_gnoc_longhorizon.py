@@ -400,6 +400,75 @@ class GoalDriverTests(LongHorizonTestCase):
         self.assertEqual(n, 3)
         self.assertIn("budget reached", out)
 
+    def test_a_budget_holds_the_goal_until_he_says_continue(self):
+        """Long-horizon drive 2026-12-10 turn 9: "budget reached ... /goal resume continues", and then his next
+        question restarted the goal with no budget."""
+        os.environ["GNOC_GOAL_TURNS"] = "2"
+        try:
+            self.drive()
+            self.assertTrue(self.fake.s.get("_goal_hold"))
+            before = len(self.prompts)
+            self.assertEqual(self.agent.goal_after_turn(self.fake, "what does this file do?"), 0)
+            self.assertEqual(len(self.prompts), before)
+        finally:
+            os.environ.pop("GNOC_GOAL_TURNS", None)
+        self.script = [("done", 1, self._achieve)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertGreater(self.agent.goal_after_turn(self.fake, "continue"), 0)
+
+    def test_a_dead_lead_holds_the_goal(self):
+        self.script = [("", 0, None)] * 5
+        self.drive()
+        self.assertTrue(self.fake.s.get("_goal_hold"))
+
+    def _busy(self, goal_text, write):
+        """Ten busy turns (tools every turn, the goal never moves) under GNOC_GOAL_TURNS=10, in a temp working tree."""
+        import gnoc_tools.plan as PL
+        self.goal.clear(owner="s1", force=True)
+        self.goal.set_goal(goal_text, owner="s1")
+        self.fake.s.pop("_goal_hold", None)   # a budget stop holds the goal (L-B4); each run here starts fresh
+        root = os.path.join(self.tmp, "repo")
+        os.makedirs(root, exist_ok=True)
+        n = [0]
+
+        def effect(fake):
+            if write:
+                n[0] += 1
+                with open(os.path.join(root, f"f{n[0]}.py"), "w") as fh:
+                    fh.write("x = 1\n")
+        self.script = [("reading more", 7, effect)] * 10
+        saved, env = PL._work_root, os.environ.get("GNOC_GOAL_TURNS")
+        PL._work_root = lambda: root
+        os.environ["GNOC_GOAL_TURNS"] = "10"
+        try:
+            return self.drive()
+        finally:
+            PL._work_root = saved
+            if env is None:
+                os.environ.pop("GNOC_GOAL_TURNS", None)
+            else:
+                os.environ["GNOC_GOAL_TURNS"] = env
+
+    def test_busy_turns_on_a_work_goal_that_change_no_file_are_a_stall(self):
+        """Long-horizon drive 2026-12-10 LT7: resumed after the user's message, the goal driver ran 55 calls in 16
+        minutes with one 1-line edit, and its stall count stayed 0 because each turn had called a tool."""
+        n, out = self._busy("WORK: build everything in SPEC.md", write=False)
+        self.assertLess(n, 10)
+        self.assertIn("no file changed; handing back to you", out)
+
+    def test_busy_turns_that_change_files_or_hunt_are_progress(self):
+        n, out = self._busy("WORK: build everything in SPEC.md", write=True)
+        self.assertEqual(n, 10, out)
+        self.assertNotIn("handing back", out)
+        n, out = self._busy("keep the lab app's nightly checks green", write=False)
+        self.assertEqual(n, 10, "only a WORK goal is measured by files; any other goal's tool calls are progress")
+        self.assertNotIn("handing back", out)
+
+    def test_a_stall_still_resumes_on_his_next_message(self):
+        self.script = [("thinking about it", 0, None)] * 20
+        self.drive()
+        self.assertNotIn("_goal_hold", self.fake.s, "a stall asks for a new angle: his message is one")
+
     def test_a_program_goal_runs_the_continuous_hunt(self):
         d = self.goal.load()
         d["program"] = "acme"

@@ -266,6 +266,14 @@ class InTheGate(Base):
         self.assertEqual(Dsp._kills_gnoc("pkill -f firefox"), "")
         self.assertEqual(Dsp._kills_gnoc("kill 999999999"), "")
 
+    def test_a_call_cut_at_the_output_limit_is_refused_and_told_how_to_split(self):
+        """Long-horizon drive 2026-12-10 LT9: a cut write_file wrote 53 lines ending mid-statement."""
+        _n, _a, pre = G._plan_call("write_file", {"_cut_at_output_limit": "write_file"}, self.ctx, False, None)
+        self.assertIn("reached the output limit", pre or "")
+        self.assertIn("write a file in parts", pre or "")
+        _n, _a, pre = G._plan_call("read_file", {"path": "x.py"}, self.ctx, False, None)
+        self.assertNotIn("output limit", pre or "")
+
     def test_one_own_server_refusal_ends_every_other_route(self):
         """Defense batch 11: refused kill on gnoc's llama-server, the lead tried kill -9, pm2 stop, defend respond
         four times and an edit of a defender lock file, then told them to run kill -9 on it."""

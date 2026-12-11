@@ -157,7 +157,88 @@ def _work_resolved(agent, plan, task, close_goal):
         say(closing)
 
 
-def _work_loop(agent, task, cap=None, close_goal=True):
+# A later /work round with no plan yet. Round 2 used to get WORK_CONTINUE ("Continue the plan...") although no plan
+# existed, and the loop then stopped with "no plan document after two turns": 51 minutes and 136 tool calls of real
+# work on SPEC.md were handed back half done (long-horizon drive 2026-12-10, turn 5).
+WORK_NEED_PLAN = ("You have worked on this without a plan document, and /work tracks the task across turns with one. "
+                  "Call plan(action=set, goal=..., steps=[{action, verify, why}, ...]) NOW for the WHOLE task, the "
+                  "parts you already did included; then mark each part you already finished with plan(action=update, "
+                  "index=N, status=done, evidence=<the output that proves it>) and go on with the next unfinished "
+                  "step. Do not describe the plan in prose.")
+
+
+# The plan is the model's own: a finished plan proves only that its steps were done. A stored plan for "build
+# everything in SPEC.md" read "read, read, run_tests, update", and the goal would have closed on it with 2 of 12
+# hidden acceptance checks passing (long-horizon drive 2026-12-10, LT3). Before the goal closes, one turn checks
+# the work against the TASK, requirement by requirement, with a run; anything missing becomes a new plan.
+WORK_AUDIT = ("Every step of your plan is marked done. Before this task closes, check the WORK against the task "
+              "itself, not against your plan. The user asked for: {task}\n\nRe-read every document the task names "
+              "(a spec, an issue, a README) and go through its requirements one by one: run the command or test that "
+              "shows each one works. If every requirement is met, answer with a short list: requirement -> the "
+              "output that proves it. If any is missing or wrong, call plan(action=set, goal=..., steps=[...]) with "
+              "steps for exactly what is missing, then start on the first. Do not mark a requirement met without a "
+              "run that shows it.")
+# A busy turn is not a working turn. The stall count only grew on turns with NO tool call, so a lead that spent
+# 80 calls over five turns on `ls ledg`, `readlink -f ledg`, the same failing test and re-reads it was told it
+# already had - no edit, no step - never stalled (long-horizon drive 2026-12-10, LT4, 15:09-15:33). A turn that
+# neither moves a plan step nor changes a file in the working tree now counts, tools or not.
+# Said after ONE such turn, not three: at a 35B lead's pace a turn is 15-20 minutes, and LT11 spent its first resumed
+# turn re-reading the same five files (a 16k window cannot hold them all, so each read cut the one before) and was
+# headed for nearly an hour of it before the third turn. The re-read trap is named because it is the usual cause.
+WORK_CHURN_NUDGE = ("You have run tools for {n} turn(s) without finishing a step or changing a single file. Reading, "
+                    "listing and re-running the same failing check again will not move it, and re-reading files "
+                    "you already read only refills the context window, so the older reads are cut again. THIS turn: "
+                    "take the next unfinished step, read only the one file it changes, change it (or write the file "
+                    "that is missing), run it, and mark the step; or stop with NEEDS: <what you need> if you "
+                    "cannot.\n\n")
+_TREE_SKIP = {".git", "__pycache__", "node_modules", ".claude", ".venv", "venv", ".pytest_cache", ".mypy_cache",
+              ".ruff_cache", ".tox", "dist", "build"}
+_TREE_MAX = 20000   # files: a fingerprint of a huge tree costs more than the stall it would catch
+
+
+def _work_root():
+    """The chat's working repo (what the tools read and write), else the process directory."""
+    try:
+        return __import__("gnoc_core.paths", fromlist=["root"]).root() or __import__("os").getcwd()
+    except Exception:   # noqa: BLE001 - no repo state means no fingerprint, never a failed /work
+        return __import__("os").getcwd()
+
+
+def _tree_print(root=None):
+    """A fingerprint of the working tree (path, size, mtime of every file), or None when it cannot be taken
+    (no directory, too many files). Equal prints across a turn mean the turn changed no file."""
+    os = __import__("os")
+    root = root or _work_root()
+    if not root or not os.path.isdir(root):
+        return None
+    seen = []
+    for d, dirs, files in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if x not in _TREE_SKIP)
+        for f in files:
+            if f.endswith((".pyc", ".swp")):
+                continue
+            p = os.path.join(d, f)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            seen.append((os.path.relpath(p, root), st.st_size, st.st_mtime_ns))
+            if len(seen) > _TREE_MAX:
+                return None
+    return __import__("hashlib").sha256(repr(sorted(seen)).encode()).hexdigest()
+
+
+# Every later round restates the task. After compaction folded the request away, the lead worked for half an hour
+# to satisfy its OWN tests, which expected a "./ledg" executable and a "get" command SPEC.md never asked for, and the
+# plan goal it saw each turn was its own wrong summary ("7 commands (list, add, get, cmd, ...)") (long-horizon drive
+# 2026-12-10, LT5, 15:39-16:07).
+WORK_TASK_ANCHOR = ("\n\nThe task, in the user's words: {task}\nIt and the documents it names (a spec, an issue, a "
+                    "README) decide what is right. Your plan and your own tests serve it: where they disagree with it, "
+                    "change them, not the task.")
+WORK_AUDITS_MAX = 2   # per /work run: a model that keeps finding gaps still hands back instead of looping forever
+
+
+def _work_loop(agent, task, cap=None, close_goal=True, carried=False):
     """Long-horizon autonomous task completion: turn after turn until the plan is done, the user is needed,
     the budget runs out, or the user types. The plan block in the system prompt carries the next step across turns;
     this loop is the discipline that makes the turns happen. A completed plan is reconciled with the standing
@@ -185,10 +266,14 @@ def _work_loop(agent, task, cap=None, close_goal=True):
     if plan and gnoc_plan.all_resolved(plan):
         _work_resolved(agent, plan, task, close_goal)
         return 0
+    # /work is an order to work: whatever an earlier stop held, this run is the user's go-ahead
+    agent.s.pop("_goal_hold", None)
     say(T.bgreen("  ▶ ") + T.byellow("working") + dim(("  ·  " + (f"up to {cap} turn(s)" if cap else "until done"))
                                                    + ", Ctrl-C hands control back, it stops on NEEDS: or when "
                                                    "the plan is done"))
     rounds, stall, last_prog, stop, empty = 0, 0, None, "", 0
+    audits, audit_due = 0, False
+    tree = _tree_print()
     try:
         while not cap or rounds < cap:
             agent.interrupted = False
@@ -198,9 +283,18 @@ def _work_loop(agent, task, cap=None, close_goal=True):
                 say(yellow(f"  {stall} turns without the plan advancing or a tool call; handing back to you")
                     + dim("  ·  /work continues"))
                 break
-            prompt = WORK_PROMPT.format(task=task) if rounds == 0 else WORK_CONTINUE
-            if stall >= 3:
-                prompt = WORK_STALL_NUDGE.format(n=stall) + prompt
+            # the new-task prompt only for a task given now: /work alone on a plan continues it ("The user asked for: "
+            # with nothing after it replaced a working plan, LT5); carried = the goal's task over its existing plan
+            fresh = rounds == 0 and task and not carried
+            prompt = WORK_PROMPT.format(task=task) if fresh else WORK_CONTINUE if plan else WORK_NEED_PLAN
+            if task and not fresh:
+                prompt += WORK_TASK_ANCHOR.format(task=task)
+            was_audit, audit_due = audit_due, False
+            if was_audit:
+                prompt = WORK_AUDIT.format(task=task or (plan or {}).get("goal") or "the task this plan is for")
+            busy = int(agent.s.get("_turn_tools_last") or 0) > 0
+            if stall >= 3 or (stall and busy):   # a busy turn that changed nothing is told at once (see the nudge)
+                prompt = (WORK_CHURN_NUDGE if busy else WORK_STALL_NUDGE).format(n=stall) + prompt
             ans = agent.turn(prompt)
             rounds += 1
             plan = gnoc_plan.load(agent.s.get("sid"))
@@ -251,15 +345,24 @@ def _work_loop(agent, task, cap=None, close_goal=True):
             if plan:
                 prog = gnoc_plan.progress(plan)
                 if gnoc_plan.all_resolved(plan):
+                    if (close_goal and prog[1] and prog[0] >= prog[1] and not was_audit
+                            and audits < WORK_AUDITS_MAX and _goal_live(agent)):
+                        audits += 1
+                        audit_due = True
+                        say(dim("  every plan step is done; checking the work against the task before the goal "
+                                "closes"))
+                        continue
                     _work_resolved(agent, plan, task, close_goal)
                     stop = "done" if prog[1] and prog[0] >= prog[1] else "skipped"
                     break
+                tree_now = _tree_print()
                 if last_prog is not None and prog == last_prog:
                     tools_now = int(agent.s.get("_turn_tools_last") or 0)
-                    stall = stall + 1 if tools_now == 0 else 0
+                    still = tree_now is not None and tree_now == tree
+                    stall = stall + 1 if (tools_now == 0 or still) else 0
                 else:
                     stall = 0
-                last_prog = prog
+                last_prog, tree = prog, tree_now
             else:
                 stall = 0
         if not stop and cap and rounds >= cap:
@@ -271,18 +374,40 @@ def _work_loop(agent, task, cap=None, close_goal=True):
                 if closing:
                     say(closing)
     except KeyboardInterrupt:
+        stop = "interrupted"
         say(yellow("\n  work paused; talk to it, or /work to continue"))
         with contextlib.suppress(Exception):
             closing = goal_before_stop("work interrupted")
             if closing:
                 say(closing)
     say(dim(f"  {rounds} work turn(s)"))
+    if stop in ("stalled", "noplan", "error", "interrupted") or (not stop and cap and rounds >= cap):
+        # Each of these stops says "/work continues" (or resumes, or restarts): the standing goal it set waits for
+        # that. Unheld, the user's next question restarted the goal loop with no budget at all, so GNOC_WORK_TURNS=3
+        # bought three turns and then an unbounded run (long-horizon drive 2026-12-10, turn 9).
+        agent.s["_goal_hold"] = True
     if stop in ("done", "skipped") and close_goal and _goal_live(agent):
         # the plan is finished but the goal is not (his own --accept criteria are still open): keep going
         rounds += drive_goal(agent, why="the plan is done; the goal's acceptance criteria are still open")
     return rounds
 
 
+# One plan call at a time. run_tools runs the calls of one reply in parallel, and each update loads the plan, changes
+# one step and saves the whole document: "step 1 -> done" and "step 2 -> doing" sent together each saved their own
+# copy, the second write erased the first, and a finished step was back to doing with nothing said (long-horizon
+# drive 2026-12-10, LT11 19:27). Re-entrant: nothing here calls back in, but a lock must never be what hangs a turn.
+_PLAN_LOCK = __import__("threading").RLock()
+
+
+def _plan_serialized(fn):
+    @__import__("functools").wraps(fn)
+    def run(*a, **k):
+        with _PLAN_LOCK:
+            return fn(*a, **k)
+    return run
+
+
+@_plan_serialized
 def t_plan(ctx, action="show", goal=None, steps=None, index=None, status=None, risks=None,
            constraints=None, not_doing=None, evidence=None):
     """The deepcode-style plan document. action=set proposes a plan and SHOWS it as a panel; update marks a

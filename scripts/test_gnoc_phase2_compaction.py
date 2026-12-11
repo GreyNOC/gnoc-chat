@@ -474,6 +474,54 @@ class AgentSaveLinksTheChild(Base):
         self.assertNotIn("chat-p2~s0001", [r["sid"] for r in G.list_sessions(50)], "segments are not chats")
 
 
+class ACompactedChatKeepsItsName(Base):
+    """Long-horizon drive 2026-12-10, LT3: after compaction folded the /work request into a segment, /resume
+    named the chat by whatever came next ("how far along are you?")."""
+
+    def _saved_title(self, live, archived):
+        saved = G.SESSIONS_DIR
+        G.SESSIONS_DIR = self.sess
+        self.addCleanup(setattr, G, "SESSIONS_DIR", saved)
+        a = G.Agent(interactive=False)
+        a.s["sid"] = "chat-p2"
+        a.s["history"] = live
+        for i, msgs in enumerate(archived):
+            self.lin.archive(msgs, i, i + 1)
+        a.save()
+        with open(os.path.join(self.sess, "chat-p2.json")) as f:
+            return json.load(f)["title"]
+
+    def test_the_title_comes_from_the_first_segment(self):
+        task = "build everything in SPEC.md, with the tests it asks for"
+        live = [{"role": "user", "content": G.NOTES_TAG + "\nnotes"},
+                {"role": "user", "content": "how far along are you?"}, {"role": "assistant", "content": "half"}]
+        archived = [[{"role": "user", "content": G.WORK_PROMPT.format(task=task)}],
+                    [{"role": "user", "content": "add the budget command"}]]
+        self.assertEqual(self._saved_title(live, archived), task)
+
+    def test_the_title_is_found_in_a_later_segment_when_the_first_hold_only_tool_output(self):
+        """LT11: mid-turn compaction archived trimmed tool outputs as segments 1-13; the request was in 14, and
+        /resume said "(no message)"."""
+        task = "build everything in SPEC.md, with the tests it asks for"
+        live = [{"role": "user", "content": G.NOTES_TAG + "\nnotes"}, {"role": "assistant", "content": "ok"}]
+        archived = ([[{"role": "tool", "content": "created ledger/models.py"}] for _ in range(3)]
+                    + [[{"role": "user", "content": G.WORK_CONTINUE}],
+                       [{"role": "user", "content": G.WORK_PROMPT.format(task=task)}]])
+        self.assertEqual(self._saved_title(live, archived), task)
+
+    def test_with_no_request_in_any_segment_the_live_history_names_it(self):
+        live = [{"role": "user", "content": "add the budget command"}]
+        self.assertEqual(self._saved_title(live, [[{"role": "tool", "content": "x"}]]), "add the budget command")
+
+    def test_an_uncompacted_chat_and_an_all_harness_first_segment_fall_through(self):
+        live = [{"role": "user", "content": "how far along are you?"}]
+        self.assertEqual(self._saved_title(live, []), "how far along are you?")
+        shutil.rmtree(self.sess)
+        os.makedirs(self.sess)
+        self.assertEqual(self._saved_title(live, [[{"role": "user", "content": G.WORK_CONTINUE}]]),
+                         "how far along are you?", "a segment with only gnoc's prompts names nothing")
+
+
 class ARealTurnArchivesAndSummarizes(Base):
     """The wiring: a general turn on a nearly full chat archives the fold, the worker writes the notes, and the saved
     chat names its parent segment."""

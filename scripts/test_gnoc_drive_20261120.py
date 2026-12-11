@@ -3762,7 +3762,8 @@ class CpuMode20261202(unittest.TestCase):
         self.assertIn("_cpu.stable_tools(", turn)
         self.assertIn("_cpu.note(host, model)", turn)
         with unittest.mock.patch.object(self.C, "offload", return_value="cpu"):
-            self.assertLessEqual(fit.tool_budget("local", "m"), 3300)
+            # a fifth of the window on the CPU (the local default became 32k on 2026-12-10, so not a fixed 3300)
+            self.assertLessEqual(fit.tool_budget("local", "m"), max(2500, int(G.ctx_for("local", "m") * 0.2)) + 1)
             self.assertIn("CPU mode", self.C.note("local", "qwen3:8b"))
         with unittest.mock.patch.object(self.C, "offload", return_value="gpu"):
             self.assertGreater(fit.tool_budget("local", "m"), 5000)
@@ -5702,6 +5703,72 @@ class TheEnginesWindowIsLearned20261125(unittest.TestCase):
         self.assertEqual([t["function"]["name"] for t in a], [t["function"]["name"] for t in b])
 
 
+class LocalWindowIsOneKnobDefault32k20261210(unittest.TestCase):
+    """GreyNOC 2026-12-10: "make it adjustable but default 32k". The 35B lead ran at 16k, its tools and prompt took
+    ~10k, and each /work round went on re-reading the files the window had just cut. The knob is the engine's own
+    (`gnoc engine context`, GNOC_ENGINE_CTX)."""
+
+    def setUp(self):
+        import gnoc_engine
+        self.E = gnoc_engine
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        p = unittest.mock.patch.object(gnoc_engine, "HOME", self.tmp)
+        p.start()
+        self.addCleanup(p.stop)
+        e = unittest.mock.patch.dict(os.environ, {"GNOC_ENGINE_CTX": ""})
+        e.start()
+        self.addCleanup(e.stop)
+        for k in [k for k in G._CTX_LIVE if k.startswith("engine:local")]:
+            G._CTX_LIVE.pop(k, None)
+        self.addCleanup(lambda: [G._CTX_LIVE.pop(k, None) for k in list(G._CTX_LIVE) if k.startswith("engine:local")])
+
+    def save(self, d):
+        with open(os.path.join(self.tmp, "context.json"), "w") as f:
+            f.write(d if isinstance(d, str) else json.dumps(d))
+
+    def test_nothing_set_or_auto_or_a_broken_file_is_32k(self):
+        self.assertEqual(G.llm_endpoints.local_ctx(), 32768)
+        self.save({"RX 7700S": "auto"})
+        self.assertEqual(G.llm_endpoints.local_ctx(), 32768)
+        self.save("{not json")
+        self.assertEqual(G.llm_endpoints.local_ctx(), 32768)
+        self.save({"a GPU": 49152, "another GPU": 65536})
+        self.assertEqual(G.llm_endpoints.local_ctx(), 32768, "two GPUs, two sizes, no every-GPU value: the default")
+
+    def test_the_saved_setting_and_the_environment_win(self):
+        self.save({"RX 7700S": "48k"})
+        self.assertEqual(G.llm_endpoints.local_ctx(), 49152)
+        self.save({"*": 24576, "a GPU": 49152, "another GPU": 65536})
+        self.assertEqual(G.llm_endpoints.local_ctx(), 24576)
+        with unittest.mock.patch.dict(os.environ, {"GNOC_ENGINE_CTX": "16k"}):
+            self.assertEqual(G.llm_endpoints.local_ctx(), 16384)
+        with unittest.mock.patch.dict(os.environ, {"GNOC_ENGINE_CTX": "lots"}):
+            self.assertEqual(G.llm_endpoints.local_ctx(), 24576, "a value that is not a size is ignored")
+
+    def _sent(self, live):
+        sent = []
+
+        def urlopen(req, timeout=None):
+            sent.append(json.loads(req.data))
+            raise OSError("stop after the request is built")
+        if live:
+            G._CTX_LIVE["engine:local|lead-35b"] = live
+        with unittest.mock.patch.object(G.urllib.request, "urlopen", urlopen):
+            with self.assertRaises(Exception):
+                G._llm_chat_once("lead-35b", "local", [{"role": "user", "content": "hi"}])
+        return sent[0]["options"]
+
+    def test_a_model_the_engine_holds_under_the_setting_is_asked_for_the_setting(self):
+        self.assertEqual(self._sent(16384).get("num_ctx"), 32768, "the wrapper's pinned 16k does not hold it there")
+
+    def test_a_window_at_or_over_the_setting_is_left_to_the_engine(self):
+        self.assertNotIn("num_ctx", self._sent(61696))
+        self.assertNotIn("num_ctx", self._sent(32768))
+        self.save({"*": "16k"})
+        self.assertNotIn("num_ctx", self._sent(16384), "set to 16k, a 16k runner is what was asked for")
+
+
 class ContextCachePerModel20261125(unittest.TestCase):
     """The engine's window was cached per HOST: the 9B worker's 61,696 on the laptop was budgeted for the 35B lead the
     engine loaded there at 16,384 after the desktop died, _compact left a 24,220-token prompt whole and the turn died
@@ -5716,9 +5783,9 @@ class ContextCachePerModel20261125(unittest.TestCase):
 
     def test_two_models_on_one_host_keep_separate_windows(self):
         G._CTX_LIVE["engine:local|worker-9b"] = 61696
-        G._CTX_LIVE["engine:local|lead-35b"] = 16384
+        G._CTX_LIVE["engine:local|lead-35b"] = G.CTX["local"]   # the lead loaded at the default window
         self.assertEqual(G.ctx_for("local", "worker-9b"), 61696)
-        self.assertEqual(G.ctx_for("local", "lead-35b"), 16384)
+        self.assertEqual(G.ctx_for("local", "lead-35b"), G.CTX["local"])
         self.assertEqual(G.ctx_for("local", "never-seen"), G.CTX.get("local", 16384))
         self.assertEqual(G.tool_budget("local", "lead-35b"), G.tool_budget("local", "never-seen"))
 
@@ -5753,6 +5820,7 @@ class ContextCachePerModel20261125(unittest.TestCase):
 
     def test_the_same_model_on_a_smaller_window_gives_way_to_the_worker_there(self):
         G._CTX_LIVE["engine:local|worker-9b"] = 61696
+        G._CTX_LIVE["engine:local|lead-35b"] = 16384   # the incident's window, stated: the local default is now 32k
         self.assertEqual(self._fallback(24220), ("worker-9b", "local"))
 
     def test_the_same_model_is_kept_when_the_conversation_fits_or_the_worker_is_no_bigger(self):
@@ -6390,6 +6458,41 @@ class ACommitAuthorIsTheUsers20261210(unittest.TestCase):
         agent.s["_typed"] = "make it a conventional commit"
         got = dispatch._plan_call("bash", {"command": 'git config user.email "gnoc@local"'}, agent.ctx, False, None)
         self.assertIn("refused: who a commit is attributed to", str(got[2]))
+
+
+class ASlashOutputKeepsNoPromptBar20261210(unittest.TestCase):
+    """Long-horizon drive 2026-12-10 turn 6: /tasks typed mid-turn was kept in the history with the redrawn prompt
+    bar ("┌─[gnoc]─[<folder>]─[◎ goal]─[ctx 24%]└──╼ $") as part of its output."""
+
+    def _kept(self, printed):
+        from gnoc_core import commands
+
+        class Agent:
+            s = {"history": []}
+
+            def save(self):
+                pass
+        agent = Agent()
+        real = commands.handle_slash
+        commands.handle_slash = lambda a, line, legacy: print(printed, end="")
+        try:
+            commands._slash_remembered(agent, "/tasks", False)
+        finally:
+            commands.handle_slash = real
+        return agent.s["history"][-1]["content"]
+
+    def test_the_prompt_bar_is_not_command_output(self):
+        bar = ("\x1b[91m┌─[\x1b[0m\x01\x1b[1mgnoc\x02]─[/tmp/lh1]─[◎ 0/1 · WORK: build]─[ctx 24%]\x1b[0m\n"
+               "\x1b[91m└──╼ \x1b[1;93m$ ")
+        kept = self._kept("T1 [open] plan: create  #plan\n" + bar + "T2 [open] plan: verify  #plan\n")
+        self.assertIn("T1 [open] plan: create", kept)
+        self.assertIn("T2 [open] plan: verify", kept)
+        self.assertNotIn("└──╼", kept)
+        self.assertNotIn("┌─[gnoc]", kept)
+
+    def test_output_that_mentions_the_prompt_is_kept(self):
+        kept = self._kept("the prompt ends with └──╼ $ and starts with ┌─[ for the folder\n")
+        self.assertIn("ends with └──╼ $", kept, "only a whole drawn bar is removed")
 
 
 class AOneWordReplyRunsNoTools20261210(unittest.TestCase):

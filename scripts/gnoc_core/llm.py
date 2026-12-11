@@ -1365,10 +1365,17 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
     _ctx_live = bind("_CTX_LIVE")[0]
     body = {"model": model, "messages": messages, "stream": True, "keep_alive": KEEP_ALIVE,
             "options": {"num_ctx": ctx_for(host, model), "temperature": 0.3}}
-    if _ctx_live.get("engine:%s|%s" % (host, model)):
+    _live = _ctx_live.get("engine:%s|%s" % (host, model))
+    _floor = llm_endpoints.local_ctx() if host == "local" else 0
+    if _live and int(_live) >= _floor:
         # gnoc's engine told us its window: let it keep the one it fitted to the GPU (a num_ctx from here would only
         # pin a size it chose better, and a stale one after a restart would make it reload the model)
         body["options"].pop("num_ctx")
+    elif _live:
+        # ...unless it is under the window the user set (`gnoc engine context`, 32k by default): a wrapper model
+        # pinned at 16,384 kept the 35B lead there however the knob was set (long-horizon drive 2026-12-10). Asking
+        # for the floor makes the engine reload it once at that size; a bigger runner serves every later request.
+        body["options"]["num_ctx"] = _floor
     if num_predict:
         body["options"]["num_predict"] = num_predict
     if tools:
@@ -1502,6 +1509,12 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
                     break
             calls += [c for c in msg.get("tool_calls") or [] if isinstance(c, dict)]  # junk entries crash .get later
     cpumode.call_ended()
+    if (degenerate or think_loop) and not (tin or tout):
+        # the stream was broken off before the engine's closing usage block, so the usage line read "2 calls 0 in /
+        # 0 out" for a turn that had read 11k tokens (GreyNOC 2026-12-10, Qwen3.6-35B MTP): count it the way a server
+        # with no usage block is counted, characters / 4
+        tin = _approx_tokens(messages)
+        tout = max(1, (len("".join(content)) + len("".join(thought))) // 4)
     MON.record(model, host, tin, tout, time.time() - t0)
     _econ_llm(model, (tin + tout) or _approx_tokens(messages, "".join(content)))  # ECON: usage, else len/4
     text = re.sub(r"<think>.*?</think>", "", "".join(content), flags=re.S)
@@ -1514,10 +1527,14 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
     if degenerate:
         # Say it in the answer itself. Silently truncating looks like a complete reply that happens to end
         # mid-sentence, and the model's next turn would read its own garbage back as context.
-        text = (text[:2000].rstrip()
-                + "\n\n[cut: the model started repeating itself and was not going to stop. Everything after "
-                  "the cut was that repetition. If a long literal belongs here - a hash, a key, a digest - "
-                  "read it from the file or the tool output instead of retyping it.]")
+        _note = ("\n\n[cut: the model started repeating itself and was not going to stop. Everything after "
+                 "the cut was that repetition. If a long literal belongs here - a hash, a key, a digest - "
+                 "read it from the file or the tool output instead of retyping it.]")
+        text = text[:2000].rstrip() + _note
+        if on_text:
+            # on the screen too: the answer was already streamed, and "I'm pulling up a few local options" simply
+            # stopped there, mid-sentence, with nothing said (GreyNOC 2026-12-10). The length cut says it the same way.
+            on_text(_note)
     if cut_short and text and not calls and not degenerate and on_text:
         # gnoc's engine reports a length stop and it was dropped: an answer ending "- `/tmp/claude-1000/s/860553415"
         # read as complete (drive 2026-12-10, turn 533). Say where it was cut, the way the repetition cut does.
@@ -1531,11 +1548,13 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
     if think_loop:
         out["_think_loop"] = True
     if degenerate:
-        out["_degenerate"] = True   # the agent asks once more for the answer alone; popped before the history
+        out["_degenerate"] = True   # the agent asks once more (a call it narrated, else the answer alone); popped
     if leaked:
         out["_reasoning"] = leaked   # for stalled_call; popped before the message joins the history
     if calls:
         out["tool_calls"] = calls
+        if cut_short:
+            out["_cut_calls"] = True   # the last call's arguments ran into the output limit; the agent refuses it
     _trace(model, host, body, content, thought, calls, out)
     out["usage"] = _providers.normalize_usage("ollama", {"prompt_eval_count": tin, "eval_count": tout})
     return out
