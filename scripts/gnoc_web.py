@@ -3,7 +3,9 @@
 fetch(url)          GET a public page and return readable text. Refuses private, loopback and link-local
                     addresses; a URL on the ACTIVE program's scope is not fetched here (the agent must use
                     http_request so it is captured, rate-limited and identified as research traffic).
-search(query)       DuckDuckGo's HTML endpoint, no API key: [(title, url, snippet)].
+search(query)       DuckDuckGo's HTML endpoint, no API key: [(title, url, snippet)]. A SearXNG instance the
+                    user set (GNOC_SEARXNG_URL) is asked first; Wikipedia's search is the fallback when the
+                    engines refuse or return nothing (GNOC_SEARCH_WIKI_LANG, "off" to turn it off).
 burp_history(method, url)  is this exchange in Burp's Proxy history? (raw Burp panels for a filing come from
                     Proxy history; Repeater normalises paths and fakes negatives on path-shape claims).
 """
@@ -126,10 +128,93 @@ def _why_empty(r):
     return "the results page had no results (or changed shape)"
 
 
+# The fallbacks are JSON APIs, so they are asked as what they are, not through a browser fingerprint. Wikimedia's
+# API policy asks every client for a User-Agent that names it and gives a way to reach its maintainers.
+API_UA = "gnoc-chat (+https://github.com/GreyNOC/gnoc-chat)"
+_WIKI_LANG = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$")
+
+
+def _api_get(url, params, timeout=20):
+    from curl_cffi import requests as creq
+    return creq.get(url, params=params, timeout=timeout, allow_redirects=False,
+                    headers={"User-Agent": API_UA, "Accept": "application/json"})
+
+
+def _searxng_url():
+    """The user's own SearXNG instance (GNOC_SEARXNG_URL), or None. https anywhere; plain http only on this
+    machine, where a self-hosted instance usually listens. Its JSON output has to be enabled in its settings."""
+    raw = (os.environ.get("GNOC_SEARXNG_URL") or "").strip()
+    if not raw:
+        return None
+    u = urllib.parse.urlparse(raw)
+    if u.scheme == "https" and u.hostname:
+        return raw.rstrip("/")
+    if u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost", "::1"):
+        return raw.rstrip("/")
+    return None
+
+
+def _searxng(base, query, n):
+    r = _api_get(base + "/search", {"q": query, "format": "json"})
+    if r.status_code != 200:
+        return [], f"SearXNG answered HTTP {r.status_code}"
+    out = []
+    for row in (r.json() or {}).get("results") or []:
+        url = str(row.get("url") or "")
+        if url.startswith(("http://", "https://")):
+            out.append((_strip(str(row.get("title") or url)), url, _strip(str(row.get("content") or ""))))
+        if len(out) >= n:
+            break
+    return out, ("" if out else "SearXNG had no results")
+
+
+def _wiki_lang():
+    lang = (os.environ.get("GNOC_SEARCH_WIKI_LANG") or "en").strip().lower()
+    if lang in ("off", "no", "none", "0", "false"):   # "off" is also three letters, the shape of a language code
+        return None
+    return lang if _WIKI_LANG.match(lang) else None
+
+
+def _wikipedia(lang, query, n):
+    base = f"https://{lang}.wikipedia.org"
+    r = _api_get(base + "/w/api.php", {"action": "query", "list": "search", "srsearch": query,
+                                       "srlimit": str(max(1, min(n, 20))), "format": "json", "utf8": "1"})
+    if r.status_code != 200:
+        return [], f"Wikipedia answered HTTP {r.status_code}"
+    out = []
+    for row in ((r.json() or {}).get("query") or {}).get("search") or []:
+        title = str(row.get("title") or "").strip()
+        if title:
+            out.append((title, f"{base}/wiki/" + urllib.parse.quote(title.replace(" ", "_")),
+                        _strip(str(row.get("snippet") or ""))))
+    return out, ("" if out else "Wikipedia had no matching article")
+
+
+def refused(note):
+    """True when a search note says the engines turned the search away or could not be reached, rather than
+    finding nothing: searching again this turn only asks the same refusing server again."""
+    return bool(re.search(r"(?i)bot challenge|answered HTTP (?:4\d\d|5\d\d|202)|search failed", note or ""))
+
+
 def search(query, n=8):
-    """([(title, url, snippet)], note). The GET page first, then the same search as the form POST the page itself
-    sends, which DuckDuckGo serves when it challenges the GET. An empty list comes with a note that says why."""
+    """([(title, url, snippet)], note). The user's SearXNG first when one is set; then DuckDuckGo's GET page and the
+    same search as the form POST the page itself sends, which DuckDuckGo serves when it challenges the GET; then
+    Wikipedia's search API. Rows from a fallback come with a note that names the source and why it was used, and an
+    empty list comes with a note that says why.
+
+    DuckDuckGo refuses automated searches from some networks outright (a 202 challenge page for every query). With
+    no other source the model was left with nothing, guessed, and placed a Michigan town in the wrong part of the
+    state; an encyclopedia article is a far better footing than no result at all (2026-12-11)."""
     why = []
+    base = _searxng_url()
+    if base:
+        try:
+            out, note = _searxng(base, query, n)
+        except Exception as e:  # noqa: BLE001 - a dead or misconfigured instance falls through to the others
+            out, note = [], f"search failed: SearXNG: {type(e).__name__}: {e}"
+        if out:
+            return out, ""
+        why.append(note)
     for attempt in ("get", "post"):
         try:
             if attempt == "get":
@@ -143,6 +228,16 @@ def search(query, n=8):
         if out:
             return out, ""
         why.append(_why_empty(r))
+    lang = _wiki_lang()
+    if lang:
+        try:
+            out, note = _wikipedia(lang, query, n)
+        except Exception as e:  # noqa: BLE001
+            out, note = [], f"search failed: Wikipedia: {type(e).__name__}: {e}"
+        if out:
+            return out, ("results from Wikipedia only, because the web search did not work: "
+                         + "; then ".join(dict.fromkeys(why)))
+        why.append(note)
     if all(w.startswith("search failed") for w in why):
         return None, why[-1]
     return [], "no results: " + "; then ".join(dict.fromkeys(why))

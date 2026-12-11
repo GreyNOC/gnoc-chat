@@ -302,7 +302,9 @@ def _bash_cap_note(ctx, name):
 def _reset_turn_rails(s):
     """Per-turn loop-rail state, cleared when a turn ends (the turn reset calls this)."""
     # _verdict_tries joined 2026-11-19: it was never cleared, so "VERDICT_RETRIES per turn" lasted the session
-    for k in ("_turn_off", "_refusals", "_turn_calls", "_calls", "_near", "_near_hist", "_osc_told", "_verdict_tries"):
+    # _web_seen/_web_empty (2026-12-11): web_search and web_fetch repeats and empty searches, counted per turn
+    for k in ("_turn_off", "_refusals", "_turn_calls", "_calls", "_near", "_near_hist", "_osc_told", "_verdict_tries",
+              "_web_seen", "_web_empty"):
         s.pop(k, None)
 
 

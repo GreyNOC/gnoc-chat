@@ -1154,6 +1154,32 @@ def _repo_path(text):
     return None
 
 
+def _web_again(ctx, name, key):
+    """None for the first time this turn that `name` is called with `key`; else what the repeat gets instead of
+    running. web_search and web_fetch read the same page twice in a turn only to get the same answer twice. A local
+    model sent one search five times and one fetch four times in a single turn, all of them before the exact-repeat
+    breaker had counted far enough to stop it, and said it had hit a rate limit (2026-12-11). The second identical
+    call is answered from the first; the third switches the tool off for the rest of the turn."""
+    s = ctx.s if isinstance(getattr(ctx, "s", None), dict) else None
+    if s is None:
+        return None
+    seen = s.setdefault("_web_seen", {})
+    sig = f"{name}:{key}"
+    seen[sig] = seen.get(sig, 0) + 1
+    if seen[sig] == 1:
+        return None
+    what = "search" if name == "web_search" else "page"
+    if seen[sig] >= 3:
+        __import__("gnoc_agent")._turn_off_tool(ctx, name)
+        return (f"not run: this is the same {what} a {seen[sig]}rd time this turn, so {name} is off for the rest of "
+                "the turn. Answer the user now from what the earlier result showed, and say plainly what it did not "
+                "show.") if seen[sig] == 3 else (
+                f"not run: {name} is off for the rest of this turn. Answer the user now.")
+    return (f"not run: this exact {what} already ran this turn, and its result is above; running it again returns "
+            "the same thing. Answer from that result now. If it did not have what you need, say so plainly; do "
+            "not send the same call again.")
+
+
 def t_web_fetch(ctx, url):
     (
         WS, _deadline, _in_active_scope, _net_fail, _repo_path, _spill, gnoc_comms,
@@ -1173,6 +1199,9 @@ def t_web_fetch(ctx, url):
         url = "https://" + url  # 'nvd.nist.gov/vuln/...' meant https
     if gnoc_secrets.find(url):
         return "refused: the URL carries a secret value"
+    again = _web_again(ctx, "web_fetch", url.rstrip("/"))
+    if again:
+        return again
     try:
         host = urllib.parse.urlparse(url).hostname or ""
         prog = getattr(ctx, "program", None)
@@ -1200,7 +1229,13 @@ def t_web_fetch(ctx, url):
         read = [u for u in (ctx.s.get("fetched_urls") or []) if u != url]
         read.append(url)
         ctx.s["fetched_urls"] = read[-40:]
-        return _spill(gnoc_comms.untrusted(f"web page {url[:80]}", text), "web")
+        page = _spill(gnoc_comms.untrusted(f"web page {url[:80]}", text), "web")
+        if text[:4] in ("401 ", "403 ", "429 ", "451 ", "503 "):
+            # Review sites and many shops turn automated readers away; the model fetched one such page four times
+            # in a turn (2026-12-11). Saying so outright is cheaper than letting it find out again.
+            page += (f"\n[the site refused this automated reader (HTTP {text[:3]}); fetching it again will not "
+                     "change that. Use another source or answer without it.]")
+        return page
     if "timeout" in text.lower() or "timed out" in text.lower():
         text += " (25s request limit hit: retry once, or find the same text via web_search on another site)"
     return text
@@ -1222,6 +1257,9 @@ def t_web_search(ctx, query, n=8):
         return f"converted: {rp} is a file in the repo, not a search; read_file ran instead:\n" + str(t_read_file(ctx, rp))
     if " " not in query and re.match(r"https?://\S+$", query):
         return "converted: that is a URL, not a search; web_fetch ran instead:\n" + str(t_web_fetch(ctx, query))
+    again = _web_again(ctx, "web_search", " ".join(query.lower().split()))
+    if again:
+        return again
     try:  # one DuckDuckGo page, 25s request cap inside gnoc_web; 45s wall clock here
         rows, note = _deadline(lambda: gnoc_web.search(query, max(1, min(int(n or 8), 20))), 45, "web_search")
     except Exception as e:
@@ -1229,6 +1267,16 @@ def t_web_search(ctx, query, n=8):
     if not rows:
         # the model is told plainly that nothing came back and what to do instead: an empty search read as "no such
         # place", and a small model answered that it did not know what a well-known town was
+        s = ctx.s if isinstance(getattr(ctx, "s", None), dict) else {}
+        s["_web_empty"] = int(s.get("_web_empty", 0) or 0) + 1
+        if rows is None or gnoc_web.refused(note) or s["_web_empty"] >= 2:
+            # Every source refused or failed, or a second wording found nothing either: more searching this turn
+            # only asks the same servers again. A local model searched on, then wrote "I've hit the search rate
+            # limit" over and over until its reply was cut (2026-12-11).
+            __import__("gnoc_agent")._turn_off_tool(ctx, "web_search")
+            return (f"{note}\nThe web search did not work this time, so web_search is off for the rest of this "
+                    "turn. Answer the user now from what you already know, and tell them plainly, once, that the "
+                    "web search could not be done.")
         return (f"{note}\nweb_search found nothing to read this time. Do not search the same words again: answer "
                 "from what you already know (say that the web search returned nothing), or try clearly different "
                 "words once.")
