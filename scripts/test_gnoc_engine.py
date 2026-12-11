@@ -1445,6 +1445,12 @@ class LocalImages20261123(unittest.TestCase):
         self.assertIn(("POST", "/api/gnoc/image"), E.ROUTES)
         self.assertTrue(E.version().get("images"))
 
+    def test_the_version_names_the_models_folder(self):
+        # gnoc code compares this with the folder chosen in Settings and restarts an engine that reads another one
+        import gnoc_engine as E
+        with mock.patch.object(E, "MODELS", os.path.join(tempfile.gettempdir(), "gnoc-models-x")):
+            self.assertEqual(E.version()["models"], os.path.join(tempfile.gettempdir(), "gnoc-models-x"))
+
 
 class FasterImages20261210(unittest.TestCase):
     """Pictures took the base model's 25 double-pass steps, through Vulkan on NVIDIA cards under Windows, after

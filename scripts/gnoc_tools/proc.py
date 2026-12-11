@@ -117,6 +117,12 @@ def output_note(command, out, rc):
                                  cmd):
             return ("\n[note] the command printed NOTHING. For a listing or a search that means there is nothing "
                     "of that kind (no swap device, no match, no such entry): report it as none, never as present.")
+        if rc == 0 and __import__("gnoc_compat").IS_WINDOWS:
+            # `$dir = New-Item -ItemType Directory ... -Force` prints nothing; a bare "exit 0" read as "it did not
+            # work" and the model ran it again and again (gnoc code on Windows, 2026-12-11)
+            return ("\n[note] exit 0 with no output: the command SUCCEEDED. In PowerShell an assignment, Set-Content, "
+                    "Copy-Item, Move-Item, Remove-Item and anything piped to Out-Null print nothing. Do not run it "
+                    "again; if you need to see the result, check it once (Test-Path, Get-ChildItem).")
         return ""
     if re.search(r"\$3\s*>=?\s*1000", cmd) and "65534" not in cmd and re.search(r"passwd", cmd):
         # "how many regular user accounts": `$3>=1000` counted `nobody` (65534) and the answer was 2 (it is 1)
@@ -419,6 +425,8 @@ def _bash_run(ctx, command, timeout, env):
     except BaseException:
         be.kill(p, token)   # a Ctrl-C or an abandoned turn must not leave the command running either
         raise
+    import gnoc_compat
+    se = gnoc_compat.clean_stderr(se)   # PowerShell's #< CLIXML progress records read as a failure to the model
     out = _ANSI.sub("", (so or "") + (("\n[stderr]\n" + se) if (se or "").strip() else ""))
     if be.kind == "local" and "No such file or directory" in out and os.path.realpath(root()) != os.path.realpath(WS):
         out += (f"\n[note] this shell runs in {_rel_home(root())}. Workspace paths (reports/..., targets/<other>/..., "

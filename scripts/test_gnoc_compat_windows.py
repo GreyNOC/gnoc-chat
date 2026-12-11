@@ -191,7 +191,7 @@ class Everywhere(unittest.TestCase):
     def test_shell_argv(self):
         argv = gnoc_compat.shell_argv("echo hi")
         if WIN:
-            self.assertEqual(argv[-2:], ["-Command", "echo hi"])
+            self.assertEqual(argv[-2:], ["-Command", gnoc_compat.PS_PREAMBLE + "echo hi"])
         else:
             self.assertEqual(argv, ["bash", "-c", "echo hi"])
             self.assertEqual(gnoc_compat.shell_argv("x", login=True), ["bash", "-lc", "x"])
@@ -268,6 +268,66 @@ class LauncherJunction(unittest.TestCase):
             run.assert_not_called()
             L._make_junction(r"C:\app\scripts", r"C:\Users\Tom Jones\.gnoc\scripts")
             run.assert_called_once()
+
+
+# A real capture of `powershell -NonInteractive -Command New-Item ...` with stderr piped: the module autoload's progress
+# record, then one error record. This is what reached the model as "[stderr] #< CLIXML <Objs ..." (2026-12-11).
+CLIXML_SAMPLE = ('#< CLIXML\r\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04">'
+                 '<Obj S="progress" RefId="0"><TN RefId="0"><T>System.Management.Automation.PSCustomObject</T>'
+                 '<T>System.Object</T></TN><MS><I64 N="SourceId">1</I64><PR N="Record"><AV>Preparing modules for '
+                 'first use.</AV><AI>0</AI><Nil /><PI>-1</PI><PC>-1</PC><T>Completed</T><SR>-1</SR><SD> </SD></PR>'
+                 '</MS></Obj><S S="Error">New-Item : Cannot find drive. A drive with the name &apos;B&apos; does '
+                 'not exist._x000D__x000A_</S></Objs>')
+
+
+class WindowsCommandResults(unittest.TestCase):
+    """gnoc code on Windows (2026-12-11): commands ran, but the model kept repeating them, because every result
+    ended in a CLIXML progress blob or was a bare "exit 0". These run on every platform."""
+
+    def test_windows_argv_carries_the_preamble(self):
+        from unittest import mock
+        with mock.patch.object(gnoc_compat, "IS_WINDOWS", True), \
+                mock.patch.object(gnoc_compat, "powershell", return_value="powershell.exe"):
+            argv = gnoc_compat.shell_argv('New-Item -ItemType Directory -Path "B:\\hunt" -Force')
+        self.assertEqual(argv[:2], ["powershell.exe", "-NoLogo"])
+        self.assertEqual(argv[-2], "-Command")
+        self.assertTrue(argv[-1].startswith("$ProgressPreference='SilentlyContinue'; "))
+        self.assertTrue(argv[-1].endswith('New-Item -ItemType Directory -Path "B:\\hunt" -Force'))
+        self.assertIn("try {", argv[-1])   # setting the encoding without a console must not fail the command
+
+    def test_clixml_progress_is_dropped_and_errors_kept(self):
+        got = gnoc_compat.clean_stderr(CLIXML_SAMPLE)
+        self.assertNotIn("CLIXML", got)
+        self.assertNotIn("Preparing modules", got)
+        self.assertEqual(got, "New-Item : Cannot find drive. A drive with the name 'B' does not exist.\r\n")
+
+    def test_progress_only_clixml_becomes_empty(self):
+        only = CLIXML_SAMPLE.split('<S S="Error">')[0] + "</Objs>"
+        self.assertEqual(gnoc_compat.clean_stderr(only).strip(), "")
+
+    def test_plain_stderr_is_untouched(self):
+        for text in ("", None, "bash: foo: command not found\n", "<Objs> is not CLIXML without the marker"):
+            self.assertEqual(gnoc_compat.clean_stderr(text), str(text or ""))
+
+    def test_silent_success_note_on_windows_only(self):
+        from unittest import mock
+        from gnoc_tools import proc
+        cmd = '$dir = New-Item -ItemType Directory -Path "C:/B/hunt" -Force'
+        with mock.patch.object(gnoc_compat, "IS_WINDOWS", True):
+            note = proc.output_note(cmd, "", 0)
+            self.assertIn("SUCCEEDED", note)
+            self.assertIn("Do not run it again", note)
+            self.assertEqual(proc.output_note(cmd, "", 1), "")          # a failure gets no success note
+            self.assertEqual(proc.output_note(cmd, "Directory: C:\\B", 0), "")
+        with mock.patch.object(gnoc_compat, "IS_WINDOWS", False):
+            self.assertEqual(proc.output_note("true", "", 0), "")        # Linux is unchanged
+
+    def test_windows_prompt_explains_drive_letters_and_results(self):
+        from gnoc_core import prompts
+        note = prompts.WINDOWS_NOTE
+        self.assertIn("drive letter D:", note)
+        self.assertIn("NEW PowerShell", note)
+        self.assertIn("never run the same command twice", " ".join(note.split()))
 
 
 if __name__ == "__main__":

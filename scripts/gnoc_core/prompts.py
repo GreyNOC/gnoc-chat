@@ -606,8 +606,12 @@ THIS MACHINE RUNS WINDOWS (native, not WSL). The `bash` tool runs your command i
 PowerShell. Use Get-ChildItem (ls/dir), Get-Content (cat/type), Select-String (grep), Test-Path, Remove-Item,
 Copy-Item, Move-Item, New-Item -ItemType Directory, $env:NAME for environment variables, `;` to run one command
 after another (PowerShell 5 has no &&), and `python` (or `py`) for Python. Paths look like C:\\Users\\name\\project;
-forward slashes work too. There is no sudo, apt, systemctl, /proc or /etc here: say so instead of trying them. The
-read_file / grep / list_dir / edit_file tools work the same as on any other system: prefer them for files."""
+forward slashes work too. "The D drive" means the drive letter D:\\ (D:\\hunt), never a folder named D on C:. Each
+`bash` call is a NEW PowerShell, so a variable or a Set-Location does not carry to the next call. The tool's
+result is the computer's real answer: "exit 0" means the command worked, even when it printed nothing, so never
+run the same command twice; if a drive or folder is missing, say so and stop. There is no sudo, apt, systemctl,
+/proc or /etc here: say so instead of trying them. The read_file / grep / list_dir / edit_file tools work the same
+as on any other system: prefer them for files."""
 
 
 def effective_mode(ctx, query=""):

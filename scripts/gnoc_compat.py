@@ -48,13 +48,45 @@ def shell_name():
     return "PowerShell" if IS_WINDOWS else "bash"
 
 
+# Run before every Windows command. With its output captured, Windows PowerShell writes progress records ("Preparing
+# modules for first use.", which a fresh process shows for almost any cmdlet) to stderr as a #< CLIXML block, and
+# writes stdout in the OEM code page. The model then saw a working New-Item followed by "[stderr] #< CLIXML <Objs..."
+# and ran it again and again (gnoc code on Windows, 2026-12-11). The encoding line is wrapped in try: a process with
+# no console cannot set it, and that must never fail the command itself.
+PS_PREAMBLE = ("$ProgressPreference='SilentlyContinue'; "
+               "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }; ")
+
+
 def shell_argv(command, login=False):
     """argv that runs `command` in the agent's shell: bash on Linux/macOS (-lc for a login shell when asked),
-    PowerShell on Windows (no profile, non-interactive, so a user's profile can never hang or change a command)."""
+    PowerShell on Windows (no profile, non-interactive, so a user's profile can never hang or change a command;
+    PS_PREAMBLE keeps progress noise off stderr and makes the output UTF-8)."""
     if IS_WINDOWS:
         return [powershell(), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-Command", command]
+                "-Command", PS_PREAMBLE + command]
     return ["bash", "-lc" if login else "-c", command]
+
+
+def clean_stderr(text):
+    """PowerShell's stderr as a person would read it. A `#< CLIXML` block is serialized stream records: progress
+    records are dropped, error records keep their message (with the _x000D__x000A_ escapes decoded), and anything
+    else in the block is dropped. Text that is not CLIXML comes back unchanged, on every platform."""
+    import html
+    import re
+    s = str(text or "")
+    if "#< CLIXML" not in s:
+        return s
+    out = []
+    for part in re.split(r"#< CLIXML\s*", s):
+        if not part.lstrip().startswith("<Objs"):
+            out.append(part)
+            continue
+        end = part.find("</Objs>")
+        rest = part[end + len("</Objs>"):] if end >= 0 else ""
+        lines = [re.sub(r"_x([0-9A-Fa-f]{4})_", lambda x: chr(int(x.group(1), 16)), html.unescape(m.group(1)))
+                 for m in re.finditer(r'<S S="Error">(.*?)</S>', part, re.S)]
+        out.append("".join(lines) + rest)
+    return "".join(out)
 
 
 def _find_bash(name):

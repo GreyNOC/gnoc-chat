@@ -2751,9 +2751,13 @@ def repair_json_args(text):
 
 
 def version():
+    # "models": the folder this server reads and downloads into. A window that lets the person choose that folder
+    # (gnoc code's Settings > Model) compares it with their choice: an engine started earlier, at sign-in or from a
+    # terminal, kept fetching models into its old folder while the window said they went to the new one (2026-12-11).
     return {"version": f"gnoc-engine {VERSION}", "engine": "gnoc", "llama_cpp": build_info().get("tag") or "",
             "release": _release_version(), "standalone": standalone(), "variant": build_info().get("variant") or "",
-            "images": True, "image_model": pick_image_model(), "image_ready": image_ready()}
+            "images": True, "image_model": pick_image_model(), "image_ready": image_ready(),
+            "models": os.path.abspath(MODELS)}
 
 
 def machine():

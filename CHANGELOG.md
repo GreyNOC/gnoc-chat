@@ -5,6 +5,17 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Windows: commands that worked no longer look like failures
+
+- On Windows every command's answer ended in a block of PowerShell progress XML (`#< CLIXML`), and a command that
+  prints nothing came back as a bare `exit 0`. The model read both as failures and ran the same command again and
+  again (making one folder, eleven times). Each command now starts with progress output off and UTF-8 output on,
+  an error block reads as its plain messages, and on Windows a silent success says that it worked. The Windows
+  instructions now say that "the D drive" means `D:\`, that each command is a fresh PowerShell, and that `exit 0`
+  means the command worked.
+- `GET /api/version` on gnoc's engine now names the folder it keeps models in (`models`), so gnoc code can restart
+  an engine that is downloading into a folder other than the one chosen in its Settings.
+
 ### Your own exposure: passwords, email and handles
 
 - `/defender identity` (and `defend(action=identity)`) audits your own exposure: a password check against Pwned
