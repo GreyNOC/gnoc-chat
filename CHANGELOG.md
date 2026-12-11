@@ -5,6 +5,28 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### OSINT: domain lookups, reports, recon and threat intel
+
+- **`osint`, `/osint <domain>` and `gnoc osint <domain>`** gather public facts about a domain: DNS records (over
+  HTTPS), who registered it and when (RDAP), the names in certificate-transparency logs (crt.sh and Cert Spotter
+  together; crt.sh falls back to current certificates and says so when its full history fails) and the web
+  archive's first and last capture. Nothing is sent to the domain itself. IP addresses, `user@` and private names
+  are refused before anything is asked. Every answer is fenced as outside text, and it never includes anyone's
+  address, phone or email.
+- **Reports.** `/osint report <domain>` (or asking for one) writes `report.md` and `report.json`, with every fact's
+  source and time, secrets redacted, under `<reports>/osint/<domain>/<time>/`. `/files` and `/download` offer
+  them. In hunt mode the report adds the program's newest host map, the hosts new since the previous map and the
+  matching threat-intel cards. Reports go to `~/.local/share/gnoc-chat/reports` on an install, or to
+  `GNOC_REPORTS_DIR`.
+- **Hunt recon.** Passive subdomain discovery combines subfinder with both certificate logs, so one source failing
+  no longer leaves the map empty. The re-map works in parallel under a 45-minute deadline, tries IPv6 when IPv4 is
+  missing, and writes `new-hosts.txt`. The brain retries passive recon by the map's age, not a start stamp.
+- **Threat intel.** Intake finds instructions hidden with invisible characters, and obeys `/privacy`: the web
+  switch holds the feed fetch, and the cloud switch holds the cloud extract.
+- `/privacy` says the web switch also covers osint lookups and the intel feed. The web and local-only switches
+  hold osint like web search.
+- The defender's "no phone alerts" answer no longer fires on errands that only say "find" and "phone" or "signal".
+
 ### Devices on the local network
 
 - `defend(action=devices)` inventories the LAN: TVs, streaming boxes, cameras, printers, NAS, routers

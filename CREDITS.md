@@ -64,6 +64,8 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
   the local 9B and 35B models, fixed the 22 defects it found (each with a test that fails on the old code) and
   made the local window 32k by default. See `docs/plans/drive-lh-20261210.md` and
   `docs/plans/local-context-32k.md`.
+- OSINT tuning (`osint-tuning`, 2026-12-10): passive domain lookups and reports, hunt recon sources and remap,
+  threat-intel intake hardening, and the fixes from two OSINT drives; plan in `docs/plans/osint-tuning.md`.
 - LAN device inventory (`main`, 2026-12-10): written in a deepcode session; Claude reviewed it against the safety
   invariants, committed it and ported it into this tree.
 
