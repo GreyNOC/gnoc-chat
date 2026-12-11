@@ -23,6 +23,7 @@ core decides:
   quote and an attachment's caption are someone else's text: they reach the model fenced by gnoc_comms.untrusted
   (with its injection and invisible-character scan), and the turn is marked tainted so acting tools ask first.
 """
+import os
 import re
 import secrets
 import sys
@@ -114,6 +115,19 @@ def clean(text):
     return _CTRL.sub("", t)
 
 
+def _local_only():
+    """True when /privacy local-only (or GNOC_OFFLINE=1) says nothing may leave this computer.
+
+    A gateway is a network service, so this is the one place its outbound path checks the user's switch. It is
+    checked on every send, not only at start: turning local-only on must stop an already-running daemon too.
+    """
+    try:
+        import gnoc_privacy
+    except ImportError:
+        return os.environ.get("GNOC_OFFLINE") == "1"
+    return gnoc_privacy.local_only()
+
+
 class Redactor:
     """Secrets out, then the adapter's own tokens, then an optional extra scrubber (Discord's name substitution).
 
@@ -201,10 +215,11 @@ class _Pending:
 class ApprovalBroker:
     """One yes/no per request id, answerable only by an allowlisted owner in the chat it was asked in."""
 
-    def __init__(self, redact, log=_log_default, clock=time.monotonic):
+    def __init__(self, redact, log=_log_default, clock=time.monotonic, outbound_allowed=None):
         self.redact = redact
         self.log = log
         self.clock = clock
+        self.outbound_allowed = outbound_allowed
         self._lock = threading.Lock()
         self._pending: Dict[str, _Pending] = {}
 
@@ -223,6 +238,9 @@ class ApprovalBroker:
         except RedactionError as e:
             # the owner cannot judge a prompt we cannot show: no prompt, no yes
             self.log(f"approval {pid} for {tool} denied unasked: the prompt could not be redacted ({e})")
+            return False
+        if self.outbound_allowed is not None and not self.outbound_allowed():
+            self.log(f"approval {pid} for {tool} denied unasked: local-only mode is on")
             return False
         p = _Pending(pid, adapter.name, chat_id, allow)
         with self._lock:
@@ -244,10 +262,11 @@ class ApprovalBroker:
         else:
             verdict = "approved." if ok else "denied, not run."
         self.log(f"approval {pid} for {tool}: {'yes' if ok else 'no'}")
-        try:
-            adapter.settle(str(chat_id), p.message_id, self.redact(f"{tool}: {verdict} (request {pid})"))
-        except Exception:  # noqa: BLE001 - the answer stands even if the prompt cannot be updated
-            pass
+        if self.outbound_allowed is None or self.outbound_allowed():
+            try:
+                adapter.settle(str(chat_id), p.message_id, self.redact(f"{tool}: {verdict} (request {pid})"))
+            except Exception:  # noqa: BLE001 - the answer stands even if the prompt cannot be updated
+                pass
         return ok
 
     def answer(self, adapter_name, chat_id, sender_id, pid, yes, private=False):
@@ -297,6 +316,8 @@ class _Stream:
         with self.lock:
             if self.done or now - self.last < self.gw.stream_interval:
                 return
+            if _local_only():
+                return          # progress is still a message to a remote service
             self.last = now
             tail = _tail(clean(so_far), min(1500, self.adapter.max_len - 200))
             if not tail.strip():
@@ -316,6 +337,9 @@ class _Stream:
     def finish(self, answer):
         with self.lock:
             self.done = True
+            if _local_only():
+                self.gw.log(f"{self.inbound.adapter}: answer withheld: local-only mode is on")
+                return
             parts = self.gw.outbound(answer, self.adapter.max_len)
             first = 0
             if self.msg_id is not None and self.adapter.can_edit:
@@ -340,7 +364,7 @@ class Gateway:
         self.log = log
         self.clock = clock
         self.interrupt = interrupt                    # /stop: callable that cuts the running turn short
-        self.broker = ApprovalBroker(self.redact, log=log, clock=clock)
+        self.broker = ApprovalBroker(self.redact, log=log, clock=clock, outbound_allowed=self._outbound_allowed)
         self.adapters: Dict[str, Tuple[Adapter, Allowlist]] = {}
         self.sessions: Dict[tuple, object] = {}
         # One turn at a time across every chat: the agent's state (stdout capture, working directory, the
@@ -353,6 +377,10 @@ class Gateway:
 
     def add(self, adapter, allow):
         self.adapters[adapter.name] = (adapter, allow)
+
+    def _outbound_allowed(self):
+        """False in local-only mode: a gateway reply is data leaving this computer."""
+        return not _local_only()
 
     # ---- inbound
 
@@ -419,14 +447,17 @@ class Gateway:
                 self.sessions.pop(key, None)
                 self.reply(adapter, inbound, "a fresh conversation starts with your next message.")
         elif cmd == "/stop":
-            n = self.broker.cancel(inbound.adapter, inbound.chat_id)
+            n = len(self.broker.pending_in(inbound.adapter, inbound.chat_id))
             if self._current and self._current[:2] == (inbound.adapter, str(inbound.chat_id)) and self.interrupt:
                 try:
                     self.interrupt()
                 except Exception:  # noqa: BLE001
                     pass
+                # reply BEFORE waking the pending request: the turn's own answer must come after "stopping", not race it
                 self.reply(adapter, inbound, "stopping" + (f"; {n} open request(s) denied." if n else "."))
+                self.broker.cancel(inbound.adapter, inbound.chat_id)
             else:
+                self.broker.cancel(inbound.adapter, inbound.chat_id)
                 self.reply(adapter, inbound, "nothing is running here.")
         else:
             self.log(f"{inbound.adapter}: refused slash command {cmd[:24]!r} from {inbound.sender_id}")
@@ -480,6 +511,9 @@ class Gateway:
 
     def reply(self, adapter, inbound, text):
         """A short gateway message to the chat the inbound came from (and only there)."""
+        if not self._outbound_allowed():
+            self.log(f"{inbound.adapter}: reply withheld: local-only mode is on")
+            return
         for part in self.outbound(text, adapter.max_len):
             try:
                 adapter.send(inbound.chat_id, part, reply_to=inbound.message_id)

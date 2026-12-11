@@ -84,6 +84,21 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   server cannot run (for example a small drafter file saved under a big model's name) is reported with the server's
   own words, and setup exits 1 so you pick another with `gnoc setup --force`. `--no-check` skips the load.
 
+### Privacy
+
+- `/privacy local-only` now also stops a running gateway (no replies, progress edits or approval prompts are
+  sent, and an approval it cannot ask for is denied) and scheduled reports delivered to Telegram (the report file
+  is still written).
+- A standalone `gnoc-engine` download, which has no `gnoc_privacy.py`, now reads the same `privacy.json` before its
+  daily self-update, so `/privacy updates off` and local-only stop it too. It used to treat the missing module as
+  "updates on".
+- `/privacy` and the first-run setup now say exactly what the update check sends: your IP address and the user
+  agent `gnoc-chat-updater`, at most every 20 hours, with no identifier. They no longer call web search and picture
+  lookups the only things that go online.
+- The site health probe in `gnoc_site` sends its own user agent (`gnoc-chat-healthcheck/1`), so the site's
+  analytics can tell it from a visitor.
+- A gateway test that flaked when a random request id was all digits now pins the id.
+
 ### CPU mode
 
 - gnoc chat now notices by itself when the model answers from the CPU (no usable graphics card, or the card is

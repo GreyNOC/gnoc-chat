@@ -3987,6 +3987,36 @@ def _restart_soon(delay=2.0, path=None):
     threading.Thread(target=go, daemon=True).start()
 
 
+def _privacy_allows_updates():
+    """The user's update switch, for a standalone engine that has no gnoc_privacy.py beside it.
+
+    The gnoc-engine download is six files: gnoc_engine.py, gnoc_update.py, VERSION, README, LICENSE and the
+    installer. It does not carry gnoc_privacy.py, which lives in a gnoc chat install. The old fallback here was
+    `_priv_ok = True` on ImportError, so `/privacy updates off` and local-only could not stop a shared engine's
+    daily check. Read the same privacy.json the chat app writes instead; a missing or unreadable file keeps the
+    old default (updates on), and the environment switches still win.
+    """
+    if os.environ.get("GNOC_OFFLINE") == "1" or os.environ.get("GNOC_NO_UPDATE_CHECK") == "1":
+        return False
+    try:
+        import gnoc_privacy
+    except Exception:  # noqa: BLE001 - no module beside a standalone engine: use the shared file below
+        pass
+    else:
+        return gnoc_privacy.allowed("updates")
+    path = os.environ.get("GNOC_PRIVACY_FILE") or os.path.expanduser("~/.local/share/gnoc-chat/privacy.json")
+    try:
+        with open(path) as f:
+            got = json.load(f)
+    except (OSError, ValueError):
+        return True
+    if not isinstance(got, dict):
+        return True
+    if got.get("local_only"):
+        return False
+    return bool(got.get("updates", True))
+
+
 def _auto_update_loop():
     """A shared standalone engine checks once a day by itself and restarts on what it installed."""
     stamp = os.path.join(HOME, "self-update.json")
@@ -3997,11 +4027,7 @@ def _auto_update_loop():
                 last = float(json.load(f).get("checked", 0))
         except (OSError, ValueError, TypeError, AttributeError):
             last = 0.0
-        _priv_ok = True
-        with contextlib.suppress(Exception):   # his /privacy switch (updates off / local-only), 2026-11-24
-            import gnoc_privacy
-            _priv_ok = gnoc_privacy.allowed("updates")
-        if _priv_ok and time.time() - last > 20 * 3600:
+        if _privacy_allows_updates() and time.time() - last > 20 * 3600:
             res = self_update()
             with contextlib.suppress(OSError):
                 with open(stamp, "w") as f:

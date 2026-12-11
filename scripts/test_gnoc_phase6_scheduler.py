@@ -604,6 +604,24 @@ class ARun(Home):
         self.assertNotIn(TOKEN, form["text"][0])
         self.assertNotIn(TOKEN, self.report(text))
 
+    def test_telegram_delivery_is_refused_in_local_only(self):
+        self.secrets(TELEGRAM_BOT_TOKEN=TOKEN, TELEGRAM_OWNER_CHAT_ID="4242")
+        p = os.path.join(self.tmp, "privacy.json")
+        called = []
+        send = lambda *a, **k: called.append(a) or (True, "sent")  # noqa: E731
+        rec = {"id": "c0ffee01", "deliver": {"kind": "telegram", "chat_id": "4242"}}
+        with open(p, "w") as fh:
+            json.dump({"local_only": True}, fh)
+        with mock.patch.dict(os.environ, {"GNOC_PRIVACY_FILE": p, "GNOC_OFFLINE": ""}):
+            said = S.deliver(rec, "report", "/tmp/report.md", send=send)
+        self.assertIn("local-only", said)
+        self.assertEqual(called, [])
+        with mock.patch.dict(os.environ, {"GNOC_PRIVACY_FILE": os.path.join(self.tmp, "missing.json"),
+                                          "GNOC_OFFLINE": "1"}):
+            said = S.deliver(rec, "report", "/tmp/report.md", send=send)
+        self.assertIn("local-only", said)
+        self.assertEqual(called, [])
+
     def test_telegram_timeout_and_refusal_are_reported_without_the_token(self):
         base = self._server()
         _Telegram.delay = 2.0

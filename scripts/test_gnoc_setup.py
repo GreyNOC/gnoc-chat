@@ -305,6 +305,11 @@ class OutOfTheBox(Base):
         self.assertEqual(io.engine.did, ["install", "start", "enable", ("pull", "qwen3:8b")])
         self.assertEqual(self.roles, {"lead": "qwen3:8b", "worker": "qwen3:8b"})
         self.assertEqual(io.text().count("Go ahead?"), 1)
+        said = io.text()
+        self.assertIn("update check", said)
+        self.assertIn("no identifier", said)
+        self.assertIn("local-only", said)
+        self.assertNotIn("only things that go", said)
 
     def test_a_no_changes_nothing_and_assume_yes_asks_nothing(self):
         io = FakeIo(["n"], engine=FakeEngine(installed=False, kind=""))

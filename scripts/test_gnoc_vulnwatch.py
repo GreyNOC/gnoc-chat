@@ -286,6 +286,14 @@ class LocalOnly(unittest.TestCase):
         self.assertEqual(got, (0, None, "local-only mode is on"))
         self.assertEqual(got_post[0], 0)
 
+    def test_offline_env_counts_without_gnoc_privacy(self):
+        # a copy that ships without gnoc_privacy.py still honours GNOC_OFFLINE=1 instead of reading it as "on"
+        os.environ["GNOC_OFFLINE"] = "1"
+        with mock.patch.dict(sys.modules, {"gnoc_privacy": None}), \
+                mock.patch.object(V.urllib.request, "urlopen") as op:
+            self.assertEqual(V.http_json(V.KEV_URL)[0], 0)
+        op.assert_not_called()
+
     def test_offline_env_counts_as_local_only(self):
         os.environ["GNOC_OFFLINE"] = "1"
         with mock.patch.object(V.urllib.request, "urlopen") as op:

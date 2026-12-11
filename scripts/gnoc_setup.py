@@ -773,11 +773,13 @@ def auto(io, set_role, assume_yes=False):
     else:
         steps.append(f"the model {rec} ({size}, suited to {why})")
     if steps:
-        # (it said "Nothing you type ever leaves this computer", which web search and picture reference lookups
-        # contradicted; privacy audit 2026-11-24)
+        # (it once said web search and picture lookups were "the only things that go online"; the signed update
+        # check and the model downloads this prompt is asking about go online too; privacy audit 2026-12-08)
         io.say("  To work out of the box, gnoc will set up: " + "; and ".join(steps) + ". The model runs on this "
-               "computer and there is no telemetry; web search and picture lookups are the only things that go "
-               "online, and `gnoc privacy local-only on` turns them off too.")
+               "computer and there is no client-side telemetry. Web search and picture lookups go online when you "
+               "use them; the signed update check contacts your-site.example at most every 20 hours and sends only "
+               "your IP address and the user agent `gnoc-chat-updater` (no identifier); the downloads above are "
+               "one-time. `gnoc privacy local-only on` stops all of it.")
         if not assume_yes and not io.yes("  Go ahead?", default=True):
             return False
     if not kind:

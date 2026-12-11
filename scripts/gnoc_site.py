@@ -215,7 +215,9 @@ def read(force=False):
                     "detail": str(a.get("detail") or "")[:160]} for a in (j.get("alerts") or [])][:8],
     })
     if pub:
-        code, jj, ms = _get(pub + "/healthz", {"User-Agent": "gnoc-chat"}, 8)
+        # a distinct UA: these are gnoc's own health probes, not a visitor, and the site's analytics can exclude
+        # them without guessing which "gnoc-chat" requests are real users (2026-12-08 privacy follow-up)
+        code, jj, ms = _get(pub + "/healthz", {"User-Agent": "gnoc-chat-healthcheck/1"}, 8)
         out["edge"] = {"code": code, "ok": bool(jj and jj.get("ok")), "ms": round(ms),
                        "note": "the real public path: Cloudflare edge -> tunnel -> this machine"}
     _CACHE.update(ts=now, data=out)

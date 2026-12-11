@@ -28,10 +28,16 @@ class PrivacySwitches(unittest.TestCase):
                 os.environ[k] = v
         P.SESSION_LOCAL[0] = False
 
-    def test_defaults_allow_and_report_says_no_telemetry(self):
+    def test_defaults_allow_and_report_is_precise_about_the_update_check(self):
         for f in ("web", "image-lookup", "updates", "cloud"):
             self.assertTrue(P.allowed(f), f)
-        self.assertIn("no telemetry", P.report())
+        report = P.report()
+        self.assertIn("no client-side telemetry", report)
+        self.assertIn("no persistent identifier", report)
+        self.assertIn("IP address", report)
+        self.assertIn("gnoc-chat-updater", report)
+        self.assertIn("your-site.example", report)
+        self.assertNotIn("no usage reporting", report)
 
     def test_one_switch_and_local_only(self):
         P.command("web off")

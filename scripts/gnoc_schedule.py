@@ -913,6 +913,15 @@ def telegram_send(token, chat_id, text, api_base=TELEGRAM_API, timeout=15):
     return True, "sent to telegram"
 
 
+def _local_only():
+    """True when /privacy local-only (or GNOC_OFFLINE=1) says nothing may leave this computer."""
+    try:
+        import gnoc_privacy
+    except ImportError:
+        return os.environ.get("GNOC_OFFLINE") == "1"
+    return gnoc_privacy.local_only()
+
+
 def deliver(rec, report, path, *, env=None, notify=None, send=None):
     """Hand the report to where the schedule says. The file was already written. -> what happened, in words."""
     dv = rec.get("deliver") or {}
@@ -926,6 +935,8 @@ def deliver(rec, report, path, *, env=None, notify=None, send=None):
         ok = notify(f"gnoc task {rec['id']}", f"{status}; {held}; report {path}"[:200], force=True)
         return "desktop notification sent" if ok else "no desktop notification (no notifier here); the file has it"
     if kind == "telegram":
+        if _local_only():
+            return "telegram not sent: local-only mode is on; the file has the report"
         token = conf("TELEGRAM_BOT_TOKEN", env=env)
         if not token:
             return "telegram not sent: TELEGRAM_BOT_TOKEN is no longer configured; the file has the report"

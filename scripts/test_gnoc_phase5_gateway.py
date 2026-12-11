@@ -150,6 +150,38 @@ class AnUnknownSenderIsIgnored(unittest.TestCase):
         self.assertEqual(r.calls[0]["typed"], "ping")
 
 
+class LocalOnlyStopsOutbound(unittest.TestCase):
+    """A gateway is a network service: /privacy local-only must silence an already-running daemon."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="gnoc-gw-privacy-")
+        self.privacy = os.path.join(self.tmp, "privacy.json")
+        with open(self.privacy, "w") as fh:
+            json.dump({"local_only": True}, fh)
+        self.env = mock.patch.dict(os.environ, {"GNOC_PRIVACY_FILE": self.privacy, "GNOC_OFFLINE": ""})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_replies_progress_and_the_final_answer_are_withheld(self):
+        r = FakeRunner(answer="the answer", progress=("working",))
+        gw, ad = gateway(r)
+        gw.reply(ad, inbound("hi"), "hello")
+        stream = core._Stream(gw, ad, inbound("hi"))
+        stream.update("working")
+        stream.finish("the answer")
+        self.assertEqual(ad.sent, [])
+        self.assertEqual(ad.edits, [])
+
+    def test_an_approval_prompt_is_never_sent_and_is_denied(self):
+        r = FakeRunner()
+        gw, ad = gateway(r)
+        got = gw.broker.request(ad, CHAT, Allowlist((OWNER,)), "bash", "rm -rf build", timeout=0.1)
+        self.assertFalse(got)
+        self.assertEqual(ad.asks, [])
+        self.assertEqual(ad.sent, [])
+
+
 class ApprovalsCountOnlyFromTheOwnerInThatChat(unittest.TestCase):
     def start(self, timeout=5.0):
         r = FakeRunner(ask=("bash", "rm -rf build"))
@@ -541,9 +573,12 @@ class TelegramAdapter(unittest.TestCase):
     def test_a_forged_callback_shape_is_ignored(self):
         r = FakeRunner(ask=("bash", "x"))
         gw = self.gw(r, timeout=0.6)
-        self.api.updates.put(tg_msg(1, "go"))
-        self.tg.poll_once(gw)
-        self.assertTrue(wait_for(lambda: gw.broker.pending_in("telegram", CHAT)))
+        # a random hex id can be all digits, in which case .upper() is no forgery at all and this test flakes;
+        # pin one with a letter so the uppercase case really is different (2026-12-08)
+        with mock.patch("gnoc_gateway.core.secrets.token_hex", return_value="abcd1234"):
+            self.api.updates.put(tg_msg(1, "go"))
+            self.tg.poll_once(gw)
+            self.assertTrue(wait_for(lambda: gw.broker.pending_in("telegram", CHAT)))
         pid = gw.broker.pending_in("telegram", CHAT)[0]
         for i, data in enumerate((f"gw:a:{pid}", f"gw:y:{pid}x", "gw:y:", f"gw:y:{pid.upper()}")):
             self.api.updates.put(tg_press(10 + i, data))

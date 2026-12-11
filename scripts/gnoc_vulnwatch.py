@@ -151,10 +151,14 @@ def set_config(kind, op, value):
 # ---------------------------------------------------------------- network (bounded, never follows a target)
 
 def _local_only():
-    """True when /privacy local-only (or /offline, GNOC_OFFLINE=1) says nothing leaves this computer. A broken or
-    missing gnoc_privacy is read as off, the way gnoc_privacy itself reads a broken privacy.json."""
+    """True when /privacy local-only (or /offline, GNOC_OFFLINE=1) says nothing leaves this computer. Without
+    gnoc_privacy (a copy that ships without it) GNOC_OFFLINE=1 still counts; a broken gnoc_privacy is read as off,
+    the way gnoc_privacy itself reads a broken privacy.json."""
     try:
         import gnoc_privacy
+    except ImportError:
+        return os.environ.get("GNOC_OFFLINE") == "1"
+    try:
         return bool(gnoc_privacy.local_only())
     except Exception:  # noqa: BLE001
         return False

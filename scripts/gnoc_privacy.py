@@ -1,15 +1,15 @@
 """What gnoc sends off this computer, and the switches that stop it.
 
 The user, 2026-11-24: "can we please make sure that privacy is important still and that we have settings and options
-to turn off any telem or file sharing". An audit of the shipped app found no telemetry and no crash reporting, but
-several flows that send data without a clear off switch (picture reference lookups searched the first words of every
-picture request on DuckDuckGo; web_search/web_fetch ran whenever the model chose; /offline only stopped the claude
-worker). Every such flow now asks this module first.
+to turn off any telem or file sharing". An audit of the shipped app found no client-side analytics and no crash
+reporting, but several flows that send data without a clear off switch (picture reference lookups searched the first
+words of every picture request on DuckDuckGo; web_search/web_fetch ran whenever the model chose; /offline only stopped
+the claude worker). Every such flow now asks this module first.
 
     /privacy                      what leaves this computer, and each switch (also `gnoc privacy`)
     /privacy local-only on|off    one switch: nothing leaves this computer (web, picture lookups, cloud models,
-                                  update checks, the shared engine's self-update, hunt traffic, the defender's
-                                  vulnerability feeds)
+                                  update checks, the shared engine's self-update, gateway replies, scheduled
+                                  Telegram delivery, hunt traffic, the defender's vulnerability feeds)
     /privacy <flow> on|off        one flow: web, image-lookup, updates, cloud
 
 Settings live in ~/.local/share/gnoc-chat/privacy.json (kept across releases). GNOC_OFFLINE=1 or /offline on
@@ -24,7 +24,8 @@ FLOWS = (
     ("image-lookup", "picture reference lookup (the first words of a picture request are searched on DuckDuckGo "
                      "and a few pages read, to describe the subject)"),
     ("updates", "update checks (your IP address and the user agent 'gnoc-chat-updater' go to your-site.example, at "
-                "most once every 20 hours; no ID and nothing you typed) and a shared engine's daily self-update"),
+                "most once every 20 hours; the server can count them by IP address, which is how active installs "
+                "are estimated; no ID and nothing you typed) and a shared engine's daily self-update"),
     ("cloud", "cloud models (DeepSeek or a custom provider, Ollama ':cloud' models, the claude worker): the "
               "conversation, with secrets removed, goes to that provider; only used once you choose one"),
 )
@@ -86,8 +87,10 @@ def why_not(flow):
 def report():
     d = load()
     lo = local_only()
-    lines = ["PRIVACY: what can leave this computer, and the switch for each. There is no telemetry, no usage "
-             "reporting and no crash reporting.",
+    lines = ["PRIVACY: what can leave this computer, and the switch for each. There is no client-side telemetry, "
+             "no analytics, no crash reporting and no persistent identifier. By default, the update check is the one "
+             "automatic request: it discloses your IP address and the user agent 'gnoc-chat-updater' to the release "
+             "server, and nothing else.",
              f"  local-only: {'ON - nothing below leaves this computer' if lo else 'off'}"
              + ("  (this run: /offline on)" if SESSION_LOCAL[0] else "  (GNOC_OFFLINE=1)"
                 if os.environ.get("GNOC_OFFLINE") == "1" else "") + "   /privacy local-only on|off"]

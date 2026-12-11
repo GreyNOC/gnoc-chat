@@ -123,6 +123,13 @@ class Reader(unittest.TestCase):
         for mark in ("SECURITY:", "USERS:", "DATABASE", "TRAFFIC:", "PROCESS:", "ALERTS:"):
             self.assertIn(mark, out)
 
+    def test_the_public_healthcheck_has_its_own_ua_so_analytics_can_exclude_it(self):
+        calls = self._serve()
+        SITE.read(force=True)
+        probes = [headers for url, headers in calls if url == "https://your-site.example/healthz"]
+        self.assertEqual(len(probes), 1)
+        self.assertEqual(probes[0].get("User-Agent"), "gnoc-chat-healthcheck/1")
+
     # ---- what must never reach a model
     def test_no_visitor_address_session_or_message_body_reaches_the_answer(self):
         self._serve()

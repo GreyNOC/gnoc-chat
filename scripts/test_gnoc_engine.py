@@ -1117,6 +1117,33 @@ class SharedWithAnotherComputer(unittest.TestCase):
             boot.assert_called_once_with(False)
             self.assertEqual(E.engine_key(), "")
 
+    def test_a_standalone_engine_honors_the_privacy_file_without_the_module(self):
+        """The engine download has no gnoc_privacy.py; ImportError used to mean "updates on" (2026-12-08)."""
+        E = self.E
+        p = os.path.join(self.tmp, "privacy.json")
+        env = {"GNOC_PRIVACY_FILE": p, "GNOC_OFFLINE": "", "GNOC_NO_UPDATE_CHECK": ""}
+        with unittest.mock.patch.dict(os.environ, env), \
+                unittest.mock.patch.dict(sys.modules, {"gnoc_privacy": None}):
+            with open(p, "w") as f:
+                json.dump({"updates": False}, f)
+            self.assertFalse(E._privacy_allows_updates())
+            with open(p, "w") as f:
+                json.dump({"local_only": True}, f)
+            self.assertFalse(E._privacy_allows_updates())
+            with open(p, "w") as f:
+                json.dump({"updates": True}, f)
+            self.assertTrue(E._privacy_allows_updates())
+            os.unlink(p)                            # no file yet: keep the old default
+            self.assertTrue(E._privacy_allows_updates())
+            with open(p, "w") as f:
+                f.write("{not json")
+            self.assertTrue(E._privacy_allows_updates())
+            os.unlink(p)
+            with unittest.mock.patch.dict(os.environ, {"GNOC_NO_UPDATE_CHECK": "1"}):
+                self.assertFalse(E._privacy_allows_updates())
+            with unittest.mock.patch.dict(os.environ, {"GNOC_OFFLINE": "1"}):
+                self.assertFalse(E._privacy_allows_updates())
+
     def test_a_remote_update_needs_the_key_and_a_gnoc_chat_install_updates_the_whole_app(self):
         E = self.E
         h = types.SimpleNamespace(client_address=("192.168.1.30", 5000), sent=[])
