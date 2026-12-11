@@ -30,6 +30,8 @@ top RANK_TOPN ranked rows per refill (see the constant's comment) since, unlike 
 ~200-row list, Bugcrowd/Intigriti together surface ~490 raw public engagements and a failed
 candidate's intake can be expensive (a full passive host-map build).
 """
+import concurrent.futures
+import glob
 import ipaddress
 import json
 import os
@@ -132,12 +134,13 @@ def scope_lib(program):
     return pats, (lambda h: ob.in_scope(h, pats))
 
 
-def doh(name):
+def doh(name, rtype="A"):
     from curl_cffi import requests
     try:
-        r = requests.get("https://cloudflare-dns.com/dns-query", params={"name": name, "type": "A"},
+        r = requests.get("https://cloudflare-dns.com/dns-query", params={"name": name, "type": rtype},
                          headers={"accept": "application/dns-json"}, timeout=10)
-        return [a["data"] for a in r.json().get("Answer", []) if a.get("type") == 1]
+        want = {"A": 1, "AAAA": 28}[rtype]
+        return [a["data"] for a in r.json().get("Answer", []) if a.get("type") == want]
     except Exception:
         return []
 
@@ -147,12 +150,16 @@ def _keep(n, domain):
     return n if (n == domain or n.endswith("." + domain)) and re.fullmatch(r"[a-z0-9.-]+", n) else None
 
 
-def crt(domain):
-    """Subdomains for a domain: subfinder (passive, multi-source) when installed, else crt.sh (retried, it
-    is often overloaded), else Cert Spotter (rate-limited without a key)."""
-    from curl_cffi import requests
+def crt(domain, ct=None, subfinder=None):
+    """Subdomains for a domain: subfinder (passive, multi-source) when installed, PLUS the certificate-transparency
+    logs (crt.sh and Cert Spotter, gnoc_osint.ct_names). The sources are combined: this used to return as soon as
+    subfinder found anything, so its 4-minute run hid every name only crt.sh knew, and crt.sh was asked only when
+    subfinder came back empty (OSINT tuning 2026-12-10). crt.sh is often overloaded: one retry after 10s."""
+    sys.path.insert(0, os.path.join(WS, "scripts"))
+    import gnoc_osint
+    ct = ct or gnoc_osint.ct_names
     names = set()
-    sf = os.path.expanduser("~/go/bin/subfinder")
+    sf = subfinder or os.path.expanduser("~/go/bin/subfinder")
     if os.path.isfile(sf):  # the primary source when installed
         try:
             r = subprocess.run([sf, "-d", domain, "-silent", "-max-time", "4"], capture_output=True, text=True, timeout=300)
@@ -160,30 +167,14 @@ def crt(domain):
             log(f"subfinder {domain}: {len(names)} names")
         except Exception as e:
             log(f"subfinder {domain}: {str(e)[:80]}")
-    if names:
-        return sorted(names)
-    for attempt in range(3):
-        try:
-            r = requests.get("https://crt.sh/", params={"q": f"%.{domain}", "output": "json"}, timeout=90,
-                             impersonate="chrome124")
-            for row in r.json():
-                names |= {k for k in (_keep(n, domain) for n in str(row.get("name_value", "")).split("\n")) if k}
+    for attempt in range(2):
+        got, answered, errs = ct(domain)
+        names |= {k for k in (_keep(n, domain) for n in got) if k}
+        log(f"ct logs {domain}: {len(got)} names from {', '.join(answered) or 'none'}"
+            + (f" ({'; '.join(e[:60] for e in errs)})" if errs else ""))
+        if "crt.sh" in answered or attempt:
             break
-        except Exception as e:
-            log(f"crt.sh {domain} try {attempt + 1}: {str(e)[:80]}")
-            time.sleep(10 * (attempt + 1))
-    if not names:
-        try:
-            r = requests.get("https://api.certspotter.com/v1/issuances", timeout=60,
-                             params={"domain": domain, "include_subdomains": "true", "expand": "dns_names"})
-            rows = r.json()
-            if not isinstance(rows, list):  # an error object such as {"code": "rate_limited"}
-                raise RuntimeError(f"HTTP {r.status_code} {str(rows)[:60]}")
-            for row in rows:
-                names |= {k for k in (_keep(n, domain) for n in row.get("dns_names", [])) if k}
-            log(f"certspotter {domain}: {len(names)} names")
-        except Exception as e:
-            log(f"certspotter {domain}: {str(e)[:80]}")
+        time.sleep(10)
     return sorted(names)
 
 
@@ -207,48 +198,98 @@ def handle():
     return "greynoc"
 
 
-def host_map(program):
+ROLE_RANK = ("api-gateway", "internal-corporate", "nonprod", "owner-partner", "guest-booking/other")
+REMAP_DEADLINE = 45 * 60   # the whole liveness pass; the retired orch-bot's Popen had no timeout of its own
+REMAP_WORKERS = 4          # x one request per host and a 0.5 s pause: a few requests a second across the program
+
+
+def _ranked(names):
+    """Most useful first, so the MAX_HOSTS cut drops brochure hosts, not the API gateways: the cut used to be
+    alphabetical (a-names kept, everything after the 1200th dropped, whatever it was)."""
+    return sorted(names, key=lambda n: (ROLE_RANK.index(role_of(n)), n))
+
+
+def _probe(n, hdr):
+    """[host, role, scheme, status, len, ctype, server, ips] or None when the name has no public address.
+    AAAA is asked when there is no A record: an IPv6-only host used to be dropped as "not public"."""
+    from curl_cffi import requests
+    ips = doh(n) or doh(n, "AAAA")
+    pub = [i for i in ips if ipaddress.ip_address(i).is_global]
+    if not pub:
+        return None
+    status, ln, ctype, server, scheme = "0", "0", "", "", ""
+    for scheme in ("https", "http"):
+        try:
+            r = requests.get(f"{scheme}://{n}/", headers=hdr, impersonate="chrome124", timeout=12,
+                             allow_redirects=False)
+            status, ln = str(r.status_code), str(len(r.content))
+            ctype, server = r.headers.get("content-type", ""), r.headers.get("server", "")
+            break
+        except Exception:
+            continue
+    time.sleep(0.5)
+    role = role_of(n) if status != "0" else "no-answer"
+    return [n, role, scheme if status != "0" else "", status, ln, ctype, server, ",".join(pub)]
+
+
+def _previous_map(program):
+    maps = glob.glob(os.path.join(WS, "targets", program, "recon", "unauth-map*", "hosts.tsv"))
+    return max(maps, key=os.path.getmtime) if maps else None
+
+
+def _hosts_in(tsv):
+    with open(tsv, encoding="utf-8", errors="replace") as fh:
+        return {ln.split("\t")[0] for ln in list(fh)[1:] if ln.strip()}
+
+
+def host_map(program, probe=None, deadline=REMAP_DEADLINE):
     pats, in_scope = scope_lib(program)
     names = set(p for p in pats if not p.startswith("*."))
     for p in pats:
         if p.startswith("*."):
             got = crt(p[2:])
-            log(f"{program}: crt.sh {p} -> {len(got)} names")
-            names |= set(got[:MAX_PER_DOMAIN]) | {p[2:]}
+            log(f"{program}: passive sources {p} -> {len(got)} names")
+            names |= set(_ranked(got)[:MAX_PER_DOMAIN]) | {p[2:]}
             time.sleep(3)
     tp = re.compile(r"(^|\.)(github\.com|githubusercontent\.com|gitlab\.com|bitbucket\.org|npmjs\.(org|com)|pypi\.org|"
                     r"docker\.(io|com)|amazonaws\.com|cloudfront\.net|googleapis\.com|hackerone\.com)$", re.I)
-    names = sorted(n for n in names if in_scope(n) and not tp.search(n))[:MAX_HOSTS * 2]  # never map third parties
-    from curl_cffi import requests
-    rows = []
+    names = _ranked(n for n in names if in_scope(n) and not tp.search(n))[:MAX_HOSTS * 2]  # never map third parties
     hdr = {"X-HackerOne": handle()}
-    for n in names:
-        ips = doh(n)
-        pub = [i for i in ips if not ipaddress.ip_address(i).is_private]
-        if not pub:
-            continue
-        if len(rows) >= MAX_HOSTS:
-            break
-        status, ln, ctype, server = "0", "0", "", ""
-        for scheme in ("https", "http"):
-            try:
-                r = requests.get(f"{scheme}://{n}/", headers=hdr, impersonate="chrome124", timeout=12, allow_redirects=False)
-                status, ln = str(r.status_code), str(len(r.content))
-                ctype, server = r.headers.get("content-type", ""), r.headers.get("server", "")
-                break
-            except Exception:
-                continue
-        role = role_of(n) if status != "0" else "no-answer"
-        rows.append([n, role, scheme if status != "0" else "", status, ln, ctype, server, ",".join(pub)])
-        time.sleep(0.5)
-    out = os.path.join(WS, "targets", program, "recon", f"unauth-map-auto-{datetime.now(timezone.utc):%Y%m%d}")
+    probe = probe or _probe
+    rows, t0 = [], time.time()
+    with concurrent.futures.ThreadPoolExecutor(REMAP_WORKERS) as pool:
+        futs = {pool.submit(probe, n, hdr): n for n in names}
+        try:
+            for f in concurrent.futures.as_completed(futs, timeout=deadline):
+                try:
+                    row = f.result()
+                except Exception:
+                    row = None
+                if row and len(rows) < MAX_HOSTS:
+                    rows.append(row)
+        except concurrent.futures.TimeoutError:
+            log(f"{program}: liveness stopped at the {deadline}s deadline with {len(rows)} hosts mapped")
+        for f in futs:
+            f.cancel()
+    rows.sort(key=lambda r: (ROLE_RANK.index(r[1]) if r[1] in ROLE_RANK else len(ROLE_RANK), r[0]))
+    before = _previous_map(program)
+    # minutes in the name: a second remap the same day used to overwrite the first, so nothing could say which
+    # hosts were new (auto-hunt.hosts() reads the newest unauth-map*, and this still sorts newest)
+    out = os.path.join(WS, "targets", program, "recon", f"unauth-map-auto-{datetime.now(timezone.utc):%Y%m%d-%H%M}")
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "hosts.tsv"), "w") as f:
         f.write("host\trole\tscheme\tstatus\tlen\tctype\tserver\tips\n")
         for r in rows:
             f.write("\t".join(x.replace("\t", " ") for x in r) + "\n")
+    new = sorted({r[0] for r in rows} - _hosts_in(before)) if before else []
+    if before:
+        # the freshest ground the brain is told to prefer: hosts this map has and the one before did not
+        with open(os.path.join(out, "new-hosts.txt"), "w") as f:
+            f.write("".join(h + "\n" for h in new))
     answering = sum(1 for r in rows if r[3] != "0")
-    log(f"{program}: host map {len(rows)} public hosts, {answering} answering -> {os.path.relpath(out, WS)}/hosts.tsv")
+    log(f"{program}: host map {len(rows)} public hosts, {answering} answering"
+        + (f", {len(new)} new since {os.path.basename(os.path.dirname(before))}" if before else "")
+        + f" ({int(time.time() - t0)}s) -> {os.path.relpath(out, WS)}/hosts.tsv")
     return answering
 
 

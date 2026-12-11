@@ -145,7 +145,7 @@ def sast_text(rows, notes, root, limit=60):
 
 # ---------------------------------------------------------------- recon (scope enforced in code)
 
-def recon(program, gate, domain, crawl=None, rps=5, timeout=900):
+def recon(program, gate, domain, crawl=None, rps=5, timeout=900, ct=None):
     """Passive subdomains of `domain`, kept only where gate() allows, probed live with httpx at <= rps; optionally a
     shallow katana crawl of ONE allowed URL. Everything is written under targets/<program>/recon/gnoc-<ts>/."""
     out = os.path.join(WS, "targets", program, "recon", f"gnoc-{_now()}")
@@ -155,18 +155,30 @@ def recon(program, gate, domain, crawl=None, rps=5, timeout=900):
         return f"recon refused for {domain}: {err}"
     summary = []
     hosts = {domain}
+    sources = []
     if _bin("subfinder"):
         pr = subprocess.run([_bin("subfinder"), "-d", domain, "-silent", "-all"], capture_output=True, text=True,
                             timeout=timeout)
-        hosts |= {h.strip().lower() for h in pr.stdout.split() if h.strip()}
+        found = {h.strip().lower() for h in pr.stdout.split() if h.strip()}
+        hosts |= found
+        sources.append(f"subfinder {len(found)}")
+    # the certificate-transparency logs too, shared with auto-target --remap (gnoc_osint.ct_names): without
+    # subfinder installed this found nothing but the domain itself (OSINT tuning 2026-12-10)
+    try:
+        import gnoc_osint
+        found, answered, _errs = (ct or gnoc_osint.ct_names)(domain)
+        hosts |= set(found)
+        sources.append(f"ct logs {len(found)} ({', '.join(answered) or 'no log answered'})")
+    except Exception as e:  # noqa: BLE001 - a dead log costs its names, not the recon
+        sources.append(f"ct logs failed ({str(e)[:60]})")
     allowed = sorted(h for h in hosts if not gate(f"https://{h}/")[1])
     dropped = len(hosts) - len(allowed)
     with open(os.path.join(out, "subdomains-all.txt"), "w") as fh:
         fh.write("\n".join(sorted(hosts)) + "\n")
     with open(os.path.join(out, "in-scope.txt"), "w") as fh:
         fh.write("\n".join(allowed) + "\n")
-    summary.append(f"subfinder: {len(hosts)} names, {len(allowed)} in scope ({dropped} dropped by the scope/policy "
-                   "gate)")
+    summary.append(f"passive names: {len(hosts)} ({'; '.join(sources) or 'domain only'}), {len(allowed)} in scope "
+                   f"({dropped} dropped by the scope/policy gate)")
     live = []
     if allowed and _bin("httpx"):
         rate = max(1, min(int(rps or 5), int(float(pol.get("rps") or rps or 5))))

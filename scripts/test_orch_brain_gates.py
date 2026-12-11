@@ -369,6 +369,11 @@ class LegalMoves(unittest.TestCase):
             mock.patch.object(B, "scope_hosts", return_value=base["hosts"]),
             mock.patch.object(B, "mine_refusal", side_effect=lambda p, h: base["mined"].get(h, "")),
         ]
+        # the host map's age (osint_last reads the newest map since 2026-12-10, not the start stamp); started here
+        # rather than listed, because the tests enter the patches above by index
+        clock = mock.patch.object(B, "osint_last", return_value=B.time.time() - base["osint_age"])
+        clock.start()
+        self.addCleanup(clock.stop)
         import gnoc_hunt
         patches.append(mock.patch.object(gnoc_hunt, "deep_dive_due", return_value=False))   # D105: no dossier move here
         return st, patches
@@ -415,10 +420,12 @@ class DeepDiveMove(unittest.TestCase):
                 mock.patch.object(B, "scope_hosts", return_value=["one.example"]),
                 mock.patch.object(B, "mine_refusal", side_effect=lambda p, h: "mined")]
         with base[0], base[1], base[2], base[3], base[4], base[5], base[6], \
+                mock.patch.object(B, "osint_last", return_value=B.time.time() - 3600), \
                 mock.patch.object(gnoc_hunt, "deep_dive_due", return_value=True):
             self.assertEqual(B.legal_moves(st, "p"), [("deep_dive", {})])
             self.assertEqual(B.code_pick([("deep_dive", {})]), ("deep_dive", {}))
         with base[0], base[1], base[2], base[3], base[4], base[5], base[6], \
+                mock.patch.object(B, "osint_last", return_value=B.time.time() - 3600), \
                 mock.patch.object(gnoc_hunt, "deep_dive_due", return_value=False):
             self.assertEqual(B.legal_moves(st, "p"), [])
         self.assertIn("deep_dive", B.ACTIONS); self.assertIn("deep_dive", B.CODE_FILLABLE)
@@ -434,3 +441,40 @@ class ReadyGate(unittest.TestCase):
         self.assertFalse(A.ready_with_draft("**READY:** the hunt is live on the seam"))
         self.assertFalse(A.ready_with_draft("READY: reports/drafts/zz/no-such-draft"))
         self.assertFalse(A.ready_with_draft("NEEDS: a phone"))
+
+
+class OsintClockReadsTheMap(unittest.TestCase):
+    """OSINT tuning 2026-12-10: the stamp was the time a remap STARTED, so a failed remap blocked the next for a day."""
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        self.ws = tempfile.mkdtemp(prefix="gnoc-brain-osint-")
+        self.addCleanup(shutil.rmtree, self.ws, True)
+        self.ws_patch = mock.patch.object(B, "WS", self.ws)
+        self.ws_patch.start()
+        self.addCleanup(self.ws_patch.stop)
+
+    def _map(self, age):
+        d = os.path.join(self.ws, "targets", "p", "recon", f"unauth-map-auto-{age}")
+        os.makedirs(d)
+        f = os.path.join(d, "hosts.tsv")
+        open(f, "w").close()
+        t = B.time.time() - age
+        os.utime(f, (t, t))
+
+    def test_a_remap_that_left_no_map_is_due_again_after_an_hour_not_a_day(self):
+        st = {"osint": {"p": B.time.time() - 2 * 3600}}      # started 2 h ago, no map: it failed
+        self.assertEqual(B.osint_last("p", st), 0)
+        st = {"osint": {"p": B.time.time() - 600}}           # started 10 min ago: still running, not stacked
+        self.assertGreater(B.osint_last("p", st), B.time.time() - 700)
+
+    def test_a_map_built_today_is_not_due(self):
+        self._map(5 * 3600)
+        st = {"osint": {"p": B.time.time() - 5 * 3600 - 60}}
+        self.assertLess(B.time.time() - B.osint_last("p", st), B.OSINT_EVERY)
+
+    def test_an_old_map_is_due(self):
+        self._map(30 * 3600)
+        self.assertGreaterEqual(B.time.time() - B.osint_last("p", {}), B.OSINT_EVERY)
+

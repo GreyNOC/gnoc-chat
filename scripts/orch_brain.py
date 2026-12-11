@@ -71,6 +71,19 @@ REJECT_STREAK = 6          # D83: this many rejected/invalid decisions in a row 
 REJECT_COOLDOWN_S = 900    # ... and the brain rests this long (42 rejections in 25 min on 2026-10-26 10:00Z)
 MINE_EVERY = 6 * 3600      # D85: a host is mined at most this often
 OSINT_EVERY = 24 * 3600   # a program's passive host map is rebuilt at most once a day
+OSINT_RETRY = 3600        # a remap that started and left no new map is tried again after an hour, not a day
+
+
+def osint_last(program, st):
+    """When the program's passive host map was last really rebuilt. The stamp used to be the time a remap STARTED
+    (its exit code was never read), so one failed remap blocked the next for 24 h (OSINT tuning 2026-12-10). Now:
+    the newest unauth-map's own time; a remap started under an hour ago counts as running, so it is not stacked."""
+    maps = glob.glob(os.path.join(WS, "targets", program, "recon", "unauth-map*", "hosts.tsv"))
+    built = max((os.path.getmtime(m) for m in maps), default=0)
+    started = (st.get("osint") or {}).get(program, 0)
+    if started > built and time.time() - started < OSINT_RETRY:
+        return started
+    return built
 LEARN_EVERY = 3600
 
 SYSTEM = """You are the ORCHESTRATOR of an automated, authorized bug-bounty hunting rig run by researcher the user on
@@ -416,8 +429,8 @@ def snapshot(st):
     rc, pend = run([sys.executable, "scripts/local-draft.py", "--pending"], timeout=60)
     parts.append("PENDING DRAFTS (TIER-3 escalations with no report):\n" + ("\n".join(f"  {l}" for l in pend.splitlines()[:5]) or "  (none)"))
     if prog:
-        last = st.get("osint", {}).get(prog, 0)
-        parts.append(f"OSINT for {prog}: " + ("never run by the brain" if not last else
+        last = osint_last(prog, st)
+        parts.append(f"OSINT for {prog}: " + ("no host map yet" if not last else
                      f"last {int((time.time() - last) / 3600)} h ago" + (" (due)" if time.time() - last > OSINT_EVERY else " (not due)")))
     parts.append("LEARN: " + ("due" if time.time() - st.get("last_learn", 0) > LEARN_EVERY else "not due"))
     rc, rank = run([sys.executable, "scripts/auto-target.py", "--rank"], timeout=60)
@@ -756,7 +769,7 @@ def precheck(d, prog):
         if un and sum(1 for v in sw.values() if not v.get("skipped")) < floor:
             return (f"{prog} has only {sum(1 for v in sw.values() if not v.get('skipped'))} hosts really swept; sweep at "
                     f"least {floor} (prefer api/admin/auth hosts) before leaving it")
-    if act == "osint" and time.time() - _ST.get("osint", {}).get(program, 0) < OSINT_EVERY:
+    if act == "osint" and time.time() - osint_last(program, _ST) < OSINT_EVERY:
         return f"osint for {program} ran less than 24 h ago; choose something else"
     if act == "learn" and time.time() - _ST.get("last_learn", 0) < LEARN_EVERY:
         return "learn is not due; choose something else"
@@ -811,7 +824,7 @@ def legal_moves(st, program):
             moves.append(("escalate", {}))
     except Exception:  # noqa: BLE001
         pass
-    if time.time() - (st.get("osint") or {}).get(program, 0) >= OSINT_EVERY:
+    if time.time() - osint_last(program, st) >= OSINT_EVERY:
         moves.append(("osint", {}))
     for h in scope_hosts(program):
         try:

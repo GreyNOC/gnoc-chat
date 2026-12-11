@@ -300,5 +300,123 @@ class TheCommandLine(unittest.TestCase):
                 self.assertNotIn("<<UNTRUSTED", buf.getvalue())
 
 
+def _auto_target(ws):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("auto_target_osint_t", os.path.join(os.path.dirname(
+        os.path.abspath(__file__)), "auto-target.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.WS = ws
+    mod.log = lambda msg: None
+    return mod
+
+
+class TheRemap(unittest.TestCase):
+    """auto-target.py --remap: combined passive sources, a deadline, the useful hosts kept first, new hosts flagged."""
+
+    def setUp(self):
+        self.ws = tempfile.mkdtemp(prefix="gnoc-remap-")
+        self.addCleanup(shutil.rmtree, self.ws, True)
+        self.A = _auto_target(self.ws)
+        self.A.handle = lambda: "researcher"
+        self.A.time = types.SimpleNamespace(time=time.time, sleep=lambda s: None)
+
+    def test_subfinder_and_the_logs_are_combined(self):
+        sf = os.path.join(self.ws, "subfinder")
+        with open(sf, "w") as fh:
+            fh.write("#!/bin/sh\necho www.acme.com\necho other.com\n")
+        os.chmod(sf, 0o755)
+        names = self.A.crt("acme.com", ct=lambda d: (["api.acme.com", "www.acme.com"], ["crt.sh"], []), subfinder=sf)
+        self.assertEqual(names, ["api.acme.com", "www.acme.com"])
+
+    def test_crtsh_down_is_asked_once_more_then_the_other_log_stands(self):
+        calls = []
+
+        def ct(d):
+            calls.append(d)
+            return ["api.acme.com"], ["certspotter"], ["crt.sh: HTTP 503"]
+        self.assertEqual(self.A.crt("acme.com", ct=ct, subfinder="/nonexistent"), ["api.acme.com"])
+        self.assertEqual(len(calls), 2)
+
+    def _remap(self, names, probe, deadline=60):
+        self.A.scope_lib = lambda program: (["*.acme.com"], lambda h: h.endswith("acme.com"))
+        self.A.crt = lambda d: names
+        return self.A.host_map("p", probe=probe, deadline=deadline)
+
+    @staticmethod
+    def live(n, hdr):
+        return [n, "x", "https", "200", "10", "text/html", "", "93.184.215.14"]
+
+    def test_a_second_remap_lists_the_new_hosts_and_keeps_the_first_map(self):
+        self._remap(["www.acme.com"], self.live)
+        first = glob_maps(self.ws)
+        self.assertEqual(len(first), 1)
+        time.sleep(0.01)
+        with mock.patch.object(self.A, "datetime") as dt:
+            dt.now.return_value = __import__("datetime").datetime(2030, 1, 1, 0, 1)
+            self._remap(["www.acme.com", "api.acme.com"], self.live)
+        maps = glob_maps(self.ws)
+        self.assertEqual(len(maps), 2, "the second map overwrote the first")
+        newest = max(maps, key=os.path.getmtime)
+        with open(os.path.join(os.path.dirname(newest), "new-hosts.txt")) as fh:
+            self.assertEqual(fh.read().split(), ["api.acme.com"])
+
+    def test_the_deadline_ends_a_slow_liveness_pass(self):
+        def slow(n, hdr):
+            time.sleep(0.6)
+            return self.live(n, hdr)
+        t0 = time.time()
+        self._remap([f"h{i}.acme.com" for i in range(40)], slow, deadline=0.3)
+        self.assertLess(time.time() - t0, 3, "the pass waited for every host")
+
+    def test_the_cut_keeps_api_hosts_before_brochure_hosts(self):
+        names = [f"a{i:04d}.acme.com" for i in range(30)] + ["zz-api.acme.com"]
+        self.A.MAX_HOSTS = 10
+        seen = []
+        self._remap(names, lambda n, hdr: seen.append(n) or self.live(n, hdr))
+        self.assertIn("zz-api.acme.com", seen, "alphabetical cut dropped the API host")
+
+    def test_private_and_reserved_addresses_are_not_public_hosts(self):
+        self.A.doh = lambda n, rtype="A": {"A": ["10.1.1.1"], "AAAA": []}[rtype]
+        self.assertIsNone(self.A._probe("intra.acme.com", {}))
+        self.A.doh = lambda n, rtype="A": {"A": [], "AAAA": ["fd00::1"]}[rtype]
+        self.assertIsNone(self.A._probe("intra6.acme.com", {}))
+
+    def test_an_ipv6_only_host_is_kept(self):
+        self.A.doh = lambda n, rtype="A": {"A": [], "AAAA": ["2606:4700::1111"]}[rtype]
+        fake = types.SimpleNamespace(get=lambda *a, **k: types.SimpleNamespace(status_code=200, content=b"ok",
+                                                                                headers={}))
+        with mock.patch.dict(sys.modules, {"curl_cffi": types.SimpleNamespace(requests=fake)}):
+            row = self.A._probe("v6.acme.com", {})
+        self.assertEqual(row[0], "v6.acme.com")
+        self.assertEqual(row[-1], "2606:4700::1111")
+
+
+def glob_maps(ws):
+    import glob
+    return glob.glob(os.path.join(ws, "targets", "p", "recon", "unauth-map*", "hosts.tsv"))
+
+
+class TheReconTool(unittest.TestCase):
+    def test_log_names_are_added_and_still_pass_the_scope_gate(self):
+        import gnoc_sec
+        ws = tempfile.mkdtemp(prefix="gnoc-recon-")
+        self.addCleanup(shutil.rmtree, ws, True)
+        gate = lambda url: ({}, "" if "api.acme.com" in url or "//acme.com" in url else "out of scope")  # noqa: E731
+        with mock.patch.object(gnoc_sec, "WS", ws), mock.patch.object(gnoc_sec, "_bin", return_value=None):
+            out = gnoc_sec.recon("p", gate, "acme.com",
+                                 ct=lambda d: (["api.acme.com", "admin.acme.com"], ["crt.sh"], []))
+        self.assertIn("ct logs 2 (crt.sh)", out)
+        self.assertIn("2 in scope (1 dropped", out)
+        rec = glob_dirs(ws)
+        with open(os.path.join(rec, "in-scope.txt")) as fh:
+            self.assertEqual(fh.read().split(), ["acme.com", "api.acme.com"])
+
+
+def glob_dirs(ws):
+    import glob
+    return glob.glob(os.path.join(ws, "targets", "p", "recon", "gnoc-*"))[0]
+
+
 if __name__ == "__main__":
     unittest.main()
