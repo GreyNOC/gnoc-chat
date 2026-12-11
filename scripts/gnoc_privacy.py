@@ -20,7 +20,8 @@ import json
 import os
 
 FLOWS = (
-    ("web", "web search and page fetches by the model (queries go to DuckDuckGo; pages are fetched directly)"),
+    ("web", "web search and page fetches by the model (queries go to DuckDuckGo, or to your GNOC_SEARXNG_URL, and "
+            "to Wikipedia when those return nothing; pages are fetched directly)"),
     ("image-lookup", "picture reference lookup (the first words of a picture request are searched on DuckDuckGo "
                      "and a few pages read, to describe the subject)"),
     ("updates", "update checks (your IP address and the user agent 'gnoc-chat-updater' go to {update_host}, at "

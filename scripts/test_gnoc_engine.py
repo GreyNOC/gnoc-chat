@@ -1865,7 +1865,10 @@ class ImageBatch3_20261123(unittest.TestCase):
         ctx = G.Ctx({"sid": "brief-test"})
         ctx.s["_turn_text"] = "make a 4k image of a mountain lake at sunset, photo style"
         with mock.patch.object(gnoc_image, "generate", return_value=("/nonexistent/x.png", 1, 0.1)), \
-                mock.patch("gnoc_tools.media._seek_references", return_value=([], [])):
+                mock.patch("gnoc_tools.media._seek_references", return_value=([], [])), \
+                mock.patch.object(G, "_seek_references", return_value=([], [])):
+            # generate_image finds _seek_references through the gnoc_agent facade (bind), so the module patch alone
+            # left this test searching the real web for reference pictures
             r = G.TOOLS["generate_image"][0](ctx, brief="4K mountain lake at sunset, photo style",
                                              prompt="mountain lake at sunset, photo style")
         self.assertNotIn("no brief", r)

@@ -5,6 +5,20 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Web search no longer loops
+
+- The same web_search or web_fetch twice in one turn is answered from the first call instead of running again, and
+  a third time switches that tool off for the rest of the turn. A local model had sent one search five times and
+  one page fetch four times in a single turn.
+- When every search source refuses the search or cannot be reached, or a reworded search also finds nothing,
+  web_search is off for the rest of the turn and the model is told to answer and say once that the search could
+  not be done. It used to keep searching, then repeat "I've hit the search rate limit" until its reply was cut.
+- A page that answers 401, 403, 429, 451 or 503 says the site refused an automated reader.
+- When DuckDuckGo refuses an automated search or finds nothing, the search falls back to Wikipedia's search API
+  (`GNOC_SEARCH_WIKI_LANG`, default `en`; `off` turns it off). Set `GNOC_SEARXNG_URL` to your own SearXNG
+  instance (JSON output on; https, or http on this computer) and it is asked first. Both follow `/privacy web`
+  and local-only.
+
 ### Long tasks with /work, and a 32k local window
 
 - The local model's context window defaults to 32k (was 16k), and one setting controls it:

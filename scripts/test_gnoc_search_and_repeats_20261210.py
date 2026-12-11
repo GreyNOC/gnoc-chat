@@ -27,6 +27,12 @@ def _resp(status, text):
 
 
 class SearchSaysWhyItIsEmpty(unittest.TestCase):
+    def setUp(self):
+        # DuckDuckGo alone here; the SearXNG and Wikipedia fallbacks have their own tests (2026-12-11)
+        env = mock.patch.dict(os.environ, {"GNOC_SEARCH_WIKI_LANG": "off", "GNOC_SEARXNG_URL": ""})
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_results_from_the_get_page(self):
         with mock.patch.object(gnoc_web, "_get", lambda url: _resp(200, PAGE)), \
                 mock.patch.object(gnoc_web, "_post", lambda *a, **k: self.fail("no POST when GET has results")):
@@ -59,9 +65,10 @@ class SearchSaysWhyItIsEmpty(unittest.TestCase):
         self.assertIn("search failed: OSError", note)
 
     def test_the_tool_tells_the_model_what_to_do_with_nothing(self):
-        with mock.patch.object(gnoc_web, "search", lambda q, n=8: ([], "no results: the search engine answered HTTP 403")):
+        why = "no results: the results page had no results (or changed shape)"
+        with mock.patch.object(gnoc_web, "search", lambda q, n=8: ([], why)):
             out = G.t_web_search(G.Ctx({"sid": "t"}), "example town")
-        self.assertIn("HTTP 403", out)
+        self.assertIn("had no results", out)
         self.assertIn("Do not search the same words again", out)
 
 
