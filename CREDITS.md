@@ -58,6 +58,10 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
 - Drive QA (`main`, 2026-12-10): drove gnoc chat through 600 turns (slash commands, `/effort`, chat, SWE and a
   loopback lab hunt) and fixed the 48 defects it found, each with a test that fails on the old code. See
   `docs/plans/drive-20261210.md`.
+- Long-horizon drive (`drive-lh-20261210`, 2026-12-10): drove one spec-to-CLI task to completion with `/work` on
+  the local 9B and 35B models, fixed the 22 defects it found (each with a test that fails on the old code) and
+  made the local window 32k by default. See `docs/plans/drive-lh-20261210.md` and
+  `docs/plans/local-context-32k.md`.
 
 Design ideas for the Hermes-parity work were taken from the documentation and source of Nous Research's Hermes
 Agent (MIT). No Hermes code was copied.

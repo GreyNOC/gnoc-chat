@@ -5,6 +5,36 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Long tasks with /work, and a 32k local window
+
+- The local model's context window defaults to 32k (was 16k), and one setting controls it:
+  `gnoc engine context N` (or `GNOC_ENGINE_CTX`). gnoc chat asks the local engine for at least that window.
+  `gnoc engine context 16k` restores the old size.
+- `/work` asks for a plan before it starts. A plan step whose action is one word is completed from its reason,
+  and a step too short to act on is refused with an example.
+- A `/work` that stalls, has no plan, errors, is interrupted or runs out of budget holds its goal instead of
+  resuming it on its own. The same holds for a hunt that hits its budget or loses its lead model.
+- A bare `/work` in a chat that already has a task continues that task and its plan.
+- Every later round of `/work` restates the user's task, and the task wins over the plan where they differ.
+- When every plan step is done, one more round checks the work against the task before the goal closes.
+- A round that runs tools but changes no file is told at once that re-reading only fills the window. Three
+  rounds with no tool call at all still wait for the usual stall notice.
+- Two plan updates in one reply both land. Before, the second could erase the first.
+- A tool call cut off at the output limit is refused, with how to write the file in parts. Before, it could run
+  with half-written arguments.
+- A file whose earlier read was trimmed out of the window can be read again.
+- A long `/work` chat keeps the task as its name after compaction.
+- A slash command's output no longer leaves a prompt bar behind, and the session-notes summary shows a spinner
+  instead of a silent pause.
+
+### An answer that repeats one line
+
+- When an answer is cut for repeating itself, the note saying so is shown on screen, not only saved.
+- On a question for the web (a place, a business, a fact) where nothing was looked up yet, the looping answer is
+  dropped and the model is asked once to make the search. A second loop ends the turn, as before.
+- A reply whose stream was broken off before the engine sent its token counts is counted from its length,
+  instead of showing "0 in / 0 out".
+
 ### Local-only covers the vulnerability watch
 
 - With `/privacy local-only on` (or `/offline on`, `GNOC_OFFLINE=1`) the defender's vulnerability watch no
