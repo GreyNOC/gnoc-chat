@@ -5,6 +5,15 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Your own exposure: passwords, email and handles
+
+- `/defender identity` (and `defend(action=identity)`) audits your own exposure: a password check against Pwned
+  Passwords (`/defender identity password`: a hidden prompt, and only the first five characters of the password's
+  SHA-1 hash leave the machine), a Have I Been Pwned email check when `HIBP_API_KEY` is set, whether one handle
+  has a public profile on 12 sites, and an opt-out checklist for people-search and data-broker sites. A password
+  is never accepted in a chat or a tool call, the email and handle checks ask first, and it does no people-search
+  or deleted-post lookups. `/privacy web off` and local-only hold all three lookups.
+
 ### OSINT: domain lookups, reports, recon and threat intel
 
 - **`osint`, `/osint <domain>` and `gnoc osint <domain>`** gather public facts about a domain: DNS records (over

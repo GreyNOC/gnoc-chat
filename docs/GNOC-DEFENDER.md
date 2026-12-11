@@ -6,10 +6,12 @@ the full guide; the README has the short version.
 
 Code: `scripts/gnoc_defender.py` (sweep, profile, baselines, plan/apply/undo, watcher),
 `scripts/gnoc_defend.py` (the read-only checks), `scripts/gnoc_lan.py` (device inventory: SSDP/mDNS,
-OUI/vendor, device type, per-device risk and hardening), `scripts/gnoc_alerts.py` (alert queue),
+OUI/vendor, device type, per-device risk and hardening), `scripts/gnoc_exposure.py` (k-anonymity
+password check, HIBP email check, public-handle footprint, people-search removal),
+`scripts/gnoc_alerts.py` (alert queue),
 `scripts/gnoc_triage.py` (incidents), `scripts/gnoc_enforce.py` (gateway/endpoint enforcement),
-`scripts/gnoc-defender-helper` (the root helper). Tests: `scripts/test_gnoc_defender.py` and
-`scripts/test_gnoc_lan.py` (the private workspace only; not shipped).
+`scripts/gnoc-defender-helper` (the root helper). Tests: `scripts/test_gnoc_defender.py`,
+`scripts/test_gnoc_lan.py` and `scripts/test_gnoc_exposure.py` (the private workspace only; not shipped).
 
 ## 1. Quick start
 
@@ -248,7 +250,40 @@ Escalation restarts the clock at the new priority. Phases move forward only (tri
 /defender triage note IR-20261118-0001 isolated the laptop at 14:02
 ```
 
-## 11. Command reference
+## 11. Identity exposure: your own passwords, email and handles
+
+This is a self-audit, not a people-search tool. It answers "am I exposed?" and "how do I remove my
+own data?", never "who is this person?".
+
+```text
+/defender identity                     # what each check does and does not do
+/defender identity password            # hidden prompt; k-anonymity check
+/defender identity email you@example.com
+/defender identity username yourhandle
+/defender identity brokers             # opt-out/removal checklist
+```
+
+- **Password**: the password is typed at a hidden terminal prompt and never enters the chat, the
+  model context or a tool-call log. Only the first five characters of its SHA-1 hash are sent to the
+  Pwned Passwords range API; the rest is matched locally. The report says how many times it appeared
+  in the breach corpus and what to do, never the password. A model call to `op=password` is refused.
+- **Email**: the Have I Been Pwned breached-account API. It needs `HIBP_API_KEY` (or
+  `GNOC_HIBP_KEY`); without one the report gives the manual HIBP page rather than scraping a
+  third-party breach-search site. The report lists breach names, dates, data classes and next steps.
+- **Username**: public profile *existence* for one handle on 12 developer/community sites. It takes
+  a handle only; emails, phone numbers, real names and spaces are refused before any request. It
+  reads no posts or private data and follows no redirect off the site's own host.
+- **Brokers**: opt-out pages for people-search and data-broker sites (FastPeopleSearch, IDCrawl,
+  Whitepages, Spokeo, BeenVerified, TruePeopleSearch, PeopleConnect, Radaris, Nuwber, Acxiom and
+  more), Google "Results about you", the Reddit-archive caveat (deleted posts can survive in Arctic
+  Shift/PullPush and viewers such as rosint.dev) and the free credit freeze.
+
+Not included: people-search lookups by name, phone, address or relatives; deleted-post viewers;
+scraping profiles; password cracking; credential stuffing; or checking an account you do not own.
+Those are doxxing tools, not defence. The useful defensive move is finding and removing your own
+exposure.
+
+## 12. Command reference
 
 `/defender` alone prints the status and this list.
 
@@ -259,6 +294,7 @@ Escalation restarts the clock at the new priority. Phases move forward only (tri
 | `admin <ip/cidr>` | never lock these out |
 | `gateway [add\|rm <ip>]`, `subnet [add\|rm <cidr>]`, `network`, `wlan` | scope and the network view |
 | `devices [scan\|list\|show <ip>\|harden [ip\|type]]` | LAN inventory of TVs, cameras, printers, NAS and IoT, and how to secure each |
+| `identity [status\|email <addr>\|username <handle>\|brokers\|password]` | your own breach/handle exposure and people-search removal; password only at a hidden prompt |
 | `baseline accept [network\|host]` | accept reviewed drift |
 | `watch on\|off [secs]`, `auto on\|off [secs]` | the watcher, alert-only or defending |
 | `allow\|deny block\|contain\|sysctl\|quarantine\|scan\|auto` | permissions |
@@ -271,4 +307,4 @@ Escalation restarts the clock at the new priority. Phases move forward only (tri
 
 The model uses the same machinery through the `defend` tool (`action=sweep`, `persistence`,
 `processes`, `connections`, `packets`, `settings`, `firewall`, `logins`, `services`, `onion`,
-`network`, `devices`, `gateway`, `wlan`, `alerts`, `triage`, ...).
+`network`, `devices`, `identity`, `gateway`, `wlan`, `alerts`, `triage`, ...).

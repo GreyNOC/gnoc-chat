@@ -66,6 +66,8 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
   `docs/plans/local-context-32k.md`.
 - OSINT tuning (`osint-tuning`, 2026-12-10): passive domain lookups and reports, hunt recon sources and remap,
   threat-intel intake hardening, and the fixes from two OSINT drives; plan in `docs/plans/osint-tuning.md`.
+- Identity exposure audit (`main`, 2026-12-11): written in a deepcode session; Claude reviewed it, added the
+  missing `/privacy` hold on its three lookups, and ported it.
 - LAN device inventory (`main`, 2026-12-10): written in a deepcode session; Claude reviewed it against the safety
   invariants, committed it and ported it into this tree.
 

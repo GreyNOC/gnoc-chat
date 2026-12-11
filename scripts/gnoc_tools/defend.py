@@ -86,6 +86,32 @@ def _enforce_action(prof, op, target="", endpoint="", pid=0, ttl=1800):
                                 "info", "enforcement", f"operator enforcement: {act['kind']} on {ep}", "", act)}, "")
 
 
+def _identity(op=None, target=""):
+    """The self-exposure audit behind defend(action=identity) and /defender identity.
+
+    A password is NEVER accepted here: the model context, the tool-call log and the chat transcript
+    must not hold one. The hidden terminal prompt lives at /defender identity password.
+    """
+    import gnoc_exposure
+
+    sub = str(op or "status").strip().lower().replace("_", "-")
+    if sub in ("", "status", "help"):
+        return gnoc_exposure.status_text()
+    if sub in ("password", "pass", "pw"):
+        return ("refused: a password must never be typed into a chat or a tool call. In a terminal, type "
+                "`/defender identity password`: the prompt hides what you type, the password is not stored "
+                "in the conversation, and only the first five characters of its SHA-1 hash leave this "
+                "machine.")
+    if sub in ("brokers", "broker", "removal", "optout", "opt-out"):
+        return gnoc_exposure.broker_removal_checklist()
+    if sub in ("email", "breach", "breaches", "leak", "leaks"):
+        return gnoc_exposure.email_report(str(target or ""))
+    if sub in ("username", "handle", "accounts", "footprint"):
+        return gnoc_exposure.username_report(str(target or ""))
+    return ("identity op is status|email <address>|username <handle>|brokers. A password is typed at the "
+            "hidden prompt: /defender identity password")
+
+
 def _lan_devices(st, op=None, target="", seconds=3, dest=None, prof=None):
     """The LAN device inventory behind defend(action=devices) and /defender devices."""
     import time
@@ -277,6 +303,8 @@ def t_defend(ctx, action="sweep", target="", ports="", seconds=8, answers=None, 
     if act in ("devices", "discover", "inventory", "lan"):
         with gnoc_defend.on_host(dest):
             return _lan_devices(st, op, target, seconds, dest, prof)
+    if act in ("identity", "privacy-audit"):
+        return _identity(op, target)
     if act == "alerts":
         try:
             secs = int(seconds)
@@ -433,9 +461,9 @@ def t_defend(ctx, action="sweep", target="", ports="", seconds=8, answers=None, 
     fn = gnoc_defend.ACTIONS.get(act)
     if not fn:
         return ("action is one of: sweep, answer, respond, undo, journal, status, network, gateway, wlan, "
-                "discover, devices, setup, endpoints, enforce, alerts, triage, audit, exposure, processes, "
-                f"connections, packets, settings, firewall, logins, services, onion, scan, persistence, "
-                f"vulnwatch (got {action!r})")
+                "discover, devices, identity, setup, endpoints, enforce, alerts, triage, audit, exposure, "
+                f"processes, connections, packets, settings, firewall, logins, services, onion, scan, "
+                f"persistence, vulnwatch (got {action!r})")
     with gnoc_defend.on_host(dest):
         out = fn()
     if act in ("logins", "login"):
@@ -513,6 +541,12 @@ def defender_command(agent, rest):
             return t_defend(agent.ctx, "enforce", op="unisolate", endpoint=bits[0])
         ttl = int(bits[1]) if len(bits) > 1 and bits[1].isdigit() else 1800
         return t_defend(agent.ctx, "enforce", op=op, target=bits[0], seconds=ttl)
+    if sub in ("identity", "privacy"):
+        op = (arg or "status").lower()
+        if op in ("password", "pass", "pw"):
+            import gnoc_exposure
+            return gnoc_exposure.ask_password_and_check()
+        return t_defend(agent.ctx, "identity", op=op, target=arg2)
     if sub in ("devices", "inventory", "lan"):
         return t_defend(agent.ctx, "devices", op=arg or "scan", target=arg2)
     if sub == "discover":

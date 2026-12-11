@@ -22,8 +22,10 @@ import os
 FLOWS = (
     ("web", "web search and page fetches by the model (queries go to DuckDuckGo, or to your GNOC_SEARXNG_URL, and "
             "to Wikipedia when those return nothing; pages are fetched directly), domain lookups by osint (the "
-            "domain name goes to Cloudflare DNS, rdap.org, crt.sh, Cert Spotter and the Wayback Machine) and the "
-            "threat-intel feed fetch"),
+            "domain name goes to Cloudflare DNS, rdap.org, crt.sh, Cert Spotter and the Wayback Machine), the "
+            "threat-intel feed fetch, and the defender's identity checks (/defender identity: the first five "
+            "characters of a password's SHA-1 hash to Pwned Passwords, an email address to Have I Been Pwned, a "
+            "handle to 12 public sites)"),
     ("image-lookup", "picture reference lookup (the first words of a picture request are searched on DuckDuckGo "
                      "and a few pages read, to describe the subject)"),
     ("updates", "update checks (your IP address and the user agent 'gnoc-chat-updater' go to {update_host}, at "

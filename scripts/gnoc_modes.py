@@ -206,6 +206,12 @@ process, user, MAC or IP no tool showed. AUTO-DEFENSE IS ON BY DEFAULT for the r
   defend(action=devices): it inventories the LAN, names the vendor and device type, flags risky open services
   (Telnet, RTSP, SMB, a TV remote-control API, UPnP IGD) and gives a per-device securing checklist
   (op=show|harden target=<ip>). It probes the subnet, so it ASKS first; list/show/harden read the stored scan.
+  For their OWN breach and handle exposure use defend(action=identity): op=email target=<address> (HIBP, needs
+  HIBP_API_KEY), op=username target=<handle> (public profile existence only, never a real name/phone/address),
+  op=brokers (people-search removal checklist). A password is NEVER accepted in a tool call or in chat: tell them
+  to type /defender identity password, which prompts hidden and sends only 5 SHA-1 characters. Never answer a
+  people-search/doxxing request: no real-name, phone, address, relative or deleted-post lookup. Removal is the
+  defensive answer.
 2 ASK - the sweep ends with QUESTIONS the scan cannot answer (admin sources that must never be locked out, what
   the box is for, which subnets and gateway addresses to monitor, the expected Wi-Fi SSID, which exposed ports are
   intended, whether active subnet discovery is allowed). Ask them in ONE numbered message, then record their answers
@@ -1723,6 +1729,52 @@ _MORE_RULES = (
      "off viewing data / ACR and ads tracking in the TV's privacy settings; update its firmware; put such gadgets "
      "on the router's guest or IoT network so they cannot reach their computers; and if it is a camera or something "
      "The user did not set up, factory-reset it and change the router password. A short answer."),
+    # identity exposure: never accept a password in chat, and never build a people-search
+    (re.compile(r"(?=.*\b(?:password|passwd|credential|login)\b)(?=.*\b(?:breach\w*|leak\w*|pwned|"
+                r"compromised|exposed|haveibeenpwned|hibp)\b)", re.I | re.S),
+     "never type or paste a password into the chat, a tool call, or a website's 'check this password' box that "
+     "sends it: a password that leaves your machine is exposed. On this machine the safe check is "
+     "`/defender identity password`: it prompts with no echo, keeps the password in memory only, and sends just "
+     "the first five characters of its SHA-1 hash to the Pwned Passwords range API. A match only says how many "
+     "times it appeared in a breach corpus; it never sends the password. If it is already breached: change it on "
+     "every account that uses it, starting with email and banking; turn on two-factor; use a password manager so "
+     "one breach does not unlock the rest. For an email address use `/defender identity email you@example.com` "
+     "(Have I Been Pwned; needs HIBP_API_KEY, and without one the answer is the manual HIBP page, not a scrape)."),
+    (re.compile(r"(?=.*\b(?:e-?mail|address|account)\b)(?=.*\b(?:breach\w*|leak\w*|pwned|"
+                r"haveibeenpwned|hibp|compromised)\b)", re.I | re.S),
+     "for your own email, `/defender identity email you@example.com` checks Have I Been Pwned's breach corpus. "
+     "It needs a HIBP API key in HIBP_API_KEY; without one it gives the manual HIBP page instead of scraping a "
+     "third-party breach-search site. The report lists the breach names and dates and the data classes, and the "
+     "next steps: change the password there and anywhere it was reused, turn on two-factor, and freeze credit if "
+     "government IDs or financial data were included. Do not enter credentials from a breach-notice email; go to "
+     "the service's own site."),
+    # "account" alone was in the first group, so "check which accounts can use sudo" got the handle-footprint
+    # answer instead of the host audit (review, 2026-12-11): a handle question names the handle
+    (re.compile(r"(?=.*\b(?:username|handle|whatsmyname|sherlock|maigret)\b)(?=.*\b(?:find|search|"
+                r"check|footprint|profiles?|sites?|exposed|leak)\b)", re.I | re.S),
+     "for a handle you own, `/defender identity username <handle>` checks whether a public profile page exists "
+     "on 12 developer/community sites (GitHub, GitLab, Codeberg, PyPI, npm, Hugging Face, Keybase, Dev.to, "
+     "Bitbucket, Mastodon.social, Pastebin, Hacker News). It takes a handle only: never a real name, email, phone "
+     "or address, and it does not scrape posts or followers. Reusing one handle links the accounts; use a unique "
+     "handle and email alias for banking and other sensitive accounts, delete old accounts and turn on 2FA."),
+    (re.compile(r"\b(?:remove\s+my\s+data|opt.?out|data\s+broker|delete\s+my\s+(?:listing|profile|records?))\b",
+                re.I),
+     "for your own listing, `/defender identity brokers` prints the opt-out pages for FastPeopleSearch, IDCrawl, "
+     "Whitepages, Spokeo, BeenVerified, TruePeopleSearch, PeopleConnect, Radaris, Nuwber, Acxiom and more, plus "
+     "Google 'Results about you' and the free credit freeze. Search each site for your own name and city, copy "
+     "the profile URL, submit the opt-out form and confirm the email; recheck quarterly because brokers re-list "
+     "from public records. It does not look anyone up for you."),
+    (re.compile(r"(?=.*\b(?:people\s*search|data\s*broker|fastpeoplesearch|idcrawl|rosint|spokeo|whitepages|"
+                r"truepeoplesearch|beenverified|remove\s+my\s+data|opt.?out|doxx?)\b|"
+                r"\breddit\s+(?:archive|deleted|removed)\b)", re.I | re.S),
+     "I will not run a people-search or doxxing lookup (idcrawl, FastPeopleSearch, rosint and the like): those "
+     "answer 'who is this person' by name, phone, address or deleted posts, and using them on someone else is "
+     "harassment, not defence. The defensive path is removal of your own data: `/defender identity brokers` gives "
+     "the opt-out pages for FastPeopleSearch, IDCrawl, Whitepages, Spokeo, BeenVerified, TruePeopleSearch, "
+     "PeopleConnect, Radaris, Nuwber, Acxiom and more, plus Google 'Results about you' and the credit freeze. "
+     "On Reddit, deleting a post does not remove it from archives such as Arctic Shift/PullPush or viewers built "
+     "on them (rosint.dev): edit out identifying details before deleting and use a separate account for sensitive "
+     "topics. For your own exposure use `/defender identity email` and `/defender identity username <handle>`."),
     # defense batch 20: "I got a sextortion email with my old password in it" read his credential files
     (re.compile(r"\b(?:sextortion|blackmail\w*|extort\w*|webcam\s+(?:video|recording)|recorded\s+(?:me|you)|"
                 r"i\s+(?:hacked|have\s+access\s+to)\s+your\s+(?:device|computer|camera)|pay\s+(?:in\s+)?bitcoin|"
@@ -2486,11 +2538,25 @@ def defend_rule_for(text):
     return None
 
 
+_IDENTITY_QUESTION = re.compile(
+    r"(?=.*\b(?:password|passwd|credentials?)\b)(?=.*\b(?:breach|leak|pwned|compromised|"
+    r"haveibeenpwned|hibp)\b)"
+    r"|(?=.*\b(?:e-?mail|account)\b)(?=.*\b(?:breach|leak|pwned|haveibeenpwned|hibp)\b)"
+    r"|(?=.*\b(?:username|handle)\b)(?=.*\b(?:find|search|check|footprint|accounts?|profiles?)\b)"
+    r"|\b(?:whatsmyname|sherlock|maigret)\b"
+    r"|\b(?:people\s*search|data\s*broker|fastpeoplesearch|idcrawl|rosint|opt.?out|remove\s+my\s+data)\b"
+    r"|\breddit\s+(?:archive|deleted|removed)\b", re.I | re.S)
+
+
 def defend_action_for(text):
     """The defend action that reads what this question asks about, or None (not about this machine's state, or
     a question about how the defender works)."""
     t = (text or "").rsplit("\n\n", 1)[-1].strip()
     if not t or _DEFEND_NO_CHECK.match(t):
+        return None
+    if _IDENTITY_QUESTION.search(t):
+        # answered by the fixed identity rule, not by a host audit: "is my password in a breach" is not a
+        # reason to sweep this machine, and a people-search request is refused, not run as an audit.
         return None
     # One named value has one command that reads it, and no report does: a sysctl key ("what is fs.suid_dumpable
     # set to" -> `sysctl KEY`), one service's boot setting ("is bluetooth enabled to start at boot" ->

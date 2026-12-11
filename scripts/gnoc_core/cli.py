@@ -701,7 +701,8 @@ def program_origin(agent):
 
 
 DEFENDER_USAGE = ("usage: /defender [status|sweep|respond|setup] · network · devices [scan|list|show <ip>|"
-                  "harden [ip|type]] · gateway [add|rm <ip>|ssh <dst>|"
+                  "harden [ip|type]] · identity [status|email <addr>|username <handle>|brokers|password] · "
+                  "gateway [add|rm <ip>|ssh <dst>|"
                   "platform <name>|iface <name>|api <url>|test] · subnet [add|rm <cidr>] · baseline accept [network|host] · vulnwatch [run|on|off] · wlan · "
                   "endpoint [list|add|rm|test|sweep <user@host>] · enforce block-ip|block-mac|deauth <ip|mac> | "
                   "isolate <dst> | pause|kill <dst> <pid> · alerts [ack|resolve|suppress <id>] · "

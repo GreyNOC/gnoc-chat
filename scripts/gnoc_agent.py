@@ -1641,6 +1641,9 @@ TOOLS = {
         "status: what auto-defense does alone. network/gateway/wlan/discover show the LAN/WLAN; devices "
         "inventories the LAN's TVs, cameras, printers, NAS and IoT (vendor, type, risky open services, "
         "per-device securing steps): op=scan (default; asks first), list, show target=<ip>, harden [ip|type]; "
+        "identity audits THEIR OWN exposure: email target=<addr> (HIBP; needs HIBP_API_KEY), username "
+        "target=<handle> (public profiles only), brokers (opt-out checklist); password ONLY at the hidden "
+        "/defender identity password prompt. No people-search/doxxing lookup. "
         "setup guides SSH/API and endpoint setup; endpoints add|rm|test Linux endpoints; enforce runs a gateway "
         "IP/MAC block, Wi-Fi deauth, or endpoint isolate/pause/kill ONLY after the user's explicit yes. alerts and "
         "triage are the queues. audit/exposure/processes/connections/packets/settings/firewall/logins/services/"
@@ -1650,7 +1653,8 @@ TOOLS = {
         "listening socket, so exposure cannot see one. Use defend FIRST for intrusion, gateway, LAN/WLAN or "
         "hardening. Public hosts are refused: those belong to a program.",
         {"action": {"type": "string", "enum": ["sweep", "answer", "respond", "undo", "journal", "status", "auto",
-                                               "network", "gateway", "wlan", "discover", "devices", "alerts", "triage",
+                                               "network", "gateway", "wlan", "discover", "devices", "identity",
+                                               "alerts", "triage",
                                                "setup", "endpoints", "enforce",
                                                "audit", "exposure", "processes", "connections", "packets",
                                                "settings", "firewall", "logins", "services", "onion", "scan",

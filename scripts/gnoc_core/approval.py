@@ -70,6 +70,8 @@ def _defend_reads(a):
         return not op                     # no op is the read-only report; any op configures or probes
     if act in ("devices", "lan", "inventory"):
         return op in ("list", "show", "harden", "guide", "secure", "last", "status")
+    if act in ("identity", "privacy-audit"):
+        return op in ("", "status", "help", "brokers", "broker", "removal", "optout", "opt-out")
     return False                          # sweep, respond, answer, undo, enforce, auto, scan, discover, packets, ...
 
 
@@ -236,6 +238,13 @@ def _approval_required(name, args, ctx):
                                                          "last", "status")
         # the inventory itself probes every host on the subnet: his call every time. Looking at the
         # last inventory, one device, or a checklist reads only what the earlier scan already wrote.
+    if name == "defend" and str(args.get("action") or "").lower() in ("identity", "privacy-audit"):
+        return str(args.get("op") or "status").lower() not in ("status", "help", "brokers", "broker",
+                                                                "removal", "optout", "opt-out",
+                                                                "password", "pass", "pw")
+        # an email breach lookup sends the address to HIBP; a username check sends the handle to 12
+        # public sites. Both are his call every time. The broker checklist is local text, and a
+        # password is refused by the tool (it never travels through a model call).
     if name == "defend" and str(args.get("action") or "").lower() in ("endpoint", "endpoints") \
             and str(args.get("op") or "").lower() in ("test", "check", "sweep", "scan"):
         return True  # ssh into a configured/unconfigured endpoint and inspect it: his call
