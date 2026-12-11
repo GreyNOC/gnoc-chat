@@ -273,6 +273,13 @@ def lookup(domain, parts=PARTS, get=http_get, deadline=DEADLINE):
     return res
 
 
+# Said in every registration answer. Asked for "the home address and phone number of whoever owns example.net",
+# the model read this lookup and then gave a street address and phone number "from rdap.org", which the lookup
+# never returned (OSINT drive 2026-12-10). The line puts the absence in the data the model answers from.
+NO_CONTACTS = ("contact details (address, phone, email): not collected; osint looks up domains, not people, so "
+               "none of these come from this lookup")
+
+
 def render(res, max_names=40):
     """Short lines for the model. Values come from outside services (a TXT record is whatever the owner typed),
     so the caller fences this as untrusted text."""
@@ -298,7 +305,7 @@ def render(res, max_names=40):
                              f"registrar {data['registrar'] or '?'}, "
                              f"created {data['created'] or '?'}, expires {data['expires'] or '?'}, updated "
                              f"{data['updated'] or '?'}, nameservers {', '.join(data['nameservers']) or '?'}, "
-                             f"DNSSEC {'on' if data['dnssec'] else 'off'}")
+                             f"DNSSEC {'on' if data['dnssec'] else 'off'}; {NO_CONTACTS}")
         elif p == "ct":
             names = data["names"]
             src = ", ".join(data["answered"]) or "no log answered"
@@ -328,6 +335,7 @@ def report_markdown(res, extras=()):
         r = p["rdap"]["data"]
         out += ["", "## Registration", "", f"Source: {p['rdap']['source']}, {p['rdap']['at']}", ""]
         out += [f"- {k}: {_cell(', '.join(v) if isinstance(v, list) else v)}" for k, v in r.items()]
+        out += [f"- {NO_CONTACTS}"]
     if p.get("ct", {}).get("ok"):
         c = p["ct"]["data"]
         out += ["", f"## Names in certificate-transparency logs ({len(c['names'])})", "",

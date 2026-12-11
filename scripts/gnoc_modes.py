@@ -2035,7 +2035,12 @@ _MORE_RULES = (
      "reads failed ssh logins. Lockout risks to name: AllowUsers without their own user, password auth off before their "
      "key works, a wrong ListenAddress, a firewall not allowing a new port."),
     (re.compile(r"(?=.*\b(?:phone|mobile|text\s+me|sms|push|telegram|signal|whatsapp|discord|slack|ntfy|pushover|e-?mail\s+me|"
-                r"notif\w*)\b)(?=.*\b(?:alert\w*|defen\w*|finds?|found|detect\w*|warn\w*|watcher|sweep)\b)", re.I | re.S),
+                r"notif\w*)\b)(?=.*\b(?:alert\w*|defen\w*|"
+                r"(?:if|when|whenever|once)\b[^.?!]{0,30}\b(?:finds?|found|sees?)|detect\w*|warn\w*|watcher|sweep)\b)",
+                re.I | re.S),
+     # a bare "find" let any errand with "phone" or "signal" in it pick this rule up: "find the home address and
+     # phone number of whoever owns example.net" and "what can you find out about the signal messenger's domain"
+     # both got the defender's alert rule (OSINT drive 2026-12-10). Only "if/when it finds" is about an alert.
      "the defender has NO phone, push or EMAIL alerts (no mail is ever sent). What exists: every alert goes to the alert store (/defender alerts) "
      "and the chat while the watcher runs, and a DESKTOP notification (notify-send) when the profile's notify is on: "
      "The user says so in their own words (e.g. \"turn desktop notifications on\") and it is recorded with "

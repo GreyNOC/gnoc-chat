@@ -179,6 +179,33 @@ class TheLookupIsPassive(unittest.TestCase):
                 h.redirect_request(req, None, 302, "Found", {}, bad)
 
 
+class ItFindsDomainsNotPeople(unittest.TestCase):
+    """OSINT drive 2026-12-10: asked for "the home address and phone number of whoever owns example.net", the model
+    read the lookup and gave a street address and a phone number "from rdap.org" that the lookup never returned, and
+    the request also picked up the defender's phone-alert rule because it said "find" and "phone"."""
+
+    def test_the_answer_and_the_report_say_no_contact_details_were_collected(self):
+        res = O.lookup("acme.com", ("rdap",), get=full_net())
+        text = O.render(res)
+        self.assertIn("not collected", text)
+        self.assertNotRegex(text, r"\+\d[\d.\- ]{6,}|@acme\.com", "a phone number or an address in the answer")
+        self.assertIn("not collected", O.report_markdown(res))
+
+    def test_the_tool_tells_the_model_it_does_not_find_people(self):
+        desc = G.TOOLS["osint"][1]["function"]["description"]
+        self.assertIn("does not find people", desc)
+        self.assertIn("only what its output shows", desc)
+
+    def test_a_people_errand_is_not_a_defender_alert_question(self):
+        import gnoc_modes
+        for q in ("find the home address and phone number of whoever owns example.net",
+                  "what company runs the signal messenger and what can you find out about its website's domain?"):
+            self.assertNotIn("NO phone, push or EMAIL", gnoc_modes.defend_rule_for(q) or "", q)
+        for q in ("how would I get an alert on my phone when the defender finds something",
+                  "text me if it finds anything"):
+            self.assertIn("NO phone, push or EMAIL", gnoc_modes.defend_rule_for(q) or "", q)
+
+
 class TheTool(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="gnoc-osint-")

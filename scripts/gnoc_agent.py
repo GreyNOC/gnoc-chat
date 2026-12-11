@@ -1611,7 +1611,9 @@ TOOLS = {
         "DNS records, registration (registrar, created, expires, nameservers), names seen in certificate-"
         "transparency logs (its subdomains) and the web archive's first and last capture. Use it for 'who runs / "
         "what is / how old is <domain>' instead of guessing. action=report also writes report.md + report.json "
-        "the user can /download. Domains only: never a person, never an IP address.",
+        "the user can /download. Domains only: never a person, never an IP address. It returns no address, phone "
+        "or email for anyone: asked for a person's home address or phone, say osint does not find people and "
+        "give none. State only what its output shows, with the source it names.",
         {"domain": S, "action": {"type": "string", "enum": ["lookup", "report"]},
          "parts": {"type": "string", "description": "comma list of dns,rdap,ct,wayback; default all"}},
         ("domain",)), None),
