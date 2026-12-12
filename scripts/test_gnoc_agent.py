@@ -1836,6 +1836,11 @@ class Media(unittest.TestCase):
         self.assertIn("no mark named", why)
 
 
+# macOS has no mouse/keyboard backend, so the desktop tool is not offered there at all (gnoc_agent drops it)
+_NO_DESKTOP = unittest.skipUnless("desktop" in G.TOOLS, "the desktop tool is not offered on this platform")
+
+
+@_NO_DESKTOP
 class DesktopGate(unittest.TestCase):
     def setUp(self):
         self.ctx = G.Ctx({})
@@ -6334,7 +6339,8 @@ class HuntTurnToolset(unittest.TestCase):
             self.assertIn(must, hunt, must)
         for never in ("desktop", "email_inbox", "generate_image", "malware", "git", "code_review", "econ_bet"):
             self.assertNotIn(never, hunt, never)
-            self.assertIn(never, full, never)
+            if never in G.TOOLS:   # desktop is not offered at all where there is no backend (macOS)
+                self.assertIn(never, full, never)
         self.assertLess(G._tool_tokens(G.turn_tools(False, False, hunt=True)),
                         0.7 * G._tool_tokens(G.turn_tools(False, False)))
         self.assertTrue(G.is_hunt_directive("[HUNT program-104 / focus: ato] PHASE PROBE ..."))
@@ -7625,6 +7631,7 @@ class ApprovalSeesNormalizedArgs(unittest.TestCase):
         self.assertTrue(G._needs_approval("git", {"action": "COMMIT"}, ctx))
         self.assertTrue(G._needs_approval("git", {"action": " commit "}, ctx))
 
+    @_NO_DESKTOP
     def test_desktop_request_in_any_case_always_asks(self):
         ctx = G.Ctx({})
         for a in ("request", "Request", "REQUEST"):
