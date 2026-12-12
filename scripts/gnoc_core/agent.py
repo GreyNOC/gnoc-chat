@@ -1797,6 +1797,8 @@ class Agent:
                                 say(red("     ") + yellow("the next turn picks another model")
                                     + dim("; its files are gone, and the prompt below offers them back"
                                           if "model files are missing or damaged" in str(err)
+                                          else "; it is too big for this computer: /model picks a smaller one"
+                                          if "too big for this computer" in str(err)
                                           else "; fix: gnoc models use lead <a model that loads>"))
                             raise err
                     if m is None:
@@ -1815,6 +1817,8 @@ class Agent:
                         say(red("     ") + yellow(f"this chat is now on the smaller {model}@{host}")
                             + dim("; its files are gone, and the prompt after this answer offers them back"
                                   if "model files are missing or damaged" in str(err)
+                                  else "; it is too big for this computer: /model picks a smaller one"
+                                  if "too big for this computer" in str(err)
                                   else f"; fix: gnoc models use lead <a model that loads>  (gnoc models {dead_host})"
                                   if permanent else "; gnoc gpus to check the desktop, it is retried in 2 min"))
                         # Said here, so tell resolve() it has been said: otherwise it announced the same drop a

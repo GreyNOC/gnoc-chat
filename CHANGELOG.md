@@ -5,6 +5,22 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### A model too big for the computer, and a false "partly on the CPU" note
+
+- gnoc's engine (1.5.1) compares a model with the computer's GPU memory and RAM together. A model bigger than both
+  can never load, whatever is closed, and the engine says so first: "X is too big for this computer: it needs about
+  106 GB, and this computer has 14 GB of GPU memory and 17 GB of RAM in all." Before, it gave the refusal meant for
+  a full computer ("close other programs"), and the chat retried it on every message without moving on.
+- gnoc chat treats that as a model that cannot start. The next message answers from the worker model and says why,
+  and the mark does not expire after ten minutes as other marks do. The `/model` picker shows WON'T FIT on such a
+  model and refuses to make it the lead or worker, giving both sizes.
+- The picker's fit word ("fits GPU", "partly offloaded") now comes from the engine's reading of the real card. It
+  had guessed an 8 GB card, and called a 14 GB model "too big" on a 16 GB card that ran it.
+- Fix: a model with every layer on the GPU was called "partly on the CPU (slow)" after each answer. llama.cpp
+  keeps the token-embedding table in RAM, about 0.5 GB for Qwen3.5's 248k-word vocabulary, which put a 4B model
+  under the chat's 90% line. With gnoc's engine, the chat now repeats only the engine's own note, which reads
+  llama.cpp's log.
+
 ### Deleted or damaged model files
 
 - gnoc's engine (1.5.0) checks each stored model against what its manifest recorded: a missing file, a missing

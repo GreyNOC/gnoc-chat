@@ -98,7 +98,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.5.0"   # 1.5.0: check and repair models whose files were deleted or damaged; 1.4.0: CUDA build
+VERSION = "1.5.1"   # 1.5.1: "too big for this computer"; 1.5.0: check and repair models with deleted files
 HOME = os.environ.get("GNOC_ENGINE_HOME") or os.path.expanduser("~/.local/share/gnoc-chat/engine")
 MODELS = os.environ.get("GNOC_MODELS_DIR") or os.path.expanduser("~/.local/share/gnoc-chat/models")
 BLOBS = os.path.join(MODELS, "blobs")
@@ -735,6 +735,45 @@ def memory_refusal(name, need, free_vram, avail_ram):
     return (f"{name} needs about {need / gib:.1f} GB, and this computer has {free_vram / gib:.1f} GB free on the GPU "
             f"and {avail_ram / gib:.1f} GB of free RAM. Close other programs that use memory, or pick a smaller "
             "quantisation of the model (GNOC_ENGINE_ALLOW_OVERCOMMIT=1 tries anyway, very slowly).")
+
+
+# A model bigger than this computer's GPU memory and RAM TOGETHER can never load, whatever is closed. The user picked
+# a 114 GB BF16 lead on a computer with 31 GB, and every message failed in 0.2 s with the refusal meant for a full
+# computer ("close other programs"). The chat retried it and never moved on (2026-12-12). This phrase tells gnoc
+# chat that no retry helps: it answers from another model, and its picker marks the row.
+TOO_BIG_MARK = "too big for this computer"
+_MEMORY: list = []
+
+
+def memory_totals():
+    """(GPU memory, RAM) of this computer in bytes, 0 where unknown. Read once: hardware does not change while the
+    engine runs, and /api/tags asks on every listing (nvidia-smi alone takes a moment)."""
+    if not _MEMORY:
+        _MEMORY.append((gpu()[1], ram_bytes()))
+    return _MEMORY[0]
+
+
+def too_big(name, need, totals=None):
+    """Why a model of `need` bytes can never load here (more than the GPU memory and the RAM together), else ''.
+    Unknown RAM is never a refusal. Like memory_refusal, the GPU is the largest card."""
+    if os.environ.get("GNOC_ENGINE_ALLOW_OVERCOMMIT") == "1" or not need:
+        return ""
+    vram, ram = totals if totals is not None else memory_totals()
+    if not ram or need + LOAD_HEADROOM <= vram + ram:
+        return ""
+    gib = 1 << 30
+    return (f"{name} is {TOO_BIG_MARK}: it needs about {need / gib:.1f} GB, and this computer has "
+            f"{vram / gib:.1f} GB of GPU memory and {ram / gib:.1f} GB of RAM in all. Pick a smaller model, or a "
+            "smaller quantisation of this one (GNOC_ENGINE_ALLOW_OVERCOMMIT=1 tries anyway, reading it from disk, "
+            "very slowly).")
+
+
+def gpu_fit(need, vram):
+    """The picker's word for a model of `need` bytes on a GPU of `vram` bytes, or '' when the GPU is unknown. Read
+    from the real card: the picker guessed an 8 GB one and called a 14 GB model "too big" on a 16 GB card it ran on."""
+    if not vram or not need:
+        return ""
+    return "fits GPU" if need <= vram - 1.2e9 else "partly offloaded"
 
 
 _BUFFER = re.compile(r"(\S+) model buffer size =\s*([\d.]+) MiB")
@@ -2563,8 +2602,10 @@ class Pool:
             raise EngineError(f"{shown(man['name'])}: " + not_a_model(_kind_of(man), man.get("source") or man["name"])
                               + f" Remove it with: gnoc engine rm {shown(man['name'])}", 422)
         free = free_vram_mib()
-        why = memory_refusal(shown(man["name"]), int(man.get("size") or 0),
-                             (free << 20) if free is not None else gpu()[1], avail_ram_bytes())
+        # "never fits" before "does not fit now": closing programs cannot help the first
+        why = too_big(shown(man["name"]), int(man.get("size") or 0)) or \
+            memory_refusal(shown(man["name"]), int(man.get("size") or 0),
+                           (free << 20) if free is not None else gpu()[1], avail_ram_bytes())
         if why:
             raise EngineError(why, 507)
         fixed = int((man.get("params") or {}).get("num_ctx") or 0)
@@ -2915,10 +2956,17 @@ def tags(everything=False):
     rows = [{"name": shown(m["name"]), "model": shown(m["name"]), "modified_at": m.get("modified_at"),
              "size": m.get("size") or 0, "digest": m.get("digest") or "", "details": _details(m)}
             for m in have]
+    vram, ram = memory_totals()
     for r, m in zip(rows, have):
         why = health(m)
         if why:   # still listed, so it can be repaired or removed; a picker shows it as broken (details.broken)
             r["details"]["broken"] = why
+        size = int(m.get("size") or 0)
+        big = too_big(shown(m["name"]), size, (vram, ram))
+        if big:   # listed, so it can be removed; a picker shows WON'T FIT and gnoc chat will not make it a role
+            r["details"]["too_big"] = big
+        elif gpu_fit(size, vram):
+            r["details"]["gpu_fit"] = gpu_fit(size, vram)
     return {"models": [r for r in rows if everything or r["details"]["kind"] == "model"]}
 
 
