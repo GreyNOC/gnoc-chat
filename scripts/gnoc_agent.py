@@ -1222,7 +1222,7 @@ from gnoc_tools.hunt import (  # noqa: E402,F401
     t_hunt_brief, _hunt_brief_body, t_hunt_phase, _add_refusal_example, t_hunt_hypothesis,
     t_hunt_edge, _copy_tree, _check_runner, _demote_preexisting, _touched_files, _test_outcome,
     _task_focus, _rename_leftovers, t_code_review, t_touch, _env_tag, t_goal, _goal_program,
-    _seed_goal, _goal_reenter, _goal_fingerprint, _goal_live, drive_goal, goal_after_turn,
+    _seed_goal, _goal_reenter, _goal_fingerprint, _goal_live, drive_goal, goal_after_turn, continue_goal,
     ready_with_draft, _goal_turn_text, _goal_hypotheses, t_hunt_model, t_playbook, t_fingerprint,
     _parse_list, _propose, t_hypothesize, t_build_report, t_hunt_chains, _graph_extras,
     _graph_usage, _graph_db, _graph_import_scope, t_graph_overview, t_asset, t_node, t_todo,

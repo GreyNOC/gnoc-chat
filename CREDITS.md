@@ -46,6 +46,9 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
   a step, and an empty web search that says why.
 - Web search loops (`claude/web-tool-loops`, 2026-12-11): one run per identical web call in a turn, no more
   searching after a refused search, and Wikipedia and SearXNG fallbacks. See `docs/plans/web-tool-loops.md`.
+- Long goals (`claude/long-goals`, 2026-12-12): continue runs the goal, repeated or question-only replies and idle
+  turns hand back sooner, a limit for busy turns that record nothing, and milestones asked for up front. See
+  `docs/plans/long-goals-20261212.md`.
 
 - Compute nodes (`compute-nodes`, 2026-12-08): private-LAN discovery, validated node registry, one-paste
   engine/GPU bootstrap, model-role offload and fan-out slots. See `docs/plans/compute-nodes.md` and

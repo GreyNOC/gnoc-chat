@@ -328,7 +328,8 @@ class GoalDriverTests(LongHorizonTestCase):
         self.script = [("step 1", 2, None), ("step 2", 3, None), ("step 3", 1, None), ("closed it", 1, self._achieve)]
         n, out = self.drive(first_prompt="START")
         self.assertEqual(n, 4)
-        self.assertEqual(self.prompts[0], "START")
+        self.assertTrue(self.prompts[0].endswith("START"))
+        self.assertIn("break it into 3 to 7 concrete milestones", self.prompts[0], "no milestones: asked for a plan")
         self.assertIn("Continue the standing goal", self.prompts[1])
         self.assertIn("goal achieved", out)
 
@@ -367,11 +368,14 @@ class GoalDriverTests(LongHorizonTestCase):
         self.assertNotIn("_goal_hold", self.fake.s)
 
     def test_a_stall_is_nudged_then_handed_back(self):
-        self.script = [("thinking about it", 0, None)] * 20
+        # different words each turn, no tool, nothing moved: idle turns hand back after GOAL_IDLE_MAX
+        self.script = [(f"thinking about part {i}", 0, None) for i in range(20)]
         n, out = self.drive()
-        self.assertEqual(n, self.agent.GOAL_STALL_MAX)
+        from gnoc_core.goals import GOAL_IDLE_MAX
+        self.assertEqual(n, GOAL_IDLE_MAX)
         self.assertIn("not called a tool or moved the goal", self.prompts[2])
-        self.assertIn("handing back", out)
+        self.assertIn("no tool call and no progress", out)
+
 
     def test_progress_without_tools_is_not_a_stall(self):
         def note(fake):
@@ -463,6 +467,98 @@ class GoalDriverTests(LongHorizonTestCase):
         n, out = self._busy("keep the lab app's nightly checks green", write=False)
         self.assertEqual(n, 10, "only a WORK goal is measured by files; any other goal's tool calls are progress")
         self.assertNotIn("handing back", out)
+
+    def test_the_same_question_to_the_user_hands_back_at_once(self):
+        """gnoc code, 2026-12-12: "I'm researching the most complex math problem in the world. What's your take on it?"
+        six times in a row while the goal ran, no tool call, no plan, nothing moved."""
+        line = "I'm researching the most complex math problem in the world. What's your take on it?"
+        self.script = [(line, 0, None)] * 10
+        n, out = self.drive()
+        self.assertEqual(n, 2)
+        self.assertIn("asked the user a question", self.prompts[1])
+        self.assertIn("waiting on your answer", out)
+        self.assertNotIn("_goal_hold", self.fake.s, "their answer resumes it")
+
+    def test_the_same_answer_again_is_named_then_handed_back(self):
+        self.script = [("Still looking into it.", 0, None)] * 10
+        n, out = self.drive()
+        self.assertEqual(n, 3)
+        self.assertIn("word for word the same", self.prompts[2])
+        self.assertIn("same answer 3 times", out)
+
+    def test_a_question_followed_by_real_work_is_not_a_hand_back(self):
+        def note(fake):
+            self.goal.note("read the spec", owner="s1")
+        self.script = [("Which file first?", 0, None), ("read it", 1, note), ("Next one?", 0, None),
+                       ("wrote it", 1, note), ("done", 1, self._achieve)]
+        n, out = self.drive()
+        self.assertEqual(n, 5)
+        self.assertNotIn("waiting on your answer", out)
+
+    def test_busy_turns_that_record_nothing_are_asked_to_then_handed_back(self):
+        from gnoc_core.goals import GOAL_QUIET_MAX, GOAL_QUIET_NUDGE
+        self.script = [(f"read file {i}", 1, None) for i in range(GOAL_QUIET_MAX + 5)]
+        n, out = self.drive()
+        self.assertEqual(n, GOAL_QUIET_MAX)
+        self.assertIn("nothing recorded on the goal", self.prompts[GOAL_QUIET_NUDGE])
+        self.assertIn("nothing recorded on the goal; handing back", out)
+
+    def test_a_goal_with_milestones_is_not_asked_for_a_plan(self):
+        self.goal.milestone("write the parser", status="open", owner="s1")
+        self.script = [("done", 1, self._achieve)]
+        self.drive(first_prompt="START")
+        self.assertEqual(self.prompts[0], "START")
+
+    def test_the_plan_is_asked_for_once(self):
+        def note(fake):
+            self.goal.note("step", owner="s1")
+        self.script = [("a", 1, note), ("b", 1, note), ("done", 1, self._achieve)]
+        self.drive()
+        self.assertIn("3 to 7 concrete milestones", self.prompts[0])
+        self.assertNotIn("3 to 7 concrete milestones", self.prompts[1])
+
+    def test_continue_runs_the_goal_without_a_turn_that_sets_it_again(self):
+        self.script = [("done", 1, self._achieve)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            n = self.agent.continue_goal(self.fake, "continue with the goal")
+        self.assertEqual(n, 1)
+        self.assertIn("Continue the standing goal", self.prompts[0])
+
+    def test_continue_releases_a_hold(self):
+        self.fake.s["_goal_hold"] = True
+        self.script = [("done", 1, self._achieve)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.agent.continue_goal(self.fake, "keep going"), 1)
+        self.assertNotIn("_goal_hold", self.fake.s)
+
+    def test_continue_is_not_taken_from_other_messages(self):
+        for line in ("what does continue mean in python?", "continue writing the story about the dragon and the "
+                     "knight and the castle please", "", "go"):
+            self.assertIsNone(self.agent.continue_goal(self.fake, line), line)
+        self.assertEqual(self.prompts, [])
+
+    def test_continue_leaves_other_chats_and_finished_goals_alone(self):
+        self.fake.s["sid"] = "someone-else"
+        self.assertIsNone(self.agent.continue_goal(self.fake, "continue"))
+        self.fake.s["sid"] = "s1"
+        self._achieve(self.fake)
+        self.assertIsNone(self.agent.continue_goal(self.fake, "continue"))
+        self.assertEqual(self.prompts, [])
+
+    def test_continue_resumes_a_paused_goal_only_when_it_says_goal(self):
+        self.goal.pause(owner="s1")
+        self.assertIsNone(self.agent.continue_goal(self.fake, "continue"))
+        self.assertEqual(self.goal.load()["status"], "paused")
+        self.script = [("done", 1, self._achieve)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.agent.continue_goal(self.fake, "resume the goal"), 1)
+
+    def test_setting_the_same_goal_again_says_to_act(self):
+        ctx = types.SimpleNamespace(s={"sid": "s1", "_turn_text": "continue with the goal"}, program=None)
+        out = self.agent.t_goal(ctx, action="set", text="make the whole test suite pass")
+        self.assertIn("not set again", out)
+        self.assertIn("take the next step", out)
+        self.assertEqual(self.goal.load()["text"], "make the whole test suite pass")
 
     def test_a_stall_still_resumes_on_his_next_message(self):
         self.script = [("thinking about it", 0, None)] * 20
