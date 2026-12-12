@@ -37,6 +37,11 @@ def probe(argv, port, label):
     print(f"DIAG {label}: {res[-3:]} tries={len(res)} out={out[-400:]!r}", flush=True)
 
 
+t0 = time.time()
+try:
+    print("DIAG getfqdn:", socket.getfqdn("127.0.0.1"), round(time.time() - t0, 2), flush=True)
+except Exception as e:
+    print("DIAG getfqdn err", e, round(time.time() - t0, 2), flush=True)
 port = free_port()
 probe([sys.executable, "-m", "http.server", "--bind", "127.0.0.1", str(port)], port, "python -m http.server")
 port = free_port()
