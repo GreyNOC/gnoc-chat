@@ -152,6 +152,24 @@ def maybe_update(py, argv):
         sys.exit(subprocess.call([sys.executable, new] + argv))
 
 
+def choose_workspace():
+    """GNOC_WORKSPACE if set, else the folder chosen in the chat with /workspace (scripts/gnoc_wspointer.py writes it
+    into DATA), else ~/.gnoc. GNOC_WORKSPACE_FROM tells the chat which, so it can say when the environment wins."""
+    if os.environ.get("GNOC_WORKSPACE"):
+        os.environ["GNOC_WORKSPACE_FROM"] = "env"
+    else:
+        saved = ""
+        try:
+            with open(os.path.join(DATA, "workspace"), encoding="utf-8") as fh:
+                saved = fh.readline().strip()
+        except OSError:
+            pass
+        ok = bool(saved) and os.path.isdir(saved)
+        os.environ["GNOC_WORKSPACE_FROM"] = "saved" if ok else "default"
+        os.environ["GNOC_WORKSPACE"] = saved if ok else os.path.join(os.path.expanduser("~"), ".gnoc")
+    return os.environ["GNOC_WORKSPACE"]
+
+
 def main(argv):
     if argv[:1] == ["__prepare"]:   # the installer's last step: workspace and first-run files, start nothing
         os.environ["GNOC_LAUNCHER_PREPARE"] = "1"
@@ -159,7 +177,7 @@ def main(argv):
     if argv[:1] == ["update"]:
         return subprocess.call([sys.executable, os.path.join(APP, "scripts", "gnoc_update.py"), "update"] + argv[1:])
     venv = os.environ.get("GNOC_VENV") or os.path.join(DATA, "venv")
-    ws = os.environ.setdefault("GNOC_WORKSPACE", os.path.join(os.path.expanduser("~"), ".gnoc"))
+    ws = choose_workspace()
     os.environ["GNOC_WS"] = ws
     os.environ.setdefault("GNOC_ALLOW_STOCK", "1")
     # UTF-8 mode for gnoc itself: on Windows open() defaults to the code page (cp1252) and gnoc reads and writes

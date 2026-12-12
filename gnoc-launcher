@@ -21,8 +21,20 @@ if [ "${1:-}" = "update" ]; then
   exec "$PY" "$APP/scripts/gnoc_update.py" update "$@"
 fi
 VENV="${GNOC_VENV:-$HOME/.local/share/gnoc-chat/venv}"
+# The hunt workspace: GNOC_WORKSPACE if you set it, else the folder chosen in the chat with /workspace (one line in
+# gnoc's data folder, scripts/gnoc_wspointer.py), else ~/.gnoc.
+if [ -n "${GNOC_WORKSPACE:-}" ]; then
+  GNOC_WORKSPACE_FROM=env
+else
+  GNOC_WORKSPACE_FROM=default
+  saved_ws="$(head -n 1 "$HOME/.local/share/gnoc-chat/workspace" 2>/dev/null || true)"
+  if [ -n "$saved_ws" ] && [ -d "$saved_ws" ]; then
+    GNOC_WORKSPACE="$saved_ws"
+    GNOC_WORKSPACE_FROM=saved
+  fi
+fi
 : "${GNOC_WORKSPACE:=$HOME/.gnoc}"
-export GNOC_WORKSPACE
+export GNOC_WORKSPACE GNOC_WORKSPACE_FROM
 export GNOC_WS="$GNOC_WORKSPACE"
 # The public build accepts any model you choose (set GNOC_ALLOW_STOCK=0 to allow only uncensored builds).
 : "${GNOC_ALLOW_STOCK:=1}"

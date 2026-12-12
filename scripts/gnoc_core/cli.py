@@ -115,6 +115,9 @@ dashboard; retest/retests schedule and close re-tests; rules lists the operator 
                            plan rides the prompt bar (▣ 2/5 …) and every turn's system prompt; its steps stay
                            in sync with the tasks ledger.
   /setup                  the guided model setup: Ollama on this computer, or a cloud API key (also `gnoc setup`)
+  /workspace [<folder>]    where the hunt workspace (targets, reports, hunt state) lives; a folder makes it the
+                           workspace from the next start (e.g. /workspace B:\\Hunting). Also: "set up the hunt
+                           workspace in Hunting on drive B".
   /init [project <name>    workspace setup, Claude-Code-strong. On first entry into a repo gnoc chat offers to
     [node|python|web]]      write GNOC.md (stack, build/test/lint/run commands, layout, rules) + a gchat.md
                            session - never overwriting a repo's own GNOC/CLAUDE/AGENTS.md. /init project <name>
@@ -1176,7 +1179,8 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                 + (pick if pick.startswith("@") else "@" + pick)
         # scope files handed over with "intake / hunt": spotted on the line as typed, before @-mentions append
         # the files' content to it
-        intake_req = None if line.startswith("/") else intake_request(line)
+        ws_req = None if line.startswith("/") else __import__("gnoc_wspointer").request(line)
+        intake_req = None if line.startswith("/") or ws_req else intake_request(line)
         # @-mentions attach file content to GreyNOC's own message; slash commands never get expanded.
         if not line.startswith("/"):
             line = expand_mentions(line)
@@ -1202,6 +1206,12 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                             say(closing)
                     break
                 _CHAT_SID[0] = agent.s.get("sid")  # /resume or /reset may have switched the conversation
+            elif ws_req:
+                # "set up the hunt workspace in Hunting on drive B": nothing the model can do moves the workspace,
+                # and the lead walked to B:\ five times instead (Windows drive, 2026-12-11)
+                agent.s["_typed"] = line
+                say_ws = __import__("gnoc_wspointer").save(ws_req, current=WS)
+                say((green("● ") if say_ws[0] else red("  ")) + say_ws[1])
             elif intake_req:
                 intake_then_hunt(agent, intake_req)
             elif auto_hunt_request(line):

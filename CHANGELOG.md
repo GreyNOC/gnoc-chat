@@ -5,6 +5,15 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Choose where the hunt workspace lives
+
+- "Set up the hunt workspace in Hunting on drive B", or `/workspace B:\Hunting`, makes that folder the hunt
+  workspace (where `targets`, `reports` and the hunt state live) from the next start of gnoc. Before, nothing in
+  the chat could move it off `%USERPROFILE%\.gnoc`, and the model changed directory to `B:\` again and again
+  instead. `/workspace` on its own shows the current one. The model can do the same with the new `workspace` tool.
+- The launchers read that choice when `GNOC_WORKSPACE` is not set. `GNOC_WORKSPACE` still wins, and gnoc says so
+  when it does. A folder that has since gone falls back to `~/.gnoc`.
+
 ### "Set up the targets folder and move the scope there" works without naming the files
 
 - Asking gnoc to set up, move or intake the scope, without naming any files, now takes the newest program's

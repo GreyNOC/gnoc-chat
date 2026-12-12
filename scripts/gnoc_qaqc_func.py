@@ -189,6 +189,7 @@ def _cases(G, scratch, prog):
     add("oast", lambda: f.t_oast(ctx, "status"), "either")
     add("set_program", lambda: f.t_set_program(ctx, "definitely-not-a-program-xyz"), "refuse")
     # a missing scope file is refused before anything is written under targets/
+    add("workspace", lambda: f.t_workspace(ctx), "ok")   # with no path it only reports; it never moves the workspace
     add("intake", lambda: f.t_intake(ctx, [os.path.join(scratch, "definitely-not-a-scope-export.csv")]), "refuse")
     add("change_dir", lambda: f.t_change_dir(ctx, "/definitely/not/here"), "refuse")
     # isolated: this exercised `learn` against the LIVE lesson book, and its literal text became the most-

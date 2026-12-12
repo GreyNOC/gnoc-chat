@@ -354,6 +354,19 @@ def handle_slash(agent, line, legacy):
                 + dim("  ·  /setup asks questions, so it needs an interactive terminal"))
         else:
             gnoc_setup.run(set_role, reason="" if ok else how, current=how if ok else "")
+    elif cmd == "workspace":
+        # /workspace [<folder>]: where the hunt workspace (targets\, reports\) lives, kept from one start to the next
+        import gnoc_wspointer
+        arg = rest.strip()
+        if not arg:
+            saved = gnoc_wspointer.saved()
+            say(white("  hunt workspace: ") + WS + dim(f"  ({os.environ.get('GNOC_WORKSPACE_FROM') or 'set'})"))
+            if saved and os.path.normcase(saved) != os.path.normcase(WS):
+                say(dim(f"  next start: {saved}"))
+            say(dim("  /workspace <folder> makes another folder the hunt workspace from the next start"))
+        else:
+            ok, msg = gnoc_wspointer.save(arg, current=WS)
+            say((green("● ") if ok else red("  ")) + msg)
     elif cmd == "init":
         # workspace setup, Claude-Code-strong: /init [refresh] | /init project <name> [node|python|web]
         parts = rest.split()

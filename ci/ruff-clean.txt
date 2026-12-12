@@ -146,6 +146,7 @@ scripts/gnoc_vision.py
 scripts/gnoc_vulnwatch.py
 scripts/gnoc_winsec.py
 scripts/gnoc_worktree.py
+scripts/gnoc_wspointer.py
 scripts/h1-comment.py
 scripts/h1-dedup-list.py
 scripts/h1-replies.py

@@ -961,6 +961,20 @@ def _own_site_note(name):
             "(posture, users, database). Call site_redteam now.")
 
 
+def t_workspace(ctx, path=""):
+    """Show the hunt workspace, or make `path` the hunt workspace from the next start (scripts/gnoc_wspointer.py)."""
+    (
+        WS,
+    ) = bind(
+        "WS",
+    )
+    import gnoc_wspointer
+    if not str(path or "").strip():
+        saved = gnoc_wspointer.saved()
+        return f"hunt workspace: {WS}" + (f" (next start: {saved})" if saved and saved != WS else "")
+    return gnoc_wspointer.save(path, current=WS)[1]
+
+
 def t_intake(ctx, files=None, program=""):
     """Intake a program from scope files the user downloaded (HackerOne's scope CSV, the Burp project JSON), on any
     OS, then make it the active program. The API intake (scripts/intake.sh) is bash and needs the platform's API;

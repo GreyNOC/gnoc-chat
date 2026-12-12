@@ -278,6 +278,93 @@ class APollThatNeverChangesIsALoop(unittest.TestCase):
         self.assertEqual(list(ctx.s["_poll_same"].values())[0][1], 3)
 
 
+class TheHuntWorkspaceCanBeChosen(unittest.TestCase):
+    """Third Windows drive: "please set up the hunt workspace in Hunting on drive B". The lead changed directory to
+    B:\\ five times and asked for a skill named change_dir; nothing could move the workspace off %USERPROFILE%."""
+
+    def setUp(self):
+        import gnoc_wspointer as W
+        self.W = W
+        self.tmp = tempfile.mkdtemp(prefix="gnoc-wsptr-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.data = os.path.join(self.tmp, "data")
+        p = mock.patch.object(W, "data_dir", lambda: self.data)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_the_drive_sentence_names_the_folder(self):
+        with mock.patch.object(self.W, "WIN", True):
+            for msg in ("please set up the hunt workspace in Hunting on drive B",
+                        "please set up the hunt workspace in Hunting on the B drive",
+                        "use B:\\Hunting as the workspace"):
+                self.assertEqual(self.W.request(msg), "B:\\Hunting", msg)
+            self.assertEqual(self.W.request("make the hunting workspace at \"D:\\My Hunts\""), "D:\\My Hunts")
+        for msg in ("where is the workspace?", "set up a folder for notes", "please set up the hunt"):
+            self.assertIsNone(self.W.request(msg), msg)
+
+    def test_saving_makes_the_folder_and_remembers_it(self):
+        ws = os.path.join(self.tmp, "B", "Hunting")
+        ok, msg = self.W.save(ws, current=os.path.join(self.tmp, "old"))
+        self.assertTrue(ok, msg)
+        self.assertTrue(os.path.isdir(os.path.join(ws, "targets")))
+        self.assertEqual(self.W.saved(), ws)
+        self.assertIn("next time gnoc starts", msg)
+        self.assertIn("already", self.W.save(ws, current=ws)[1])
+
+    def test_a_whole_drive_or_a_file_is_refused(self):
+        ok, msg = self.W.save("/", current="")
+        self.assertFalse(ok)
+        self.assertIn("whole drive", msg)
+        f = os.path.join(self.tmp, "afile")
+        open(f, "w").close()
+        self.assertFalse(self.W.save(f)[0])
+        self.assertEqual(self.W.saved(), "")
+
+    def test_the_launcher_starts_in_the_saved_workspace(self):
+        import importlib.util
+        lp = os.path.join(HERE, "gnoc_release_files", "gnoc-launcher.py")
+        if not os.path.isfile(lp):
+            lp = os.path.join(os.path.dirname(HERE), "gnoc-launcher.py")
+        spec = importlib.util.spec_from_file_location("gnoc_launcher_under_test", lp)
+        L = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(L)
+        ws = os.path.join(self.tmp, "hunts")
+        self.W.save(ws)
+        env = {k: v for k, v in os.environ.items() if k not in ("GNOC_WORKSPACE", "GNOC_WORKSPACE_FROM")}
+        with mock.patch.object(L, "DATA", self.data), mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(L.choose_workspace(), ws)
+            self.assertEqual(os.environ["GNOC_WORKSPACE_FROM"], "saved")
+        with mock.patch.object(L, "DATA", self.data), mock.patch.dict(os.environ, dict(env, GNOC_WORKSPACE="/x"),
+                                                                       clear=True):
+            self.assertEqual(L.choose_workspace(), "/x")       # the environment still wins
+            self.assertEqual(os.environ["GNOC_WORKSPACE_FROM"], "env")
+        shutil.rmtree(ws)
+        with mock.patch.object(L, "DATA", self.data), mock.patch.dict(os.environ, env, clear=True):
+            self.assertTrue(L.choose_workspace().endswith(".gnoc"))   # a folder that is gone falls back
+
+    def test_the_posix_launcher_reads_it_too(self):
+        lp = os.path.join(HERE, "gnoc_release_files", "gnoc-launcher")
+        if not os.path.isfile(lp):
+            lp = os.path.join(os.path.dirname(HERE), "gnoc-launcher")
+        with open(lp, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn('"$HOME/.local/share/gnoc-chat/workspace"', src)
+        self.assertLess(src.index("saved_ws="), src.index(': "${GNOC_WORKSPACE:=$HOME/.gnoc}"'))
+
+    def test_the_chat_and_the_model_can_set_it(self):
+        from gnoc_core import cli
+        src = inspect.getsource(cli.repl)
+        self.assertLess(src.index("elif ws_req:"), src.index("elif intake_req:"))
+        self.assertIn("workspace", G.TOOLS)
+        self.assertIn("workspace", G.HUNT_TOOLS)
+        self.assertIn("workspace", G.CODE_TOOLS)
+        ctx = G.Ctx({"sid": "ws"})
+        self.assertIn("hunt workspace:", G.t_workspace(ctx))
+        target = os.path.join(self.tmp, "fromtool")
+        self.assertIn("hunt workspace ->", G.t_workspace(ctx, target))
+        self.assertEqual(self.W.saved(), target)
+
+
 class TheIntakeTool(Workspace):
     def test_registered_where_a_hunt_and_a_chat_can_reach_it(self):
         self.assertIn("intake", G.TOOLS)

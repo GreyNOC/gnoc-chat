@@ -119,3 +119,4 @@ scripts/gnoc_web.py
 scripts/gnoc_winsec.py
 scripts/gnoc_worktree.py
 scripts/gnoc_ws.py
+scripts/gnoc_wspointer.py
