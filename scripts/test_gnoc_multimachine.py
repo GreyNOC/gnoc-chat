@@ -236,7 +236,8 @@ class TheDesktopTool(Tmp):
         def run(argv, **kw):
             seen.update(argv=argv, input=kw.get("input"))
             return types.SimpleNamespace(stdout='{"ok": true, "done": ["type"]}', stderr="", returncode=0)
-        with mock.patch("subprocess.run", side_effect=run):
+        # the input-helper path: a Mac or Windows desktop types through gnoc_computer instead
+        with mock.patch("subprocess.run", side_effect=run), mock.patch.object(D, "_computer_local", return_value=False):
             D.act("local", [{"op": "type", "text": "hunter2-not-a-secret"}], size=(10, 10))
         self.assertNotIn("hunter2-not-a-secret", " ".join(seen["argv"]))
         self.assertIn("hunter2-not-a-secret", seen["input"])
