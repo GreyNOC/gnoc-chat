@@ -5,6 +5,19 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### macOS and Windows
+
+- On macOS, grep with context lines could show the body of a key file (BSD grep reads `-Z` as "decompress", so
+  the secrets filter never saw the file names), and `apply_patch` could patch a protected hook (BSD patch names
+  files in words the check did not read). Both now hold on every system; a patch whose files cannot be read is
+  refused.
+- On macOS the scope gate no longer blocks a command that only names an email address, vulnwatch compares
+  versions without dpkg (it reported nothing there), job health sees a running worker, and launching in `/etc`
+  opens in your home folder as on Linux.
+- On native Windows a check of a standalone web page no longer hangs, and the defender's command timeout ends
+  even when a child keeps the output open.
+- `run_tests` with a name filter on Node 23+ no longer reads "nothing matched" as a pass.
+
 ### Deleted or damaged model files
 
 - gnoc's engine (1.5.0) checks each stored model against what its manifest recorded: a missing file, a missing
