@@ -4796,6 +4796,21 @@ class DesktopSession20261123(unittest.TestCase):
         self.assertIn("cols = max(40, shutil.get_terminal_size", inspect.getsource(llm))
 
 
+    def test_the_walk_up_ends_at_a_windows_drive_root(self):
+        # "D:\\" is its own parent and never "/": on native Windows the walk never ended (CI, 2026-12-12)
+        import ntpath
+        import threading
+        from unittest import mock
+        import gnoc_modes as M
+        got = []
+        with mock.patch.object(M.os.path, "realpath", lambda p: "D:\\Users\\x\\Desktop\\shop.html"), \
+                mock.patch.object(M.os.path, "dirname", ntpath.dirname), \
+                mock.patch.object(M.os.path, "exists", lambda p: False):
+            t = threading.Thread(target=lambda: got.append(M._loose_page("path='/x/shop.html'")), daemon=True)
+            t.start()
+            t.join(5)
+        self.assertEqual(got, [True])
+
 class UntrustedText20261123(unittest.TestCase):
     """From the Hermes Agent security review: loaded text is scanned for injected instructions and invisible
     characters, the fence cannot be closed from inside, and an installer page is not called an attack."""
