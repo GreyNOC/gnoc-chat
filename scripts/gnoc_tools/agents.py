@@ -572,12 +572,8 @@ def _worker_script(first, retry, outf):
 
 def _pid_running(pid):
     """True for a live process; a zombie (finished, not yet reaped by the chat) is not running."""
-    try:
-        with open(f"/proc/{int(pid)}/stat") as fh:
-            state = fh.read().rsplit(")", 1)[1].split()[0]
-        return state not in ("Z", "X")
-    except (OSError, ValueError, IndexError, TypeError):
-        return False
+    import gnoc_compat
+    return gnoc_compat.pid_alive(pid)
 
 
 def _job_attempt(text):
