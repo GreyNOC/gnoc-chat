@@ -72,6 +72,8 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
 - Computer use and filesystem (`feat/computer-fs-20261211`, 2026-12-11): `make_dir`, desktop availability in
   code-repo turns and on Windows/WSL, look-before-act screen control, safer probe/PNG errors, and private
   computer-action logs. See `docs/plans/computer-fs-20261211.md`.
+- macOS and Windows test runs (`claude/macos-windows-tests`, 2026-12-12): the platform bugs the advisory
+  macOS and Windows jobs found, and the suite's Linux assumptions. See `docs/plans/macos-windows-tests.md`.
 - File operations and desktop launch (`feat/fs-ops-20261211`, 2026-12-11): `file_op` copy/move, desktop
   `action=open`, and a fresh-screenshot re-check before clicking. See `docs/plans/fs-ops-20261211.md`.
 - Model repair (`feat/model-repair`, 2026-12-12): the engine names a model whose files were deleted or damaged

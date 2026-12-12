@@ -626,7 +626,9 @@ def _loose_page(arg):
     if not m:
         return False
     d = os.path.dirname(os.path.realpath(os.path.expanduser(m.group(1))))
-    while d and d != "/":
+    # up to the drive's root, whatever it is called: "D:\\" is its own parent and never "/", so on native Windows
+    # this loop never ended (CI, 2026-12-12)
+    while d and os.path.dirname(d) != d:
         if os.path.exists(os.path.join(d, ".git")):
             return False
         d = os.path.dirname(d)

@@ -556,7 +556,10 @@ def launch_dir(cwd=None):
     return cwd, None, "launched here"
 
 
-_SYSTEM_ROOTS = ("/etc", "/usr", "/var", "/opt", "/proc", "/sys", "/dev", "/root", "/boot", "/bin", "/sbin", "/lib")
+# macOS: /etc is a link to /private/etc and the path is resolved first, so it is named too. /private/var is left
+# out on purpose: every macOS temp folder lives under it (/var/folders), as /tmp does on Linux.
+_SYSTEM_ROOTS = ("/etc", "/usr", "/var", "/opt", "/proc", "/sys", "/dev", "/root", "/boot", "/bin", "/sbin", "/lib",
+                 "/private/etc", "/System", "/Library")
 
 
 def _system_root(d):
@@ -567,7 +570,7 @@ def _system_root(d):
         "_SYSTEM_ROOTS", "os",
     )
     rd = os.path.realpath(d)
-    return rd in ("/", "/home") or any(rd == r or rd.startswith(r + os.sep) for r in _SYSTEM_ROOTS)
+    return rd in ("/", "/home", "/Users") or any(rd == r or rd.startswith(r + os.sep) for r in _SYSTEM_ROOTS)
 
 
 def resolve_launch_root(here, here_prog, resume, saved_repo):

@@ -199,6 +199,21 @@ class GrepContextLinesNeverLeakAKey(Repo):
         self.assertNotIn("keybody", out)
         self.assertIn("a.txt:2:BEGIN", out)
 
+    def test_the_name_separator_is_asked_for_in_a_way_bsd_grep_reads(self):
+        # BSD grep (macOS) reads -Z as --decompress: names came back without the NUL and the key body leaked there
+        seen = []
+        real_run = subprocess.run
+
+        def run(argv, *a, **k):
+            if argv[:1] == ["grep"]:
+                seen.append(argv)
+            return real_run(argv, *a, **k)
+        with mock.patch("subprocess.run", run):
+            G._exec("grep", {"pattern": "BEGIN", "path": ".", "context": 2}, self.ctx)
+        self.assertTrue(seen)
+        self.assertIn("--null", seen[0])
+        self.assertFalse(any(a.startswith("-") and not a.startswith("--") and "Z" in a for a in seen[0]), seen[0])
+
 
 class SecretsStayOutOfWhatLeaves(Repo):
     def test_export_is_redacted(self):

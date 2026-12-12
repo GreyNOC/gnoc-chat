@@ -46,7 +46,8 @@ def record(ts="2026-11-25T10:00:00+00:00", program=None, messages=None, outcome=
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="gnoc-p10-")
+        # resolved: the code under test returns resolved paths, and macOS's temp folder is a link
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="gnoc-p10-"))
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(self.home)
         self.saved_env = {k: os.environ.get(k) for k in ("HOME",)}

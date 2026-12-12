@@ -16,6 +16,21 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   milestones, and hands back after 16. Before, it could run with no limit.
 - A new goal with no milestones is asked to break itself into 3 to 7 before its first step, so its progress shows.
 
+### macOS and Windows
+
+- On macOS, grep with context lines could show the body of a key file (BSD grep reads `-Z` as "decompress", so
+  the secrets filter never saw the file names), and `apply_patch` could patch a protected hook (BSD patch names
+  files in words the check did not read). Both now hold on every system; a patch whose files cannot be read is
+  refused.
+- On macOS the scope gate no longer blocks a command that only names an email address, vulnwatch compares
+  versions without dpkg (it reported nothing there), job health sees a running worker, and launching in `/etc`
+  opens in your home folder as on Linux.
+- On native Windows a check of a standalone web page no longer hangs, and the defender's command timeout ends
+  even when a child keeps the output open.
+- `run_tests` with a name filter on Node 23+ no longer reads "nothing matched" as a pass.
+- The engine, the gnoc gui window and the desktop traffic proxy start listening at once: they asked reverse DNS
+  for 127.0.0.1 first, which took about 30 s on a Mac whose resolver does not answer it.
+
 ### Hunt loop watchers in one place
 
 - The checks the hunt runs after each turn (thin turn, stuck NEXT line, no progress, READY without a draft, no
