@@ -1201,8 +1201,11 @@ class Placement(unittest.TestCase):
 
     def test_load_refuses_before_llama_server_starts(self):
         man = {"name": "big", "size": 40 << 30, "model": "sha256-x"}
+        # no file stands behind this manifest: the files check (which comes first since 2026-12-12) is passed so
+        # the memory refusal is what this test reaches
         with unittest.mock.patch.object(E, "free_vram_mib", return_value=8000), \
                 unittest.mock.patch.object(E, "avail_ram_bytes", return_value=8 << 30), \
+                unittest.mock.patch.object(E, "health", return_value=""), \
                 unittest.mock.patch.object(E.Runner, "start") as start:
             with self.assertRaises(E.EngineError) as cm:
                 E.Pool._load(man, 0, 0, False)
@@ -2051,6 +2054,10 @@ class ContextPerGpu20261125(Store):
         env = mock.patch.dict(os.environ, {"GNOC_ENGINE_CTX": "", "GNOC_ENGINE_ARGS": ""})
         env.start()
         self.addCleanup(env.stop)
+        # these manifests name no real file: the load's files check (2026-12-12) is passed to reach the window logic
+        files_ok = mock.patch.object(E, "health", return_value="")
+        files_ok.start()
+        self.addCleanup(files_ok.stop)
 
     def save(self, d):
         os.makedirs(E.HOME, exist_ok=True)

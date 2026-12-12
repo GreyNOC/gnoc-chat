@@ -118,7 +118,8 @@ def report():
         lines.append(f"  {name:<13} {state:<17} {what}   /privacy {name} on|off")
     lines += ["  Always local: chats and the past-chat index (~/.gnoc), the lesson book, the defender's alerts and "
               "journal, desktop notifications, pictures (saved to Downloads).",
-              "  Only when you ask: model downloads (`gnoc models pull`, /hf), `gnoc update`, MCP servers you add, "
+              "  Only when you ask: model downloads (`gnoc models pull`, /hf, /model repair and its [Y/n] offer for "
+              "a model whose files were deleted), `gnoc update`, MCP servers you add, "
               "pairing another computer (`gnoc pair`), sharing this computer's engine (`gnoc-engine share on`), "
               "and LAN node discovery/enrollment (`gnoc nodes discover|bootstrap|add`; private subnet only, "
               "bounded, no credentials unless that node is already paired).",

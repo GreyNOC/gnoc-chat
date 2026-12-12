@@ -130,6 +130,20 @@ def help_for(text, word):
     return "\n".join(out)
 
 
+def _repair_kit(yellow):
+    """(ask, on_repaired) for gnoc_repair from a slash command: the [Y/n] question at this terminal, and the clean-up
+    after a repair (the repaired model is not "cannot start" any more, so the next turn may use it)."""
+    import gnoc_repair
+    from gnoc_core.state import STATE
+
+    def ask(prompt):
+        return input(yellow(prompt))
+
+    def repaired(name, host):
+        gnoc_repair.forget_broken(STATE.broken_model, STATE.broken_at, name, host)
+    return ask, repaired
+
+
 def handle_slash(agent, line, legacy):
     (
         BAR, DEFENDER_WATCH, _turn_core, EFFORT, EFFORTS, MON, OFFLINE, PLAIN, REASONING_NAMES, SKIP_PERMS, SPIN,
@@ -793,15 +807,40 @@ def handle_slash(agent, line, legacy):
             set_repo(agent, rest.strip())
         else:
             say(f"  repo: {_rel_home(root())}   (/repo <path|url|owner/repo> | website | off)")
+    elif cmd == "model" and rest.split()[:1] and rest.split()[0].lower() == "repair":
+        # /model repair [name | lead | worker | all]: erase what is left of a model whose files were deleted or
+        # damaged and download it again (gnoc_repair). Deleting files and a download of many gigabytes are HIS act,
+        # checked like /plugins enable: only the exact line the REPL read from the keyboard passes. Its own branch:
+        # gnoc code allows /model in its window and reads this file to make sure no window-allowed branch checks the
+        # typed line; the window runs /model repair itself and never sends it here.
+        if getattr(agent, "_typed_line", None) is not line:
+            say(red("  /model repair runs only from a line you typed at the prompt: refused, nothing changed"))
+            return
+        agent._typed_line = None   # one use
+        import gnoc_engine
+        import gnoc_repair
+        _ask_yes, _repaired = _repair_kit(yellow)
+        _w = rest.split(maxsplit=1)
+        gnoc_repair.chat_command(_w[1] if len(_w) > 1 else "", engine=gnoc_engine, endpoints=llm_endpoints,
+                                 role_spec=role_spec, say=say, ask=_ask_yes, spin=SPIN, color=T,
+                                 interactive=sys.stdin.isatty() and sys.stdout.isatty(), on_repaired=_repaired)
     elif cmd in ("model", "lead", "worker"):
         # "model" is the lead: the model you are talking to. It used to fall through to the legacy
         # simple-chat handler, which writes a different file than the agent routes from, so it reported
         # success and changed nothing.
         role = "lead" if cmd == "model" else cmd
+        import gnoc_engine
+        import gnoc_privacy
+        import gnoc_repair
+        _ask_yes, _repaired = _repair_kit(yellow)
         if not rest:
             picked = pick_model(role_spec("lead"), role_spec("worker")) if cmd == "model" else None
-            if picked:
-                _role_set(*picked)
+            if picked and _role_set(*picked):
+                # a model whose files were deleted is still listed (marked FILES MISSING): picking it offers them back
+                gnoc_repair.chat("picked", engine=gnoc_engine, endpoints=llm_endpoints, role_spec=role_spec, say=say,
+                                 ask=_ask_yes, spin=SPIN, privacy=gnoc_privacy, color=T, state_path="",
+                                 interactive=sys.stdin.isatty() and sys.stdout.isatty(), roles=(picked[0],),
+                                 on_repaired=_repaired)
             say(routing_text() + _cloud_text())
         else:
             spec = rest.strip()
@@ -817,7 +856,11 @@ def handle_slash(agent, line, legacy):
                         spec = f"{cfg[2]}@{prov}"
                 except Exception:  # noqa: BLE001 - no gnoc_cloud module: the spec stays a local name
                     pass
-            _role_set(role, spec)
+            if _role_set(role, spec):
+                gnoc_repair.chat("picked", engine=gnoc_engine, endpoints=llm_endpoints, role_spec=role_spec, say=say,
+                                 ask=_ask_yes, spin=SPIN, privacy=gnoc_privacy, color=T, state_path="",
+                                 interactive=sys.stdin.isatty() and sys.stdout.isatty(), roles=(role,),
+                                 on_repaired=_repaired)
     elif cmd in ("cloud", "claude", "anthropic", "openai", "gpt", "chatgpt", "gemini", "google", "xai", "grok",
                  "meta", "llama", "mistral", "deepseek", "moonshot", "kimi", "qwen", "alibaba"):
         # /claude api <key> | /claude on [model] | /claude off | /claude models | /claude   (any provider or alias)

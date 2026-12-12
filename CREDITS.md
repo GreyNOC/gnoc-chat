@@ -71,6 +71,9 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
   computer-action logs. See `docs/plans/computer-fs-20261211.md`.
 - File operations and desktop launch (`feat/fs-ops-20261211`, 2026-12-11): `file_op` copy/move, desktop
   `action=open`, and a fresh-screenshot re-check before clicking. See `docs/plans/fs-ops-20261211.md`.
+- Model repair (`feat/model-repair`, 2026-12-12): the engine names a model whose files were deleted or damaged
+  and repairs it (`gnoc engine check|repair`), and gnoc chat offers that repair at start, after `/model` and
+  after a failed turn, or on `/model repair`. See `docs/plans/model-repair.md`.
 - Identity exposure audit (`main`, 2026-12-11): written in a deepcode session; Claude reviewed it, added the
   missing `/privacy` hold on its three lookups, and ported it.
 - LAN device inventory (`main`, 2026-12-10): written in a deepcode session; Claude reviewed it against the safety

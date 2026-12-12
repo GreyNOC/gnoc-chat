@@ -15,6 +15,9 @@ has to know which of the two is listening.
     gnoc engine search <words> | files <owner/repo>
                                       find GGUF models on Hugging Face; the quantisations a repo has, and which fit
     gnoc engine list | show <model> | rm <model>
+    gnoc engine check [--deep]        models whose files are missing or damaged (--deep: every byte vs its checksum)
+    gnoc engine repair <model> | --all [--deep]
+                                      erase what is left of a broken model and download it again from where it came
     gnoc engine ps | unload <model> | logs [model] | restart
                                       what is loaded, free its memory, read the server's (or a model's) log
     gnoc engine context [auto | N] [--gpu NAME | --gpu all]
@@ -35,6 +38,7 @@ has to know which of the two is listening.
 HTTP (the subset gnoc uses):
     GET  /api/version /api/tags /api/ps          POST /api/show /api/chat /api/generate
     POST /api/pull /api/create                   DELETE /api/delete
+    GET  /api/gnoc/check                         POST /api/gnoc/repair     (broken models; erase and download again)
     POST /api/embed /api/embeddings /v1/embeddings          (embedding models, and chat models on request)
     POST /v1/chat/completions /v1/completions    GET /v1/models      (passed straight to llama-server)
 Chat supports streaming, tools, think, format (JSON / a JSON schema), images, options (num_ctx, num_predict,
@@ -94,7 +98,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.4.0"   # 1.4.0: CUDA build for NVIDIA on Linux and WSL, llvmpipe warning
+VERSION = "1.5.0"   # 1.5.0: check and repair models whose files were deleted or damaged; 1.4.0: CUDA build
 HOME = os.environ.get("GNOC_ENGINE_HOME") or os.path.expanduser("~/.local/share/gnoc-chat/engine")
 MODELS = os.environ.get("GNOC_MODELS_DIR") or os.path.expanduser("~/.local/share/gnoc-chat/models")
 BLOBS = os.path.join(MODELS, "blobs")
@@ -389,11 +393,16 @@ def blob_path(rel):
 
 def _save(name, model_rel, mmproj_rel=None, params=None, source="", digest=""):
     full = blob_path(model_rel)
-    size = _set_size(full) + (os.path.getsize(blob_path(mmproj_rel)) if mmproj_rel else 0)
+    # each file's size as it was downloaded: health() tells a cut-off or overwritten file from a whole one by it,
+    # and names which file it is (the total alone could not say whether the weights or the projector were hit)
+    files = {model_rel: _set_size(full)}
+    if mmproj_rel:
+        files[mmproj_rel] = os.path.getsize(blob_path(mmproj_rel))
+    size = sum(files.values())
     info = describe(full, mmproj_rel)
     params = {k: v for k, v in (params or {}).items() if v is not None}
     body = {"name": canon(name), "model": model_rel, "mmproj": mmproj_rel, "params": params, "source": source,
-            "size": size, "blob": digest, "info": info, "modified_at": _now().isoformat()}
+            "size": size, "files": files, "blob": digest, "info": info, "modified_at": _now().isoformat()}
     # like Ollama: the digest names the model AS CONFIGURED, so an alias with other parameters has its own
     body["digest"] = hashlib.sha256(json.dumps([digest, mmproj_rel, params], sort_keys=True).encode()).hexdigest()
     _write_json(_mpath(name), body)
@@ -1125,6 +1134,210 @@ def import_ollama(names=None, progress=None):
             if progress:
                 progress({"status": f"imported {name}"})
     return made
+
+
+# ------------------------------------------------------------------ files that went missing or bad
+# The user, 2026-12-12, on Windows: "i accidently deleted the models from the folders, now the gnoc chat is inop ...
+# we know users will do this". The manifests stayed, so every picker still listed the models at their old sizes, and
+# a load failed on whatever check came first: that time a memory refusal for weights that were no longer there. Each
+# stored model is now checked against what its manifest recorded, a load refuses a broken one with BROKEN_MARK (gnoc
+# chat matches that phrase), and repair() erases what is left and downloads it again from where it came.
+BROKEN_MARK = "model files are missing or damaged"
+_SHA_NAME = re.compile(r"sha256-([0-9a-f]{64})")
+
+
+def _parts(rel):
+    """Every file a stored model file is on disk: itself, or each part of a split GGUF by its -NNNNN-of-NNNNN name
+    (llama.cpp opens the others from the first one's name, so a deleted second part fails the load too)."""
+    full = blob_path(rel)
+    m = SPLIT_RE.search(full)
+    if not m:
+        return [full]
+    stem, total = full[:m.start()], int(m.group(2))
+    return [f"{stem}-{i:05d}-of-{total:05d}.gguf" for i in range(1, total + 1)]
+
+
+def _bytes_words(n):
+    n = int(n or 0)
+    return f"{n / 1e9:.1f} GB" if n >= 1e8 else f"{n / 1e6:.1f} MB" if n >= 1e5 else f"{n} bytes"
+
+
+def _problems(man, deep=False, progress=None):
+    """[(path to erase or '', what is wrong)] for the files a stored model needs; [] when it can load as it is.
+    Cheap by default: a stat per file and the first four bytes of the weights. deep=True also reads every byte of
+    each file the store names by its SHA-256 and compares (minutes for a big model: only `check --deep` asks)."""
+    if not man.get("model"):
+        return [("", "its manifest names no model file")]
+    sizes = man.get("files") or {}
+    out, seen = [], 0
+    for what, rel in (("model", man.get("model")), ("vision projector", man.get("mmproj"))):
+        if not rel:
+            continue
+        parts = _parts(rel)
+        gone = [p for p in parts if not os.path.isfile(p)]
+        if gone:
+            # nothing to erase: the parts still there stay, and the download keeps each one whose size is right
+            out.append(("", f"{len(gone)} of the {len(parts)} parts of its {what} file are missing" if len(parts) > 1
+                        else f"its {what} file is missing ({os.path.relpath(gone[0], MODELS)})"))
+            continue
+        got = sum(os.path.getsize(p) for p in parts)
+        seen += got
+        want = int(sizes.get(rel) or 0)
+        if want and got != want:
+            # a split set is not erased: the download fetches again each part whose size is not the listed one
+            out.append((parts[0] if len(parts) == 1 else "", f"its {what} file is damaged: {_bytes_words(got)} on "
+                        f"disk of the {_bytes_words(want)} downloaded"))
+            continue
+        if what == "model":
+            try:
+                with open(parts[0], "rb") as f:
+                    head = f.read(4)
+            except OSError as e:
+                out.append((parts[0], f"its model file cannot be read ({e.strerror or e})"))
+                continue
+            if head != b"GGUF":
+                out.append((parts[0], "its model file is damaged: it is not a GGUF file any more"))
+                continue
+        named = _SHA_NAME.fullmatch(os.path.basename(rel))
+        if deep and named and len(parts) == 1:
+            if progress:
+                progress({"status": f"reading every byte of its {what} file"})
+            if _sha(parts[0]) != named.group(1):
+                out.append((parts[0], f"its {what} file is damaged: its checksum is not the one it was downloaded "
+                                      "with"))
+    if not out and not sizes and man.get("size") and seen != int(man["size"]):
+        # a manifest from before per-file sizes were kept: only the total says something changed, not which file
+        out = [("" if SPLIT_RE.search(rel) else blob_path(rel), f"its files are damaged: {_bytes_words(seen)} on "
+                f"disk of the {_bytes_words(man['size'])} downloaded") for rel in (man.get("model"), man.get("mmproj"))
+               if rel]
+    return out
+
+
+def health(man, deep=False, progress=None):
+    """'' when a stored model can load as it is, else the first thing wrong with its files, in words."""
+    bad = _problems(man, deep, progress)
+    return bad[0][1] if bad else ""
+
+
+def broken(deep=False, progress=None):
+    """[(manifest, what is wrong)] for every stored model whose files are missing or damaged."""
+    out = []
+    for m in models():
+        why = health(m, deep, progress)
+        if why:
+            out.append((m, why))
+    return out
+
+
+def _erase(paths):
+    """Remove these files, each only when it sits inside the store's blobs folder (checked on the folder's real path,
+    so a link is removed and never what it points to). Returns how many went."""
+    root = os.path.realpath(BLOBS) + os.sep
+    n = 0
+    for p in dict.fromkeys(paths):
+        if not p or not os.path.lexists(p):
+            continue
+        if not (os.path.realpath(os.path.dirname(p)) + os.sep).startswith(root):
+            continue
+        with contextlib.suppress(OSError):
+            os.remove(p)
+            n += 1
+    return n
+
+
+def _from_ollama(name, progress):
+    """A Pulled for a model an Ollama on this computer still has (linked back in, no download), or None. Nothing is
+    written to the store's manifests here: repair() files it under the names that used it."""
+    for store, oname, manifest_file in _ollama_manifests():
+        if oname != canon(name):
+            continue
+        try:
+            with open(manifest_file) as f:
+                layers = _manifest_layers(json.load(f))
+            rels = {}
+            for kind in ("model", "projector"):
+                if kind in layers:
+                    sha = _layer_sha(layers[kind])
+                    src = os.path.join(store, "blobs", "sha256-" + sha)
+                    if kind == "model":
+                        gguf_meta(src, limit=1)    # Ollama's copy has to be whole, or it is not linked back
+                    _link(src, blob_path(_rel(sha)))
+                    rels[kind] = _rel(sha)
+        except (OSError, ValueError, KeyError, struct.error):
+            continue
+        if "model" in rels:
+            if progress:
+                progress({"status": f"linked {oname} back in from Ollama's store"})
+            return Pulled("ollama:" + oname, rels["model"], rels.get("projector"), {},
+                          _layer_sha(layers["model"]))
+    return None
+
+
+def _refetch(src, progress, local_ok):
+    """Fetch a model's recorded source again. Returns a Pulled."""
+    if src.startswith("ollama:"):
+        got = _from_ollama(src[7:], progress)
+        if got:
+            return got
+        if progress:
+            progress({"status": f"Ollama no longer has {src[7:]}: downloading it instead"})
+        return _pull_source(src[7:], progress, local_ok)._replace(source=src)
+    if _is_path(src):
+        if not local_ok:
+            raise EngineError("this model came from a file on the engine's own computer: repair it there", 403)
+        if not os.path.isfile(os.path.abspath(os.path.expanduser(src))):
+            raise EngineError(f"it was made from {src}, and that file is gone too. Pull it again from where you got "
+                              f"it: {PROG} pull <source> --as <name>", 404)
+    return _pull_source(src, progress, local_ok)
+
+
+def repair(name, progress=None, local_ok=True, deep=False):
+    """Erase what is left of a stored model whose files are missing or damaged, and download it again from the
+    source its manifest recorded, under the same name and parameters. Every other name that used the same files
+    (an alias made with `create`) is pointed at the new download too. A name with no manifest at all is downloaded
+    when the name itself says where from (hf.co/..., a library name such as qwen3:8b). A model that is whole is
+    left alone. Returns {"name", "repaired", "why", "source", "repointed": [other names], "erased": n}."""
+    say = progress or (lambda row: None)
+    man = get(name)
+    if man is None:
+        n = canon(name)
+        if not (_HF_ADDRESS.match(n) or n in LIBRARY):
+            raise EngineError(f"{shown(n) if n else 'that model'} is not in the store, and its name does not say "
+                              f"where to download it from: {PROG} pull <source> --as {shown(n) if n else '<name>'}",
+                              404)
+        say({"status": f"{shown(n)} is not in the store: downloading it"})
+        got = pull(n, n, None, progress, local_ok)    # under the name the role uses, which may carry no :QUANT
+        return {"name": shown(got["name"]), "repaired": True, "why": "it was not in the store",
+                "source": got.get("source") or n, "repointed": [], "erased": 0}
+    bad = _problems(man, deep, progress)
+    if not bad:
+        return {"name": shown(man["name"]), "repaired": False, "why": "", "source": man.get("source") or "",
+                "repointed": [], "erased": 0}
+    why = bad[0][1]
+    src = str(man.get("source") or man["name"])
+    with contextlib.suppress(Exception):
+        POOL.unload(man["name"])   # a loaded runner holds the file open, and Windows refuses to remove an open file
+    erased = _erase(p for p, _w in bad)
+    say({"status": f"{shown(man['name'])}: {why}; erased {erased} damaged file(s)" if erased
+         else f"{shown(man['name'])}: {why}"})
+    say({"status": f"downloading it again from {src}"})
+    try:
+        got = _refetch(src, progress, local_ok)
+    except ValueError as e:   # what it came from is no GGUF either (a linked local file shares the damage)
+        raise EngineError(f"{shown(man['name'])} cannot be repaired from {src}: {e}", 422)
+    _refuse_helper(got.model, got.source)
+    old = man["model"]
+    users = [m for m in models() if m.get("model") == old] or [man]
+    if man["name"] not in {m["name"] for m in users}:
+        users.append(man)
+    for m in users:
+        mm = got.mmproj or (m.get("mmproj") if m.get("mmproj") and os.path.isfile(blob_path(m["mmproj"])) else None)
+        _save(m["name"], got.model, mm, m.get("params") or {}, m.get("source") or got.source, got.digest)
+    left = health(need(man["name"]))
+    if left:
+        raise EngineError(f"{shown(man['name'])} was downloaded again but still cannot load: {left}", 500)
+    return {"name": shown(man["name"]), "repaired": True, "why": why, "source": src, "erased": erased,
+            "repointed": [shown(m["name"]) for m in users if m["name"] != man["name"]]}
 
 
 # ------------------------------------------------------------------ the llama.cpp build
@@ -2339,6 +2552,13 @@ class Pool:
         fixed for this GPU, else auto (fitted to the GPU), else DEFAULT_CTX; never under what the request asked."""
         def cap(n):
             return min(n, trained) if trained else n
+        # FIRST: files deleted from the store answered with a memory refusal for weights that were not there, sized
+        # from the manifest, and llama-server got no chance to say what was really wrong (2026-12-12). 410: the
+        # model is gone until it is downloaded again; gnoc chat reads BROKEN_MARK and offers that.
+        broke = health(man)
+        if broke:
+            raise EngineError(f"{shown(man['name'])}: {BROKEN_MARK} ({broke}). Erase what is left and download it "
+                              f"again: gnoc engine repair {shown(man['name'])}", 410)
         if _kind_of(man) != "model":   # an adapter or projector stored before pulls refused them: say what it is
             raise EngineError(f"{shown(man['name'])}: " + not_a_model(_kind_of(man), man.get("source") or man["name"])
                               + f" Remove it with: gnoc engine rm {shown(man['name'])}", 422)
@@ -2691,9 +2911,14 @@ def tags(everything=False):
     """The models, as Ollama lists them. A stored file that is not a model (a LoRA adapter or projector pulled
     before pulls refused them) is left out, so no picker offers it; everything=True (/api/tags?all=1) lists it
     too, with details.kind, so it can still be found and removed."""
+    have = models()
     rows = [{"name": shown(m["name"]), "model": shown(m["name"]), "modified_at": m.get("modified_at"),
              "size": m.get("size") or 0, "digest": m.get("digest") or "", "details": _details(m)}
-            for m in models()]
+            for m in have]
+    for r, m in zip(rows, have):
+        why = health(m)
+        if why:   # still listed, so it can be repaired or removed; a picker shows it as broken (details.broken)
+            r["details"]["broken"] = why
     return {"models": [r for r in rows if everything or r["details"]["kind"] == "model"]}
 
 
@@ -3106,6 +3331,26 @@ class Handler(BaseHTTPRequestHandler):
         delete(name)
         self._send({})
 
+    def h_gnoc_check(self):
+        """GET /api/gnoc/check: every stored model whose files are missing or damaged, and what is wrong with each.
+        gnoc chat asks this at start, so a role whose model was deleted is offered a repair before the first turn."""
+        self._send({"models": [{"name": shown(m["name"]), "why": why, "source": m.get("source") or "",
+                                "size": m.get("size") or 0} for m, why in broken()]})
+
+    def h_gnoc_repair(self):
+        """POST /api/gnoc/repair {model, deep?, stream?}: erase what is left of a broken model and download it again
+        (repair()). The progress rows of a pull, then one row {"status": "repaired" | "whole", "result": {...}}."""
+        b = self._body()
+        name = b.get("model") or b.get("name") or ""
+        if not name:
+            raise EngineError("repair needs a model", 400)
+        local = _is_local(self.client_address[0])
+
+        def work(prog):
+            res = repair(name, prog, local_ok=local, deep=bool(b.get("deep")))
+            prog({"status": "repaired" if res["repaired"] else "whole", "result": res})
+        self._progress_stream(b, work)
+
     def h_v1_models(self):
         self._send({"object": "list", "data": [{"id": shown(m["name"]), "object": "model", "owned_by": "gnoc",
                                                  "created": 0} for m in models()]})
@@ -3150,6 +3395,8 @@ ROUTES = {("GET", "/"): Handler.h_root,
           ("GET", "/api/version"): lambda h: h._send(version()),
           ("POST", "/api/gnoc/update"): Handler.h_gnoc_update,
           ("POST", "/api/gnoc/image"): Handler.h_gnoc_image,
+          ("GET", "/api/gnoc/check"): Handler.h_gnoc_check,
+          ("POST", "/api/gnoc/repair"): Handler.h_gnoc_repair,
           ("GET", "/api/tags"): lambda h: h._send(tags(
               "all=1" in (urllib.parse.urlsplit(h.path).query or "").split("&"))),
           ("GET", "/api/machine"): lambda h: h._send(machine()),
@@ -3314,6 +3561,32 @@ def remote_pull(host, source, show=True, on_row=None):
 
 def remote_create(host, name, source, params=None, show=False):
     _streamed(host, "/api/create", {"model": name, "from": source, "parameters": params or {}, "stream": True}, show)
+
+
+def remote_repair(host, name, on_row=None, deep=False):
+    """Ask the engine at host to repair a model (POST /api/gnoc/repair). Returns repair()'s result. An engine
+    older than the endpoint answers 404 'no such endpoint', which is raised as it is."""
+    out = {}
+
+    def row(r):
+        if isinstance(r.get("result"), dict):
+            out.update(r["result"])
+        if on_row is not None:
+            on_row(r)
+    _streamed(host, "/api/gnoc/repair", {"model": name, "deep": bool(deep), "stream": True}, show=False,
+              on_row=row)
+    return out
+
+
+def remote_check(host, timeout=3):
+    """[{name, why, source, size}] for the broken models of the engine at host; None when it cannot say (not
+    running, an Ollama, or an engine older than GET /api/gnoc/check)."""
+    try:
+        got = api(host, "/api/gnoc/check", timeout=timeout)
+    except Exception:  # noqa: BLE001 - not a gnoc engine, or not reachable: nothing known
+        return None
+    rows = got.get("models") if isinstance(got, dict) else None
+    return [r for r in rows if isinstance(r, dict) and r.get("name")] if isinstance(rows, list) else None
 
 
 def remote_delete(host, name):
@@ -3709,10 +3982,15 @@ def _cmd_list(rest, opt):
     have = models()
     for m in have:
         i = m.get("info") or {}
+        why = health(m)
         print(f"  {shown(m['name']):<64} {_gb(m.get('size')):>9}  {i.get('parameter_size') or '':<6} "
-              f"{i.get('quantization_level') or '':<8} {','.join(i.get('capabilities') or [])}")
+              f"{i.get('quantization_level') or '':<8} {','.join(i.get('capabilities') or [])}"
+              + (f"  BROKEN: {why}" if why else ""))
     if not have:
         print(_say("  no models yet: gnoc engine pull <owner/repo[:QUANT]>"))
+    elif any(health(m) for m in have):
+        print(_say("  a BROKEN model cannot load: gnoc engine repair <model> erases what is left and downloads it "
+                   "again"))
 
 
 def _cmd_show(rest, opt):
@@ -3731,6 +4009,57 @@ def _cmd_import_ollama(rest, opt):
     made = import_ollama(rest or None, lambda r: print("  " + r["status"]))
     print(f"{len(made)} model(s) adopted from Ollama's store" if made else
           "nothing to adopt (no Ollama store found here, or no model by that name)")
+
+
+def _cmd_check(rest, opt):
+    deep = "--deep" in rest
+    state = {}
+    have = models()
+    if not have:
+        print(_say("  no models yet: gnoc engine pull <owner/repo[:QUANT]>"))
+        return 0
+    bad = broken(deep, (lambda r: _bar(r, state)) if deep else None)
+    if deep and sys.stdout.isatty():
+        sys.stdout.write("\r\x1b[2K")
+    for m, why in bad:
+        print(f"  {shown(m['name']):<64} {why}")
+    if bad:
+        print(_say(f"{len(bad)} of {len(have)} models cannot load. Erase what is left and download again: "
+                   "gnoc engine repair <model>  (or --all)"))
+        return 1
+    print(f"all {len(have)} models are whole" + ("" if deep else
+          _say("  (gnoc engine check --deep also reads every byte against its checksum: slow for big models)")))
+    return 0
+
+
+def _cmd_repair(rest, opt):
+    deep = "--deep" in rest
+    rest = [x for x in rest if x != "--deep"]
+    names = [shown(m["name"]) for m, _w in broken(deep)] if rest == ["--all"] else rest
+    if not names:
+        print("nothing to repair: every model is whole")
+        return 0
+    failed = 0
+    for n in names:
+        state = {}
+        try:
+            if who(_at(), 1) == "gnoc":    # the running server also lets go of the model and its open files
+                res = remote_repair(_at(), n, on_row=lambda r: _bar(r, state), deep=deep)
+            else:
+                res = repair(n, lambda r: _bar(r, state), deep=deep)
+        except EngineError as e:
+            failed += 1
+            print(f"{PROG}: {n}: {_say(str(e))}", file=sys.stderr)
+            continue
+        finally:
+            if sys.stdout.isatty():
+                sys.stdout.write("\r\x1b[2K")
+        if not res.get("repaired"):
+            print(f"{res.get('name') or n} is whole: nothing to repair")
+            continue
+        also = f"  (also fixed: {', '.join(res['repointed'])})" if res.get("repointed") else ""
+        print(f"repaired {res.get('name') or n}: downloaded again from {res.get('source')}{also}")
+    return 1 if failed else 0
 
 
 # command -> (what runs it, whether it needs an argument). A command given without the argument it needs, and
@@ -4164,7 +4493,7 @@ COMMANDS = {"help": (_cmd_help, False), "-h": (_cmd_help, False), "--help": (_cm
             "logs": (_cmd_logs, False), "search": (_cmd_search, True), "files": (_cmd_files, True),
             "share": (_cmd_share, False), "self-update": (_cmd_self_update, False),
             "image": (_cmd_image, True), "image-install": (_cmd_image_install, False),
-            "context": (_cmd_context, False)}
+            "context": (_cmd_context, False), "check": (_cmd_check, False), "repair": (_cmd_repair, True)}
 
 
 def main(a=None):

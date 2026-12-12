@@ -206,7 +206,9 @@ dashboard; retest/retests schedule and close re-tests; rules lists the operator 
   /model <name>[@desktop]  set the lead directly · /worker <name> · /route laptop|desktop
   /model <provider>        a bare cloud provider name (anthropic, openai, ... or one /cloud add registered) sets
                            its default model as the lead · <model>@<provider> picks a specific one
-  /claude api <key>        use Claude (Anthropic's API) as the lead. api <key> saves it to
+  /model repair [name|lead|worker|all]   a model whose files were deleted or damaged: erase what is left and
+                           download it again (gnoc chat also offers this at start and when a turn fails on one)
+  /claude api <key>       use Claude (Anthropic's API) as the lead. api <key> saves it to
                            ~/.config/gnoc/secrets.env (chmod 600) and tests it live; then
                            /claude on [model] · /claude off · /claude models · /claude clear.
                            The same for every frontier lab: /gpt /gemini /grok /llama /mistral /deepseek /kimi /qwen
@@ -810,6 +812,28 @@ def _model_ready(one_shot, boot=None):
 _MODEL_READY = [True]   # False after a start that found no working model and set none up: the banner says so
 
 
+def _repair_offer(when, failures=()):
+    """gnoc_repair's offer, in this chat: at start for the roles' models on this computer, or for the models a turn
+    just failed on because their files were deleted or damaged (2026-12-12). Its dependencies are read here, by
+    import, so the offer adds no facade lookups."""
+    import os
+    import sys
+    import gnoc_agent
+    import gnoc_engine
+    import gnoc_privacy
+    import gnoc_repair
+    import gnoc_theme
+    import llm_endpoints
+    from gnoc_core.state import STATE
+    return gnoc_repair.chat(when, engine=gnoc_engine, endpoints=llm_endpoints, role_spec=gnoc_agent.role_spec,
+                            say=gnoc_agent.say, ask=lambda p: input(gnoc_theme.yellow(p)), spin=gnoc_agent.SPIN,
+                            privacy=gnoc_privacy, color=gnoc_theme,
+                            state_path=os.path.join(gnoc_agent.AGENT_DIR, "model-repair.json"),
+                            interactive=sys.stdin.isatty() and sys.stdout.isatty(), failures=failures,
+                            on_repaired=lambda n, h: gnoc_repair.forget_broken(STATE.broken_model, STATE.broken_at,
+                                                                               n, h))
+
+
 def _scrub_history(readline):
     """Drop every history line that carries a credential: `/deepseek api <key>`, `/cloud add ... <key>`, or any line
     holding a known secret value. The history file is plain text the agent can read_file (QAQC r2)."""
@@ -1103,6 +1127,10 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
         say(hang(dim(f"  resumed: {_title_of(agent.s['history'])}  ({len(agent.s['history'])} messages)"), indent=4))
     else:
         say(hang(dim("  new conversation  ·  /resume brings back the last one, /sessions lists them"), indent=4))
+    if _MODEL_READY[0]:
+        # a role whose model files were deleted or damaged is named here, with an offer to download it again,
+        # instead of the first message ending on "model error" (2026-12-12)
+        _repair_offer("start")
     _guard_tty()
     _setup_completion()
     _set_title(_title_text(agent))
@@ -1233,6 +1261,9 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                 with contextlib.suppress(Exception):
                     NEXT_SUGGESTION[0] = suggest_next_prompt(agent, _last_answer(agent))
             _goal_reenter(agent)   # F9: a goal turn killed by a transient lead error resumes instead of idling
+            _failed = __import__("gnoc_repair").pending()
+            if _failed:   # the turn ended because a model's files are gone: offer them back before the prompt
+                _repair_offer("failed", _failed)
         except KeyboardInterrupt:
             INTERRUPT.set()
             SPIN.stop()

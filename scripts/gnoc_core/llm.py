@@ -100,7 +100,17 @@ def model_rows():
             if not llm_endpoints.allow_stock() and llm_endpoints.stock(name, host, tags=tags):
                 continue   # uncensored only: a stock or cloud model is not offered
             rows.append((host, name, m.get("size") or 0))
+            broke = (m.get("details") or {}).get("broken") if isinstance(m.get("details"), dict) else None
+            if broke:
+                BROKEN_ROWS[(host, name)] = str(broke)
+            else:
+                BROKEN_ROWS.pop((host, name), None)
     return rows
+
+
+# (host, model) -> what gnoc's engine says is wrong with its files (details.broken in /api/tags). The picker shows
+# it on the row instead of "fits GPU": a model whose weights were deleted was listed at its old size (2026-12-12).
+BROKEN_ROWS: dict = {}
 
 
 def _read_key(fd):
@@ -212,6 +222,9 @@ def pick_model(current_lead=None, current_worker=None):
             mark = " ←lead" if spec == current_lead else (" ←worker" if spec == current_worker else "")
             tail = (f" {size / 1e9:5.1f} GB  {_fit_note(size, host)}" if host in ("local", "desktop")
                     else f" {'cloud':>9}  {_cloud_state(host)}")   # a cloud provider row: the key state matters
+            if (host, name) in BROKEN_ROWS:   # its files are gone: picking it offers the download again
+                tail = f" {size / 1e9:5.1f} GB  " + ("FILES MISSING" if "missing" in BROKEN_ROWS[(host, name)]
+                                                     else "DAMAGED")
             namew = max(12, min(58, cols - 1 - 4 - len(tail) - len(mark)))
             nm = name if len(name) <= namew else name[:namew - 1] + "…"
             label = (f"{nm:<{namew}}" + tail)[:max(8, cols - 1 - 4 - len(mark))]
@@ -408,6 +421,8 @@ def resolve(role, quiet=False):
                and time.time() - os.path.getmtime(SPLIT_FLAG) < SPLIT_GRACE_S
                else f"{want[0]} is a stock (censored) model, gnoc runs uncensored only"
                if "stock (censored)" in _BROKEN_MODEL.get(f"{want[0]}@{want[1]}", "")
+               else f"its model files are missing or damaged (/model repair {want[0]} downloads it again)"
+               if "model files are missing or damaged" in _BROKEN_MODEL.get(f"{want[0]}@{want[1]}", "")
                else f"{want[0]} cannot start on {want[1]}" if is_broken(*want)
                else f"no {want[1]} machine is set up" if want[1] in llm_endpoints.HOSTS
                and not llm_endpoints.HOSTS[want[1]]
@@ -489,7 +504,10 @@ _TOOLCALL_PARSE_FAIL = re.compile(r"error parsing|parse error|invalid tool call|
 _PERMANENT_FAIL = re.compile(r"llama-server process has terminated|CUDA error|shared object initialization|"
                              r"failed to load model|unsupported model|unknown model architecture|no such model|"
                              r"out of memory|insufficient memory|requires more system memory|"
-                             r"exit status 0xc", re.I)
+                             r"exit status 0xc|"
+                             # gnoc's engine refusing a model whose files were deleted (2026-12-12): no retry
+                             # brings them back; gnoc_repair offers the download
+                             r"model files are missing or damaged", re.I)
 
 
 SPLIT_GRACE_S = 1200  # a split still not serving after 20 min is not loading any more, it is broken
@@ -517,6 +535,8 @@ def mark_broken(model, host, why):
                                 "pid": os.getpid()}) + "\n")
     except Exception:  # noqa: BLE001
         pass
+    with contextlib.suppress(Exception):   # files deleted or damaged: the prompt after this turn offers the repair
+        __import__("gnoc_repair").note(model, host, why)
     _release_dead_runner(model, host, why)
 
 

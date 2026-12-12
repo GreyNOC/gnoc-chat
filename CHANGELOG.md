@@ -5,6 +5,24 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Deleted or damaged model files
+
+- gnoc's engine (1.5.0) checks each stored model against what its manifest recorded: a missing file, a missing
+  part of a split model, a size that differs from the download, a file that is no longer a GGUF. `/api/tags`
+  marks such a model (`details.broken`), and a load refuses it with "model files are missing or damaged" (HTTP
+  410) before the memory check. Before, deleted weights were refused for memory at their old size, or failed in
+  llama-server.
+- `gnoc engine check [--deep]` and `gnoc engine repair <model>|--all [--deep]`, with `GET /api/gnoc/check` and
+  `POST /api/gnoc/repair` behind them. A repair erases only the store's own bad files (never outside its blobs
+  folder, and a link is removed, never what it points to). It downloads the recorded source again under the
+  same name and parameters, and points aliases of the same files at it. An Ollama-adopted model is linked back
+  from Ollama's store when Ollama still has it. A manifest now keeps each file's size.
+- gnoc chat names a lead or worker whose files are broken (or that was never downloaded, when its name says
+  where from) at start, after `/model` picks one, and after a turn fails on one, and asks "Erase what is left
+  and download it again? [Y/n]". A "no" at start holds for a day. Local-only mode never downloads; it names the
+  command. `/model repair [name|lead|worker|all]` is typed-only. The picker shows FILES MISSING / DAMAGED, and a
+  repaired model is used again on the next turn instead of the fallback.
+
 ### Folders, files, and this computer's screen
 
 - New `make_dir` tool: make an empty folder, with any missing parents, inside the working repo, the workspace

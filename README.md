@@ -156,6 +156,14 @@ models, `gnoc engine unload <model>` frees one's memory, `gnoc engine logs` show
 `/v1/embeddings`), from an embedding model or from a chat model.
 A gated Hugging Face repo needs `HF_TOKEN` set.
 
+**Deleted or damaged model files.** If a model's files are deleted from the models folder, or a download
+was cut short, `gnoc engine list` marks it BROKEN and `gnoc engine check` names what is missing
+(`--deep` also compares every byte with its checksum). `gnoc engine repair <model>` (or `--all`) erases what is
+left of it and downloads it again from where it came, under the same name and settings. gnoc chat does
+this for you: at start, and when a message fails because a model's files are gone, it names the model and
+asks "Erase what is left and download it again? [Y/n]". `/model repair [name|lead|worker|all]` does it on
+request. In local-only mode it never downloads on its own; it tells you the command.
+
 **Already use Ollama?** The first start uses it as it is. `/setup` (a model on this computer) offers
 gnoc's engine beside it:
 the engine starts at `127.0.0.1:11439`, adopts the models Ollama already downloaded (hard links, no

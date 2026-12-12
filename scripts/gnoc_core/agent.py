@@ -1795,7 +1795,9 @@ class Agent:
                                 say(red("  ⎿  ") + T.byellow(f"{dead_model}@{dead_host} cannot start")
                                     + dim(f"  ({str(err)[:70]})"))
                                 say(red("     ") + yellow("the next turn picks another model")
-                                    + dim("; fix: gnoc models use lead <a model that loads>"))
+                                    + dim("; its files are gone, and the prompt below offers them back"
+                                          if "model files are missing or damaged" in str(err)
+                                          else "; fix: gnoc models use lead <a model that loads>"))
                             raise err
                     if m is None:
                         if permanent:
@@ -1811,7 +1813,9 @@ class Agent:
                                                      + ("cannot start" if permanent else "failed twice"))
                             + dim(f"  ({str(err)[:70]})"))
                         say(red("     ") + yellow(f"this chat is now on the smaller {model}@{host}")
-                            + dim(f"; fix: gnoc models use lead <a model that loads>  (gnoc models {dead_host})"
+                            + dim("; its files are gone, and the prompt after this answer offers them back"
+                                  if "model files are missing or damaged" in str(err)
+                                  else f"; fix: gnoc models use lead <a model that loads>  (gnoc models {dead_host})"
                                   if permanent else "; gnoc gpus to check the desktop, it is retried in 2 min"))
                         # Said here, so tell resolve() it has been said: otherwise it announced the same drop a
                         # second time on the next turn (review 2026-10-22, "announced once" was false).
