@@ -78,8 +78,24 @@ def _keep_recent(d, keep=KEEP_SHOTS):
 
 def _probe(target):
     if target == "local":
-        out = subprocess.run([gnoc_compat.BASH, "-s"], input=gnoc_link.PROBE, capture_output=True, text=True).stdout
-        return json.loads(out.strip().splitlines()[-1])
+        # A probe that hangs (a wedged session, a shell waiting on something) used to hang the whole desktop tool
+        # with no timeout at all; an empty or non-JSON answer raised a bare IndexError/ValueError the tool could
+        # not explain. Both are a clean RuntimeError now, which t_desktop reports as a desktop failure.
+        try:
+            r = subprocess.run([gnoc_compat.BASH, "-s"], input=gnoc_link.PROBE, capture_output=True, text=True,
+                               timeout=15)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("the desktop probe did not answer in 15s (is the desktop session wedged?)") from None
+        lines = (r.stdout or "").strip().splitlines()
+        if not lines:
+            raise RuntimeError("the desktop probe printed nothing (is a desktop session logged in?)")
+        try:
+            probe = json.loads(lines[-1])
+        except ValueError:
+            raise RuntimeError(f"the desktop probe returned unreadable output: {lines[-1][:160]}") from None
+        if not isinstance(probe, dict):
+            raise RuntimeError("the desktop probe returned no session record")
+        return probe
     link = gnoc_link.load().get(target)
     if not link:
         raise KeyError(f"no linked machine {target!r} (gnoc link list)")

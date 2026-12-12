@@ -38,7 +38,11 @@ commands (ss, ip, lsof, systemctl status, journalctl, ufw status) also run witho
 showed: never name a port, service, process, user or finding that no tool output contains, and when a check needs
 root, give them the exact command to run. Recommending a fix is not applying it: change firewall rules, services or
 system config only when the user asks for that change.
-
+WORKING THIS COMPUTER: make_dir creates a folder and write_file creates a file inside the working repo, the
+workspace or Downloads; to work somewhere else, change_dir to the existing parent first, then use a relative
+name. The desktop tool sees and drives this computer's real GUI (Linux and Windows): request control with a
+reason, look first, then act. A password, login, payment or admin prompt refuses input, and the user does that
+step themselves. Use bash for commands and files; desktop is for GUI apps that have no command line.
 """
 
 # The user's own website, when this machine has one configured (gnoc_site: GNOC_SITE_DIR and its .env PUBLIC_URL).

@@ -273,17 +273,21 @@ def _write_refusal(p, content=None, whole_file=False):
     # .claude/hooks/, settings and reports/submitted/ were writable (QAQC 2026-11-19). The harness can also work
     # in another repo (--repo, a collaborator project): a session rooted there once wrote
     # reports/submitted/x/report.md through this hole.
+    def as_posix(x):
+        # The protected-name regexes are written with "/". On Windows os.path.relpath returns "\", so every
+        # check below silently missed and a write into .git/ or reports/submitted/ passed (QAQC 2026-12-11).
+        return str(x).replace("\\", "/")
     rels = []
     for base in (STATE.ws, os.path.realpath(root())):
         if p.startswith(base + os.sep):
-            rels.append(os.path.relpath(p, base))
+            rels.append(as_posix(os.path.relpath(p, base)))
     rel = rels[0] if rels else ""
-    if any(WRITE_DENY.search(x) for x in rels) or "/.git/" in p + "/":
+    if any(WRITE_DENY.search(x) for x in rels) or "/.git/" in as_posix(p) + "/":
         return "refused: that path is protected (submitted reports, hooks, settings, .git, salvage)"
-    if _GNOC_OWN.search(p):
+    if _GNOC_OWN.search(as_posix(p)):
         return ("refused: that is gnoc's own hook or trust file; the user edits it by hand (a hook runs on every "
                 "tool call, and the trust list decides which repo hooks run)")
-    if _GNOC_SKILLS.search(p):
+    if _GNOC_SKILLS.search(as_posix(p)):
         return ("refused: skills are saved only through propose_skill and the user's /skills review, and the "
                 "trust list only by their /skills trust")
     try:   # the plugins folder (GNOC_HOME may move it, so it is resolved, not matched by name): see gnoc_plugins

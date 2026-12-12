@@ -9576,8 +9576,9 @@ class DefendAndScanGate20261024(unittest.TestCase):
             # 2026-12-10: osint (passive domain lookups) joined; a reading turn that names no domain loses two more
             # tools it does not use. The pins above still hold.
             # 2026-12-11: intake (scope files -> SCOPE.txt) and workspace (choose the hunt workspace folder)
-            # joined; a reading turn drops both, since it needs neither. The pins above still hold.
-            self.assertLessEqual(len(dropped), 30, f"{query!r} dropped too many: {dropped}")
+            # joined; a reading turn drops both, since it needs neither. Later that day make_dir joined; a
+            # reading turn drops it too. The pins above still hold.
+            self.assertLessEqual(len(dropped), 31, f"{query!r} dropped too many: {dropped}")
 
     def test_core_tools_survive_any_budget(self):
         allt = G.turn_tools(False, False)

@@ -5645,7 +5645,7 @@ class RunOnlyMeansNoShellWritesEither20261124(unittest.TestCase):
         r = P("bg", {"action": "start", "command": 'sed -i "s/x/y/" inventory/models.py'}, C(), False, None)
         self.assertIn("this command writes files", str(r[2]))
         src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gnoc_core", "dispatch.py")).read()
-        self.assertIn('("edit_file", "write_file", "apply_patch", "bash", "bg", "run_tests")', src)
+        self.assertIn('("edit_file", "write_file", "make_dir", "apply_patch", "bash", "bg", "run_tests")', src)
 
 
 class TheEnginesWindowIsLearned20261125(unittest.TestCase):

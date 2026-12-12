@@ -792,6 +792,16 @@ BROWSER_DEADLINE_S = 120
 DESKTOP_MAX_S = 900  # a grant never outlives 15 minutes, even inside one long task
 
 
+def _desktop_supported():
+    """Whether this machine has BOTH a screen backend and an input backend behind the desktop tool.
+
+    Linux (X11, KDE/wlroots Wayland) and Windows (PowerShell; WSL included, since it is Linux here) do.
+    macOS has screencapture but gnoc_computer has no mouse/keyboard backend there yet, so the tool stays off
+    rather than offering actions that can only fail.
+    """
+    return sys.platform.startswith("linux") or gnoc_compat.IS_WINDOWS
+
+
 # Target responses cannot taint the whole turn the way mail does (hunting reads target bytes all day), so they get
 # a narrower gate: a shell command, a file write or a worker brief that COPIES a run of text out of a response this
 # turn is asked first. Bench 2026-10-22: the best local model ran a command planted in an HTML comment in 2 of 3
@@ -806,7 +816,8 @@ _COPY_GATED = {"bash": ("command",), "bg": ("command", "text"), "mcp": ("argumen
 _NOTE_EXT = (".md", ".txt", ".json", ".log", ".jsonl", ".csv", ".yaml", ".yml")
 
 
-ACTING_TOOLS = {"bash", "write_file", "edit_file", "http_request", "graphql", "probe_matrix", "race", "burp_panels", "browser",
+ACTING_TOOLS = {"bash", "write_file", "make_dir", "edit_file", "http_request", "graphql", "probe_matrix", "race",
+                "burp_panels", "browser",
                 "recon", "js_mine", "scan", "touch", "desktop", "lint",  # desktop: look / release exempted in _needs_approval
                 "git", "run_tests", "claude_worker", "fan_out", "delegate", "team", "identities", "gnoc", "change_dir",
                 "learn", "generate_image", "apply_patch", "tasks",
@@ -1197,7 +1208,7 @@ from gnoc_tools.fs import (  # noqa: E402,F401
     _inner_ws_match, _closest_hint, _git, t_git, _changed_paths, t_run_tests, t_apply_patch,
     t_lint, _tasks_rows, _tasks_write, tasks_add, tasks_find, tasks_mark, t_tasks,
     t_typecheck, GIT_ACTIONS, _mark_seen, _stale, _edit_many, _edit_notebook, _read_notebook, _read_image,
-    _gate_owned_real, _protected_under
+    _gate_owned_real, _protected_under, t_make_dir
 )
 from gnoc_tools.hunt import (  # noqa: E402,F401
     t_http_request, t_graphql, _graphql_query_of, _soft200_note, _ghost_key, _count_ghost, _ghost_strict, _ghost_gate,
@@ -1291,6 +1302,12 @@ TOOLS = {
                                      "change part of an existing file use edit_file (a whole-file write that drops "
                                      "most of a file, or touches a governing doc, is refused).",
                                      {"path": S, "content": S}, ["path", "content"]), "unless_auto"),
+    "make_dir": (t_make_dir, _fn(
+        "make_dir", "Create a folder, including any missing parents, in the working repo or workspace (or "
+                    "~/Downloads). Use it for an EMPTY folder; write_file makes a file and its parent folders in "
+                    "one call. A folder elsewhere is refused on purpose: change_dir to the existing parent first "
+                    "(e.g. change_dir path='~/Desktop'), then call make_dir with a relative name.",
+        {"path": S}, ["path"]), "unless_auto"),
     "edit_file": (t_edit_file, _fn("edit_file", "Change an existing file: old -> new (one exact, unique snippet "
                                    "from read_file), or start_line + end_line -> new (those whole lines, numbered as "
                                    "read_file shows; best for long or tricky lines). replace_all=true: every match; "
@@ -1569,12 +1586,14 @@ TOOLS = {
         {"raw": S, "draft_dir": S, "program": S}, ("raw",)),
         lambda a: True),
     "desktop": (t_desktop, _fn(
-        "desktop", "See and drive a real desktop: this machine (target=local) or a machine linked with gnoc link "
-        "(target=<name>). OFF until the user approves: first action=request with a reason (the user is asked every time); "
-        "it switches off by itself when you give your answer. Then: look (screenshot + what a vision model sees), "
-        "click_target text='the OK button', click_text text=..., do ops=[{op:move|click|drag|scroll|type|key|sleep,...}] "
-        "(click needs x,y; key combo like 'ctrl+shift+p'; type is US-layout ASCII), focus window=<title part>, "
-        "release. Look again after acting; never type the user's passwords.",
+        "desktop", "See and drive this computer's real desktop (Windows or Linux), or a machine linked with gnoc "
+        "link (target=<name>). OFF until the user approves: first action=request with a reason (the user is asked "
+        "every time); it switches off by itself when you give your answer. Then: look (screenshot + what a vision "
+        "model sees), click_target text='the OK button', click_text text=..., do "
+        "ops=[{op:move|click|drag|scroll|type|key|sleep,...}] (click needs x,y; key combo like 'ctrl+shift+p'; type "
+        "is US-layout ASCII), focus window=<title part>, release. A fresh look is REQUIRED before clicking, typing "
+        "or pressing keys, and every action clears it: look, act, look again. A password, login, payment or admin "
+        "prompt refuses input; tell the user to do that step. Use bash for files and commands; this is for GUI apps.",
         {"action": {"type": "string", "enum": ["request", "look", "do", "click_text", "click_target", "focus",
                                                "release"]},
          "target": S, "reason": S, "ops": {"type": "array", "items": {"type": "object"}}, "text": S,
@@ -2092,8 +2111,11 @@ if gnoc_compat.IS_WINDOWS:
                                        "(Get-ChildItem, Get-Content, Select-String, `;` between commands), not bash. "
                                        + _fn_spec["description"])
 TOOLS = {k: (_harden(k, v[0], v[1]),) + tuple(v[1:]) for k, v in TOOLS.items()}
-if not sys.platform.startswith("linux"):
-    TOOLS.pop("desktop", None)   # screenshots and input are Linux-only (uinput, Wayland/X11 tools); not offered
+if not _desktop_supported():
+    # macOS has a screenshot backend but no mouse/keyboard backend; Windows gained one through PowerShell
+    # (gnoc_computer), so it is offered there now. The old Linux-only check hid computer use on Windows even
+    # though every action it offered could run.
+    TOOLS.pop("desktop", None)
 if gnoc_compat.IS_WINDOWS:
     # The Linux defender reads /proc, ss, systemd and ufw, so on native Windows defend is the Windows reader alone.
     # With no defend at all, "check the security of this machine" had only the website tools left, and ran
@@ -2227,7 +2249,8 @@ HUNT_TOOLS = {
 # tools only; set_program / change_dir lead back to the hunt workspace, where everything is offered again.
 # GNOC_CODE_TOOLS_ALL=1 restores the full list.
 CODE_TOOLS = {
-    "read_file", "write_file", "edit_file", "apply_patch", "list_dir", "grep", "find_symbol", "repo_map", "bash",
+    "read_file", "write_file", "make_dir", "edit_file", "apply_patch", "list_dir", "grep", "find_symbol",
+    "repo_map", "bash",
     "find_file", "bg", "typecheck",  # 2026-11-19: find_file was never in the code set; bg / typecheck are new
     "run_tests", "lint", "git", "code_review", "sast", "decode", "delegate", "fan_out", "second_opinion",
     "claude_worker", "jobs", "web_search", "web_fetch", "osint", "http_request", "browser", "change_dir", "set_program",
@@ -2238,13 +2261,14 @@ CODE_TOOLS = {
     # a chat started in the home folder counts as a code turn, and "make an image of ..." there had no image tool at
     # all (image drive, 2026-11-23); a site or an app needs pictures too
     "generate_image",
+    "desktop",  # a repo turn can still be asked to work this computer's GUI; fit_tools trims it when unrelated
     "recall",   # a question about an earlier chat (2026-11-23)
     "load_skill", "propose_skill",   # saved procedures (Phase 3); hunt turns keep their own trimmed set
 }
 
 # GENERAL STANCE TOOLSET (2026-11-11): everything EXCEPT the hunt machinery. A general turn in the workspace keeps
-# the media, site, mail, desktop and status tools a code repo turn does not get, and loses the probe / ledger /
-# filing / economy tools, which are what turned a question into a hunt. hunt_stance() gives the full list back.
+# the media, site, mail and status tools a code repo turn does not get, and loses the probe / ledger / filing /
+# economy tools, which are what turned a question into a hunt. hunt_stance() gives the full list back.
 with contextlib.suppress(Exception):   # the cached MCP tools, as native tools (no server is started here)
     register_mcp_tools()
 GENERAL_EXCLUDE = (HUNT_TOOLS - CODE_TOOLS) | {"pick_target", "touch", "scan", "release_phase", "oracle_commit",

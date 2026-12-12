@@ -89,6 +89,12 @@ _THIS_MACHINE = re.compile(r"\b(?:this|my|our|the\s+local)\s+(?:own\s+)?(?:machi
 _SITE_WORDS = re.compile(r"\b(?:site|website|web\s*site|web\s*app|dashboard|prod(?:uction)?)\b|\bsite_\w+", re.I)
 SITE_TOOLS = ("site_status", "site_redteam")
 
+# A GUI request is answered by the desktop tool, but a code-repo turn only offers CODE_TOOLS and the schema
+# budget can trim what is not pinned. These words say the user wants the screen, not another file read.
+_DESKTOP_INTENT = re.compile(r"\b(?:screenshot|screen|mouse|keyboard|click|double[- ]click|right[- ]click|"
+                             r"window|gui|app\s+launcher|open\s+(?:the\s+)?(?:browser|firefox|chrome|app|application))\b",
+                             re.I)
+
 
 def about_this_machine(text):
     """True when the message is about the computer gnoc runs on and does not name the website."""
@@ -117,6 +123,9 @@ def redteam_checks(text):
 
 def _turn_core(user_text, hunting=False, in_code=False):
     base = _turn_core_base(user_text, hunting, in_code)
+    if not hunting and (about_this_machine(user_text) or _DESKTOP_INTENT.search(str(user_text or ""))):
+        # the screen/mouse/keyboard tool must survive a tight code-repo budget when that is what was asked for
+        base = tuple(dict.fromkeys(tuple(base or ()) + ("desktop",)))
     _exact = ""
     with __import__("contextlib").suppress(Exception):
         _exact = (__import__("gnoc_draw").plan(user_text or "")   # a chart or an exact shape ("plot my coffee ...")

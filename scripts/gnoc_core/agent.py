@@ -2316,7 +2316,8 @@ class Agent:
                     # to the slice: add turn_start, or the assistant call is sliced away.
                     _abs = turn_start + _i
                     _last = next((x for x in reversed(msgs[turn_start:_abs]) if x.get("role") == "assistant"), {})
-                    if any(((c.get("function") or {}).get("name")) in ("write_file", "edit_file", "apply_patch")
+                    if any(((c.get("function") or {}).get("name")) in ("write_file", "make_dir", "edit_file",
+                                                                           "apply_patch")
                            for c in (_last.get("tool_calls") or [])):
                         _held.append(str(hm.get("content") or "")[:80])
                 if _held and not state.get("edited") and not state.get("held_claim_noted") and _re.search(
@@ -2348,7 +2349,8 @@ class Agent:
                             _fn = (_c.get("function") or {})
                             _nm, _ar = _fn.get("name"), _fn.get("arguments")
                             _cmd = str((_ar or {}).get("command") or "") if isinstance(_ar, dict) else str(_ar or "")
-                            if _nm in ("write_file", "edit_file", "apply_patch", "generate_image", "touch") or (
+                            if _nm in ("write_file", "make_dir", "edit_file", "apply_patch", "generate_image",
+                                       "touch") or (
                                     _nm in ("bash", "bg") and _re.search(
                                         r">|\btee\b|\bcp\b|\bmv\b|\bcurl\b[^|]*\s-[oO]|\bwget\b|\bconvert\b|"
                                         r"\bpython3?\s|\btouch\b|\bmkdir\b", _cmd)):
@@ -3279,8 +3281,8 @@ class Agent:
                                 "exactly what is waiting on them and why. Do not end on a heading or an "
                                 "announcement: end on what you found and did.")
                     elif not (effective_mode(self.ctx, own_text) in ("swe", "review", "design")
-                              or set(state.get("tools_used") or ()) & {"edit_file", "write_file", "apply_patch",
-                                                                      "run_tests", "lint", "typecheck"}):
+                              or set(state.get("tools_used") or ()) & {"edit_file", "write_file", "make_dir",
+                                                                      "apply_patch", "run_tests", "lint", "typecheck"}):
                         # not code work: "make the edits with edit_file, then run_tests" sent an onion-service
                         # question off reading a bug-bounty chain file that did not exist (2026-11-20 drive)
                         push = ("You laid out a plan but have not carried it out. Do not stop at a plan: do it NOW in "

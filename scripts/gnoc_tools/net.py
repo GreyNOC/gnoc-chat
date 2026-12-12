@@ -1,6 +1,7 @@
 """HTTP/probe/race/browser tools and the scoped sender."""
 import os
 import re
+import time
 
 from gnoc_core.runtime import bind
 
@@ -1416,7 +1417,67 @@ def grant_desktop(ctx, target, reason):
 
 def revoke_desktop(ctx):
     g = ctx.s.pop("_desktop", None) or {}
+    ctx.s.pop("_screen_look", None)
+    ctx.s.pop("_screen_sensitive", None)
     return sorted(g)
+
+
+# A look is evidence about the screen at one moment. Input after a stale look would be blind typing/clicking
+# (the window may have changed), and a sensitive prompt may have appeared since. Two minutes is short enough
+# that an action follows the look it was based on, and long enough for a screenshot plus a vision-model call.
+SCREEN_LOOK_MAX_S = 120
+
+
+def _screen_ready(ctx, target):
+    """'' when a fresh look of `target` says the screen is safe to act on, else the refusal."""
+    if ctx.s.get("_screen_sensitive"):
+        # Checked before freshness on purpose: a sensitive flag stays true until a clean look replaces it, so a
+        # stale look can never be the thing that turns a password prompt back into an allowed action.
+        return ("refused: the last look showed a password, login, payment or admin prompt; the user handles that "
+                "themselves. Ask them to finish that step, then look again.")
+    st = ctx.s.get("_screen_look")
+    st = st if isinstance(st, dict) else {}
+    try:
+        seen = float(st.get("ts") or 0)
+    except (TypeError, ValueError):
+        seen = 0.0
+    if st.get("target") != target or not seen or time.time() - seen > SCREEN_LOOK_MAX_S:
+        return (f"refused: look at {target}'s screen first (desktop action=look); input is allowed only from a "
+                f"fresh look (within {SCREEN_LOOK_MAX_S}s), and every action clears it. Do not ask the user to "
+                "approve a blind click or keystroke.")
+    return ""
+
+
+def _screen_shot(ctx):
+    """The screenshot the current look was taken from, or None (a resumed session may hold an old shape)."""
+    st = ctx.s.get("_screen_look")
+    return st.get("shot") if isinstance(st, dict) else None
+
+
+def _screen_looked(ctx, target, sensitive, shot=None):
+    """Record a successful look: what it saw, whether it is safe to act on, and the screenshot it is based on."""
+    ctx.s["_screen_look"] = {"target": target, "ts": time.time(), "shot": shot}
+    ctx.s["_screen_sensitive"] = bool(sensitive)
+
+
+def _screen_used(ctx):
+    """A click/keystroke/focus makes the last look stale: the next action must look again."""
+    ctx.s.pop("_screen_look", None)
+    ctx.s.pop("_screen_sensitive", None)
+
+
+def _screen_stale(ctx):
+    """A refusal or a failed action invalidates the look but keeps a sensitive flag: only a clean look clears it."""
+    ctx.s.pop("_screen_look", None)
+
+
+def _screen_log(ctx, action, detail, shot=None):
+    """One line in the per-session computer log. Logging never costs the action (the log is evidence, not a gate)."""
+    try:
+        import gnoc_computer
+        gnoc_computer.log_step(ctx.s.get("sid"), action, detail, shot)
+    except Exception:  # noqa: BLE001 - a full disk or a missing module must not stop the desktop action
+        return
 
 
 def t_desktop(ctx, action="look", target="local", reason="", ops=None, text=None, occurrence=1, window=None):
@@ -1429,49 +1490,65 @@ def t_desktop(ctx, action="look", target="local", reason="", ops=None, text=None
     target = (target or "local").strip()
     g = desktop_grants(ctx)
     if action == "request":
-        return (f"granted: you control {target}'s screen, mouse and keyboard for this task only (it switches off "
-                "when you answer). Start with action=look." if target in g else
-                f"not granted for {target}")
+        if target in g:
+            return (f"granted: you control {target}'s screen, mouse and keyboard for this task only (it switches "
+                    "off when you answer). Start with action=look.")
+        return f"not granted for {target}"
     if action == "release":
         g.pop(target, None)
+        _screen_used(ctx)
+        _screen_log(ctx, "release", target)
         return f"control of {target} released"
     if target not in g:
         return (f"no control of {target}: call desktop action=request target={target} reason=<why you need the "
                 "screen/mouse/keyboard>; the user approves it, and it ends with this task")
     try:
         if action == "look":
+            # A failed screenshot must not leave an older look looking fresh to the next action.
+            ctx.s.pop("_screen_look", None)
+            ctx.s.pop("_screen_sensitive", None)
             png, size = gnoc_desktop.shot(target)
-            out = gnoc_desktop.summary(target, png, size, gnoc_desktop.read(png) if gnoc_desktop.ocr_available()
-                                       else [], gnoc_desktop.windows(target))
+            lines = gnoc_desktop.read(png) if gnoc_desktop.ocr_available() else []
+            out = gnoc_desktop.summary(target, png, size, lines, gnoc_desktop.windows(target))
             # SEEING through a local vision model (computer use, 2026-11-23): the lead is text-only and OCR needs
-            # tesseract, which most computers do not have. What the screen SAYS is untrusted text.
+            # tesseract, which most computers do not have. What the screen SAYS is untrusted text. OCR is also a
+            # second, local check for a sensitive prompt when the vision model is absent or wrong.
+            import gnoc_computer
+            sensitive = bool(lines) and gnoc_computer.sensitive("\n".join(line.get("text", "") for line in lines))
             try:
                 import gnoc_comms
-                import gnoc_computer
                 if gnoc_computer.vision_model():
                     _m, seen = gnoc_computer.look(png)
-                    ctx.s["_screen_sensitive"] = gnoc_computer.sensitive(seen)
+                    sensitive = sensitive or gnoc_computer.sensitive(seen)
                     out += "\n" + gnoc_comms.untrusted(f"what the screen shows ({_m})", seen)
-                    if ctx.s["_screen_sensitive"]:
+                    if sensitive:
                         out += ("\n!! a password, login, payment or admin prompt is on the screen: do not type or "
                                 "click in it; tell the user to handle it themselves, then look again.")
             except Exception as e:  # noqa: BLE001 - the screenshot and OCR still stand
                 out += f"\n(vision unavailable: {e})"
+            _screen_looked(ctx, target, sensitive, png)
+            _screen_log(ctx, "look", f"{target} {size[0]}x{size[1]}", png)
             return out
         if action == "click_target":
             # click what is DESCRIBED ("the OK button", "the address bar"): a vision model points at it
             import gnoc_computer
-            if ctx.s.get("_screen_sensitive"):
-                return ("refused: the last look showed a password, login, payment or admin prompt; the user handles "
-                        "that themselves. Look again once it is gone.")
             want = str(text or "").strip()
             if not want:
                 return "click_target needs text=<what to click, e.g. 'the OK button'>"
+            why = _screen_ready(ctx, target)
+            if why:
+                _screen_stale(ctx)
+                return why
             png, size = gnoc_desktop.shot(target)
             hit = gnoc_computer.locate(png, want)
             if not hit:
                 return f"{want!r} is not on {target}'s screen (action=look shows what is)"
-            res = gnoc_desktop.act(target, [{"op": "click", "x": hit[0], "y": hit[1]}], size)
+            shot = _screen_shot(ctx)
+            try:
+                res = gnoc_desktop.act(target, [{"op": "click", "x": hit[0], "y": hit[1]}], size)
+            finally:
+                _screen_used(ctx)
+                _screen_log(ctx, "click_target", f"{target}: {want[:120]} at {hit[0]},{hit[1]}", shot)
             return (f"clicked {want!r} at ({hit[0]},{hit[1]}) (box {hit[2]}): {json.dumps(res)}. Look again to "
                     "check it did what you meant.")
         if action == "do":
@@ -1488,29 +1565,67 @@ def t_desktop(ctx, action="look", target="local", reason="", ops=None, text=None
             for o in ops:
                 if o.get("op") == "type" and gnoc_secrets.find(str(o.get("text", ""))):
                     return "refused: that text carries one of the user's credentials; it is never typed by the bot"
-                if o.get("op") in ("type", "click", "key") and ctx.s.get("_screen_sensitive"):
-                    return ("refused: the last look showed a password, login, payment or admin prompt; the user "
-                            "handles that themselves. Look again once it is gone.")
-            return json.dumps(gnoc_desktop.act(target, ops))
+            why = _screen_ready(ctx, target)
+            if why:
+                _screen_stale(ctx)
+                return why
+            shot = _screen_shot(ctx)
+            try:
+                res = gnoc_desktop.act(target, ops)
+            finally:
+                _screen_used(ctx)
+                _screen_log(ctx, "do", f"{target}: {json.dumps(ops, default=str)[:400]}", shot)
+            return json.dumps(res)
         if action == "click_text":
             if not gnoc_desktop.ocr_available():
                 return "click_text needs OCR: sudo apt install tesseract-ocr (or click by coordinates with action=do)"
+            if not str(text or "").strip():
+                return "click_text needs text=<the visible label to click>"
+            why = _screen_ready(ctx, target)
+            if why:
+                _screen_stale(ctx)
+                return why
             png, size = gnoc_desktop.shot(target)
-            hit = gnoc_desktop.find_text(gnoc_desktop.read(png), text or "", int(occurrence or 1))
+            hit = gnoc_desktop.find_text(gnoc_desktop.read(png), text, int(occurrence or 1))
             if not hit:
                 return f"'{text}' is not on {target}'s screen (action=look shows what is)"
-            res = gnoc_desktop.act(target, [{"op": "click", "x": hit[0], "y": hit[1]}], size)
+            shot = _screen_shot(ctx)
+            try:
+                res = gnoc_desktop.act(target, [{"op": "click", "x": hit[0], "y": hit[1]}], size)
+            finally:
+                _screen_used(ctx)
+                _screen_log(ctx, "click_text", f"{target}: {str(text)[:120]} at {hit[0]},{hit[1]}", shot)
             return f"clicked '{text}' at ({hit[0]},{hit[1]}) in line {hit[2][:80]!r}: {json.dumps(res)}"
         if action == "focus":
             if target != "local":
                 return "focus by window title works on this machine (KDE); on a linked machine click the window"
+            try:
+                import gnoc_computer
+                if gnoc_computer.platform() in ("windows", "wsl", "mac"):
+                    return ("focus by window title is KDE-only; on this desktop click the window with action=do "
+                            "after looking")
+            except Exception:  # noqa: BLE001 - platform detection is a hint, not the gate
+                pass
+            why = _screen_ready(ctx, target)
+            if why:
+                _screen_stale(ctx)
+                return why
             import gnoc_kwin
-            w = gnoc_kwin.activate(window or "")
+            shot = _screen_shot(ctx)
+            try:
+                w = gnoc_kwin.activate(window or "")
+            finally:
+                _screen_used(ctx)
+                _screen_log(ctx, "focus", f"{target}: {str(window or '')[:120]}", shot)
             return f"focused {w}" if w else f"no window whose title contains {window!r}"
     except subprocess.TimeoutExpired as e:  # screenshot 40-90s, input 120s: the caps live in gnoc_desktop
+        _screen_stale(ctx)
+        _screen_log(ctx, "error", f"{target}: {action} timed out after {e.timeout}s")
         return (f"desktop {action} on {target} TIMED OUT after {e.timeout:.0f}s: the screen or input helper hung; "
                 "try action=look once more, or release and tell the user")
     except (KeyError, RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
+        _screen_stale(ctx)
+        _screen_log(ctx, "error", f"{target}: {action} failed: {type(e).__name__}: {e}")
         return f"desktop {action} on {target} failed: {type(e).__name__}: {e}"
     return "action is request, look, do, click_text, click_target, focus or release"
 

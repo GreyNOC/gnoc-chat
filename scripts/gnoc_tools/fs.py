@@ -150,6 +150,47 @@ def _outside_scope(path, listing=False):
             "(read-only commands run without asking).")
 
 
+def t_make_dir(ctx, path):
+    """Create an empty directory (and missing parents) inside the active repo, workspace or ~/Downloads.
+
+    write_file already creates a parent folder for a file, but not an empty folder: a user asking for one had to
+    fall back to bash, where it looked like an unrelated shell change. The same containment as write_file applies,
+    so a folder outside those roots is refused with the change_dir step that makes it reachable.
+    """
+    (
+        _gate_owned_real, _inside_ws, _rel, _rel_home, _sandbox_fence, _write_refusal, os, root,
+    ) = bind(
+        "_gate_owned_real", "_inside_ws", "_rel", "_rel_home", "_sandbox_fence", "_write_refusal", "os", "root",
+    )
+    raw = str(path or "").strip()
+    if not raw:
+        return "bad arguments: make_dir needs path=<directory to create>"
+    why = _sandbox_fence(ctx, raw, "make_dir")
+    if why:
+        return why
+    owned = _gate_owned_real(raw)
+    if owned:
+        return owned
+    p = _inside_ws(raw)
+    if not p:
+        return (f"refused: {raw} is outside the active repo ({_rel_home(root())}), the workspace and ~/Downloads. "
+                "To make a folder elsewhere, first change_dir to the existing parent (for example "
+                "change_dir path='~/Desktop'), then call make_dir with a relative name.")
+    why = _write_refusal(p)
+    if why:
+        return why
+    with _locked([p]):
+        if os.path.isdir(p):
+            return f"{_rel(p)} already exists (directory)"
+        if os.path.lexists(p):
+            return f"refused: {_rel(p)} already exists and is not a directory"
+        try:
+            os.makedirs(p, exist_ok=True)
+        except OSError as e:
+            return f"could not create directory {_rel(p)}: {e.strerror or e}"
+    return f"created directory {_rel(p)}"
+
+
 def t_read_file(ctx, path, offset=1, limit=250, question=""):
     (
         _binary_kind, _fence, _inside_ws, _is_foreign_bytes, _is_secret, _near_paths,

@@ -91,6 +91,21 @@ def _cases(G, scratch, prog):
             shutil.rmtree(root, ignore_errors=True)
 
     add("write_file", _refuse_governing_write, "refuse", "protected path")
+
+    def _make_dir_case():
+        """Create a folder in a throwaway root inside the workspace, then remove it: the QA must not litter."""
+        root = os.path.realpath(tempfile.mkdtemp(dir=WS, prefix=".qaqc-mkdir-"))
+        saved_root = G._ACTIVE_ROOT[0]
+        try:
+            G._ACTIVE_ROOT[0] = root
+            return f.t_make_dir(ctx, "empty/nested")
+        finally:
+            G._ACTIVE_ROOT[0] = saved_root
+            shutil.rmtree(root, ignore_errors=True)
+
+    add("make_dir", _make_dir_case, "ok", "creates an empty folder")
+    add("make_dir", lambda: f.t_make_dir(ctx, "/etc/qaqc-should-not-exist"), "refuse", "outside the repo")
+    add("make_dir", lambda: f.t_make_dir(ctx, "reports/submitted/qaqc"), "refuse", "protected path")
     add("edit_file", lambda: f.t_edit_file(ctx, "SPINE.md", "a", "b"), "refuse", "protected path")
     add("apply_patch", lambda: f.t_apply_patch(ctx, "not a patch"), "refuse")
 

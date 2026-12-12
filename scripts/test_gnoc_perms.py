@@ -92,10 +92,13 @@ class Allow(Base):
         P.add("allow", "edit(src/*)", repo=self.repo)
         self.assertTrue(P.allowed("edit_file", {"path": "src/a.py"}, self.repo))
         self.assertTrue(P.allowed("write_file", {"path": os.path.join(self.repo, "src/deep/b.py")}, self.repo))
+        self.assertTrue(P.allowed("make_dir", {"path": "src/new-folder"}, self.repo))
+        self.assertIsNone(P.allowed("make_dir", {"path": "other/new-folder"}, self.repo))
         self.assertIsNone(P.allowed("edit_file", {"path": "README.md"}, self.repo))
         self.assertIsNone(P.allowed("edit_file", {"path": "src/../../other/x.py"}, self.repo))
         P.add("allow", "edit", repo=self.repo)
         self.assertTrue(P.allowed("edit_file", {"path": "README.md"}, self.repo))
+        self.assertTrue(P.allowed("make_dir", {"path": "docs/new-folder"}, self.repo))
         self.assertIsNone(P.allowed("write_file", {"path": "/etc/hosts"}, self.repo))
         self.assertIsNone(P.allowed("write_file", {"path": "~/.bashrc"}, self.repo))
         patch = "--- a/src/a.py\n+++ b/src/a.py\n@@\n-x\n+y\n--- a/../escape.py\n+++ b/../escape.py\n"

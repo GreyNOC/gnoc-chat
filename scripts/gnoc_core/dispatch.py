@@ -737,7 +737,7 @@ def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
                 "not run: this command writes files, and the user asked " + ("only to run them" if _only_ran(s) else
                 "a question") + ". Nothing may change this turn, by any tool. Answer from what you have; change code "
                 "when the user asks for a change.")
-    if name in ("edit_file", "write_file", "apply_patch") and _only_ran(s):
+    if name in ("edit_file", "write_file", "make_dir", "apply_patch") and _only_ran(s):
         # "run the tests" came back red, and the lead "fixed" slug.js unasked (2026-11-20 SWE drive, w03#2)
         held_n = s["_runonly_holds"] = int(s.get("_runonly_holds") or 0) + 1
         if held_n >= 2:
@@ -745,7 +745,7 @@ def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
             # the same test five times in between, said "I have updated src/slug.js" (it had not) and ran to the
             # 420 s cap (SWE drive 2026-11-21). Every tool that keeps that loop going is off for this turn.
             off = s.setdefault("_turn_off", [])
-            for t in ("edit_file", "write_file", "apply_patch", "bash", "bg", "run_tests"):
+            for t in ("edit_file", "write_file", "make_dir", "apply_patch", "bash", "bg", "run_tests"):
                 if t not in off:
                     off.append(t)
             return (name, args,
@@ -756,13 +756,13 @@ def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
         return (name, args,
                 "not run: the user asked only to run them. Report what passed and what failed, and why; change code "
                 "when the user asks for a change.")
-    _scope = _only_scope(s) if name in ("edit_file", "write_file") else ""
+    _scope = _only_scope(s) if name in ("edit_file", "write_file", "make_dir") else ""
     if _scope and _scope not in os.path.basename(str(args.get("path") or "")).lower():
         # "fix only the pricing ones": pricing.py was fixed, then models.py and report.py too (SWE batch 1, c01#2)
         return (name, args,
                 f"not run: the user asked to fix ONLY the {_scope} ones, and {os.path.basename(str(args.get('path')))} is "
                 f"outside that. Leave it as it is; say in the answer what else still fails and that you left it.")
-    if name in ("edit_file", "write_file", "apply_patch") and _only_asked(s):
+    if name in ("edit_file", "write_file", "make_dir", "apply_patch") and _only_asked(s):
         # "what is wrong and how should remove() handle it?" is a question: the lead answered, then edited store.py
         # and "fixed" an unrelated bug as a bonus (2026-11-20 SWE drive). A question gets an answer; files change
         # when he asks for a change.

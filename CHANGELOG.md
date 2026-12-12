@@ -5,6 +5,21 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Folders, files, and this computer's screen
+
+- New `make_dir` tool: make an empty folder, with any missing parents, inside the working repo, the workspace
+  or Downloads. Outside those roots it names the `change_dir` step instead of widening the file-tool fence. It
+  is approval-gated like `write_file`, offered in code-repo turns, and covered by the existing `edit(...)`
+  permission rules.
+- `desktop` is now offered in code-repo chats and on Windows/WSL, where the PowerShell and X11/Wayland input
+  backends already existed. A request about this computer's screen, mouse or keyboard pins the tool through the
+  context budget. macOS keeps it off until a mouse/keyboard backend exists.
+- Desktop input is look-before-act: a fresh screenshot is required, every action clears it, and a password,
+  login, payment or admin prompt refuses input. Action logs are owner-only, redacted, and record the screenshot
+  the action was based on; a malformed session id cannot climb out of the computer-state folder.
+- Desktop QA: the local probe now has a 15-second timeout and explains an empty or malformed answer, and a
+  truncated PNG is a clean `ValueError` instead of a `struct.error`.
+
 ### Choose where the hunt workspace lives
 
 - "Set up the hunt workspace in Hunting on drive B", or `/workspace B:\Hunting`, makes that folder the hunt
