@@ -2778,7 +2778,8 @@ class LaunchDir(unittest.TestCase):
         # macOS resolves /etc to /private/etc before the check: launching there contained the chat to /private/etc
         for d in ("/private/etc", "/private/etc/ssh", "/System/Library", "/Library/Preferences", "/Users"):
             self.assertTrue(G._system_root(d), d)
-        for d in ("/Users/someone/project", "/private/var/folders/ab/T/gnoc-x", "/home/someone/project"):
+        # a real folder: macOS mounts /home under /System/Volumes/Data, so a made-up /home path is not one
+        for d in ("/Users/someone/project", "/private/var/folders/ab/T/gnoc-x", os.path.realpath(tempfile.mkdtemp())):
             self.assertFalse(G._system_root(d), d)
 
     def test_launching_inside_a_target_selects_that_program(self):
