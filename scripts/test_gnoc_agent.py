@@ -2774,6 +2774,13 @@ class LaunchDir(unittest.TestCase):
         self.assertNotEqual(G.launch_dir(home)[0], ws)
         self.assertEqual(G.launch_dir("/nonexistent-dir-xyz")[0], None)
 
+    def test_macos_system_dirs_are_system_roots_by_their_real_path(self):
+        # macOS resolves /etc to /private/etc before the check: launching there contained the chat to /private/etc
+        for d in ("/private/etc", "/private/etc/ssh", "/System/Library", "/Library/Preferences", "/Users"):
+            self.assertTrue(G._system_root(d), d)
+        for d in ("/Users/someone/project", "/private/var/folders/ab/T/gnoc-x", "/home/someone/project"):
+            self.assertFalse(G._system_root(d), d)
+
     def test_launching_inside_a_target_selects_that_program(self):
         ws = G.WS
         progs = [p for p in os.listdir(os.path.join(ws, "targets"))

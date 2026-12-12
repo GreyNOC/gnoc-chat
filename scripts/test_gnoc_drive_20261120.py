@@ -4868,7 +4868,8 @@ class ShellUndo20261123(unittest.TestCase):
         with mock.patch.object(G, "root", return_value=tmp), \
                 mock.patch.object(G, "_inside_ws", side_effect=lambda p: os.path.realpath(p)), \
                 mock.patch.object(G, "_write_refusal", return_value=""):
-            proc.t_bash(ctx, f"cd {tmp} && rm notes.txt && sed -i 's/22/2222/' conf.ini")
+            # -i.orig, not a bare -i: BSD sed (macOS) takes the word after -i as the backup suffix
+            proc.t_bash(ctx, f"cd {tmp} && rm notes.txt && sed -i.orig 's/22/2222/' conf.ini")
             self.assertFalse(os.path.exists(a))
             out = fs.undo(ctx, 2)
         self.assertEqual(open(a).read(), "keep me\n")
