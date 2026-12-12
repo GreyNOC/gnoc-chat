@@ -384,6 +384,18 @@ def help_text(width=None):
     return "\n".join(out)
 
 
+def intake_request(line):
+    """gnoc_scope_import.request for a line typed in the chat: files named on it, or, when it asks to set up the scope
+    and names none, the newest program's exports in the working folder, Downloads or Desktop."""
+    (
+        root,
+    ) = bind(
+        "root",
+    )
+    import gnoc_scope_import
+    return gnoc_scope_import.request(line, gnoc_scope_import.default_dirs(root()))
+
+
 def intake_then_hunt(agent, req):
     """The user handed over a program's scope files ("C:\\...\\scopes_for_x.csv C:\\...\\x.json please intake and begin
     hunting"): intake them, make the program active and, when the user said hunt, run the hunt loop, whose phases go
@@ -395,6 +407,7 @@ def intake_then_hunt(agent, req):
         "dim", "green", "red", "say", "t_intake",
     )
     files, hunt, _rest = req
+    say(dim("  intake from: " + ", ".join(files)))
     out = str(t_intake(agent.ctx, files))
     if out.startswith("not run"):
         say(red("  intake: " + out))
@@ -972,8 +985,8 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                     handle_slash(agent, one_shot, legacy)
                 finally:
                     agent._typed_line = None
-            elif __import__("gnoc_scope_import").request(one_shot):
-                intake_then_hunt(agent, __import__("gnoc_scope_import").request(one_shot))
+            elif intake_request(one_shot):
+                intake_then_hunt(agent, intake_request(one_shot))
             elif auto_hunt_request(one_shot):
                 prog, goal = auto_hunt_request(one_shot)
                 agent.hunt(prog or agent.ctx.program, goal)
@@ -1163,7 +1176,7 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                 + (pick if pick.startswith("@") else "@" + pick)
         # scope files handed over with "intake / hunt": spotted on the line as typed, before @-mentions append
         # the files' content to it
-        intake_req = None if line.startswith("/") else __import__("gnoc_scope_import").request(line)
+        intake_req = None if line.startswith("/") else intake_request(line)
         # @-mentions attach file content to GreyNOC's own message; slash commands never get expanded.
         if not line.startswith("/"):
             line = expand_mentions(line)

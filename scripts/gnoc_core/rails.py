@@ -18,6 +18,47 @@ _REPEAT_LIMIT_BY_TOOL = {"probe_matrix": 1, "sweep": 1, "race": 1}
 
 
 _SKIP_REPEAT = {"hunt_hypothesis", "hunt_chains", "hunt_edge", "jobs", "bot"}
+# Polling is why jobs / bot are exempt: a running job's answer changes between calls. An answer that does NOT change
+# is not polling. A 35B lead called jobs(tail='3') 55 times in one turn, every answer "no jobs yet", until the user
+# pressed Ctrl-C (Windows drive, 2026-12-11). The same poll with the same answer this many times is a loop.
+POLL_SAME_LIMIT = 3
+
+
+def note_poll_result(ctx, name, args, result):
+    """After an exempt polling call ran: count how many times in a row this exact call got this exact answer."""
+    s = getattr(ctx, "s", None)
+    if name not in _SKIP_REPEAT or not isinstance(s, dict):
+        return
+    import hashlib
+    import json
+    sig = name + json.dumps(args, sort_keys=True, default=str)
+    digest = hashlib.sha1(str(result).encode("utf-8", "replace")).hexdigest()
+    seen = s.setdefault("_poll_same", {})
+    last = seen.get(sig)
+    seen[sig] = [digest, (last[1] + 1) if last and last[0] == digest else 1]
+    if len(seen) > 200:
+        for k in list(seen)[:100]:
+            del seen[k]
+
+
+def _poll_note(ctx, name, args):
+    """Refuse an exempt polling call whose answer has not changed POLL_SAME_LIMIT times running."""
+    import json
+    s = getattr(ctx, "s", None)
+    if not isinstance(s, dict):
+        return None
+    got = (s.get("_poll_same") or {}).get(name + json.dumps(args, sort_keys=True, default=str))
+    if not got or got[1] < POLL_SAME_LIMIT:
+        return None
+    off = ""
+    if got[1] > POLL_SAME_LIMIT:
+        turn_off = s.setdefault("_turn_off", [])
+        if name not in turn_off:
+            turn_off.append(name)
+        off = f" {name} is switched off for the rest of this turn."
+    got[1] += 1
+    return (f"refused: {name} gave the same answer {POLL_SAME_LIMIT} times running; asking again will not change it. "
+            "Do the next step of the task with the tool that does it." + off)
 
 
 # Re-running the SAME verification after an edit is the WHOLE POINT of a fix loop, not a repeat: the repo
@@ -304,7 +345,7 @@ def _reset_turn_rails(s):
     # _verdict_tries joined 2026-11-19: it was never cleared, so "VERDICT_RETRIES per turn" lasted the session
     # _web_seen/_web_empty (2026-12-11): web_search and web_fetch repeats and empty searches, counted per turn
     for k in ("_turn_off", "_refusals", "_turn_calls", "_calls", "_near", "_near_hist", "_osc_told", "_verdict_tries",
-              "_web_seen", "_web_empty"):
+              "_web_seen", "_web_empty", "_poll_same"):
         s.pop(k, None)
 
 
@@ -341,7 +382,7 @@ def _repeat_note(ctx, name, args):
     # then 7 times in a row until the per-turn cap of 10, with the F3 accepted_example hint ignored each time.
     identical_add = name == "hunt_hypothesis" and str((args or {}).get("action", "add")).lower() == "add"
     if name in _SKIP_REPEAT and not identical_add:
-        return None
+        return _poll_note(ctx, name, args)
     if name == "generate_image" and str((args or {}).get("seed") or "").strip() in ("", "-1", "None"):
         # no seed = a new random picture each call: "four variations of an owl logo" IS four identical calls. The
         # repeat guard refused the 3rd and 4th, and the lead wandered off for 14 minutes (image batch 6). A cap

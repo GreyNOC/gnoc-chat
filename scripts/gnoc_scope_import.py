@@ -323,13 +323,61 @@ def scope_files(text):
     return [p for p, _ in _file_spans(str(text or "").split("\n\n[attached @", 1)[0])]
 
 
-def request(text):
+_SETUP_ASK = re.compile(r"\b(intake|in-take|import|ingest|load|set(?:ting)? ?up|move|moving|copy|put|bring)\b", re.I)
+_SCOPE_WORD = re.compile(r"\bscopes?\b|\btargets?\b", re.I)
+EXPORT_NAME = re.compile(r"^(?:scopes?_for_.+_at_\d{4}-.*\.csv|.+-\d{4}-\d{2}-\d{2}T[\d_]+Z?\.json)$", re.I)
+RECENT_DAYS = 7
+
+
+def recent_exports(dirs, days=RECENT_DAYS):
+    """The newest program's scope exports (its CSV and/or Burp JSON) downloaded in the last `days` days, looked for
+    at the top of each folder in `dirs`. One program only: the one whose export is newest."""
+    found = []
+    cutoff = time.time() - days * 86400
+    for d in dirs:
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for n in names:
+            p = os.path.join(d, n)
+            if EXPORT_NAME.match(n) and os.path.isfile(p) and os.path.getmtime(p) >= cutoff \
+                    and looks_like_scope_file(p):
+                found.append((os.path.getmtime(p), p))
+    if not found:
+        return []
+    found.sort(reverse=True)
+    handle = handle_from_files([found[0][1]])
+    out, kinds = [], set()
+    for _, p in found:
+        kind = os.path.splitext(p)[1].lower()
+        if handle_from_files([p]) == handle and kind not in kinds:
+            kinds.add(kind)
+            out.append(p)
+    return out
+
+
+def default_dirs(cwd=None):
+    home = os.path.expanduser("~")
+    return [d for d in (cwd or os.getcwd(), os.path.join(home, "Downloads"), os.path.join(home, "Desktop")) if d]
+
+
+def request(text, dirs=None):
     """(files, hunt_after, rest of the message) when a message hands over scope files to intake, else None.
-    'C:\\...\\scopes_for_x.csv C:\\...\\x.json please intake and begin hunting' -> (both files, True, ...)."""
+    'C:\\...\\scopes_for_x.csv C:\\...\\x.json please intake and begin hunting' -> (both files, True, ...).
+    A message that names no file but asks to set up or move the scope ("set up the targets folder and move the scope
+    there, then begin hunting", Windows drive 2026-12-11) takes the newest program's exports from the working
+    folder, Downloads or Desktop."""
     head = str(text or "").split("\n\n[attached @", 1)[0]
     found = _file_spans(head)
     if not found:
-        return None
+        if len(head) > 600 or not (_SETUP_ASK.search(head) and _SCOPE_WORD.search(head)) or "?" in head:
+            return None
+        files = recent_exports(dirs if dirs is not None else default_dirs())
+        if not files:
+            return None
+        rest = " ".join(head.split())
+        return files, bool(_HUNT_WORDS.search(rest)) and not _NOT_YET.search(rest), rest
     rest = head
     for a, b in sorted((sp for _, sp in found), reverse=True):
         rest = rest[:a] + " " + rest[b:]

@@ -201,9 +201,81 @@ class AChatMessageThatHandsOverScopeFiles(Workspace):
         from gnoc_core import cli
         src = inspect.getsource(cli.repl)
         self.assertLess(src.index("elif intake_req:"), src.index("elif auto_hunt_request(line):"))
-        self.assertLess(src.index('__import__("gnoc_scope_import").request(line)'), src.index("expand_mentions(line)"))
-        self.assertLess(src.index('__import__("gnoc_scope_import").request(one_shot)'),
-                        src.index("elif auto_hunt_request(one_shot):"))
+        self.assertLess(src.index("else intake_request(line)"), src.index("expand_mentions(line)"))
+        self.assertLess(src.index("elif intake_request(one_shot):"), src.index("elif auto_hunt_request(one_shot):"))
+
+
+class AMessageThatNamesNoFile(Workspace):
+    """Second Windows drive: "please begin by setting up the /targets folder and moving the scope their, then begin
+    hunting the scope". No file on the line; the exports were in Downloads."""
+
+    MSG = "please begin by setting up the /targets folder and moving the scope their, then begin hunting the scope"
+
+    def test_the_newest_exports_are_found(self):
+        files, hunt, _ = I.request(self.MSG, dirs=[self.ws, self.dl])
+        self.assertEqual(set(files), {self.csv, self.burp})
+        self.assertTrue(hunt)
+
+    def test_only_the_newest_program_and_only_recent_files(self):
+        old = os.path.join(self.dl, "scopes_for_oldco_at_2026-01-01_00_00_00_UTC.csv")
+        shutil.copy(self.csv, old)
+        os.utime(old, (1, 1))                                    # downloaded long ago: not this hunt
+        newer = os.path.join(self.dl, "newco-2026-12-13T00_00_00Z.json")
+        shutil.copy(self.burp, newer)
+        os.utime(newer, (os.path.getmtime(self.csv) + 60,) * 2)  # the newest download names the program
+        self.assertEqual(I.request(self.MSG, dirs=[self.dl])[0], [newer])
+        os.remove(newer)
+        self.assertNotIn(old, I.request(self.MSG, dirs=[self.dl])[0])
+
+    def test_questions_and_other_requests_are_normal_turns(self):
+        for msg in ("what is in scope for this program?", "hunt the scope", "move the button to the left",
+                    "set up the targets folder"):
+            got = I.request(msg, dirs=[self.dl])
+            if msg == "set up the targets folder":
+                self.assertIsNotNone(got)    # targets + set up: the exports are the scope to set up
+            else:
+                self.assertIsNone(got, msg)
+        self.assertIsNone(I.request(self.MSG, dirs=[self.ws]))   # nothing downloaded: a normal turn
+
+    def test_the_tool_finds_them_too(self):
+        ctx = G.Ctx({"sid": "intake-test"})
+        with mock.patch.object(G, "WS", self.ws), mock.patch.object(G, "root", lambda: self.dl), \
+                mock.patch.object(I, "default_dirs", lambda cwd=None: [self.dl]), \
+                mock.patch.object(G, "t_set_program", return_value="active program -> example"):
+            self.assertIn("intaken example", G.t_intake(ctx))
+        with mock.patch.object(G, "WS", self.ws), mock.patch.object(I, "default_dirs", lambda cwd=None: [self.ws]):
+            self.assertIn("none downloaded", G.t_intake(ctx))
+
+
+class APollThatNeverChangesIsALoop(unittest.TestCase):
+    """Same drive: jobs(tail='3') 55 times in one turn, every answer "no jobs yet"; jobs was exempt from the
+    repeat guard because polling a RUNNING job is normal."""
+
+    def test_the_same_answer_three_times_is_refused_then_switched_off(self):
+        from gnoc_core import rails
+        ctx = G.Ctx({"sid": "poll"})
+        for _ in range(rails.POLL_SAME_LIMIT):
+            self.assertIsNone(rails._repeat_note(ctx, "jobs", {"tail": "3"}))
+            rails.note_poll_result(ctx, "jobs", {"tail": "3"}, "no jobs yet")
+        self.assertIn("same answer", rails._repeat_note(ctx, "jobs", {"tail": "3"}))
+        self.assertIn("switched off", rails._repeat_note(ctx, "jobs", {"tail": "3"}))
+        self.assertIn("jobs", ctx.s["_turn_off"])
+        rails._reset_turn_rails(ctx.s)
+        self.assertIsNone(rails._repeat_note(ctx, "jobs", {"tail": "3"}))
+
+    def test_a_poll_whose_answer_moves_is_never_refused(self):
+        from gnoc_core import rails
+        ctx = G.Ctx({"sid": "poll"})
+        for i in range(12):
+            self.assertIsNone(rails._repeat_note(ctx, "jobs", {}))
+            rails.note_poll_result(ctx, "jobs", {}, f"== job RUNNING line {i}")
+
+    def test_the_result_is_counted_where_every_tool_runs(self):
+        ctx = G.Ctx({"sid": "poll"})
+        with mock.patch.dict(G.TOOLS, {"jobs": (lambda c, tail=15: "no jobs yet",) + tuple(G.TOOLS["jobs"][1:])}):
+            for _ in range(3):
+                G._exec("jobs", {"tail": "3"}, ctx)
+        self.assertEqual(list(ctx.s["_poll_same"].values())[0][1], 3)
 
 
 class TheIntakeTool(Workspace):

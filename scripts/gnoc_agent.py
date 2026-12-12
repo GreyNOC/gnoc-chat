@@ -1932,9 +1932,10 @@ TOOLS = {
         "intake", "Intake a bug bounty program from scope files the user downloaded (HackerOne's "
                   "scopes_for_<handle>_at_<date>.csv and/or the Burp project <handle>-<date>.json): writes "
                   "targets/<handle>/SCOPE.txt (and NOSCOPE.txt for excluded hosts), then makes it the active program. "
-                  "Use it FIRST when the user gives scope files and says intake / hunt this: never hand-write a scope "
-                  "file, and never probe before the program is set.",
-        {"files": {"type": "array", "items": {"type": "string"}}, "program": S}, ["files"]), None),
+                  "Use it FIRST when the user gives scope files or asks to set up / move the scope: never hand-write a "
+                  "scope file, and never probe before the program is set. files may be left out: it then takes the "
+                  "newest program's exports from the working folder, Downloads or Desktop.",
+        {"files": {"type": "array", "items": {"type": "string"}}, "program": S}), None),
     "set_program": (t_set_program, _fn("set_program", "Make a program the active hunt target (shows its scope). "
                                                       "Loose names resolve: META -> program-65. When the user names "
                                                       "no program and wants a new one, use pick_target.",

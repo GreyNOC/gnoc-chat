@@ -5,6 +5,16 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### "Set up the targets folder and move the scope there" works without naming the files
+
+- Asking gnoc to set up, move or intake the scope, without naming any files, now takes the newest program's
+  HackerOne exports downloaded in the last 7 days from the working folder, Downloads or Desktop. It says which
+  files it used, then intakes them and starts the hunt. The `intake` tool can also be called with no files.
+- A polling call whose answer never changes is now a loop like any other. The model asked `jobs` for the job list
+  55 times in one turn, every answer "no jobs yet", until Ctrl-C. `jobs` and `bot` are still free to poll while
+  the answer changes; the same answer three times running is refused, and the tool is switched off for the rest
+  of the turn if the model asks again.
+
 ### Hand gnoc a program's scope files and it hunts, on Windows too
 
 - Paste or drag in HackerOne's scope exports (the `scopes_for_<handle>_at_<date>.csv` and the Burp project

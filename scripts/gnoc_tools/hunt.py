@@ -961,18 +961,25 @@ def _own_site_note(name):
             "(posture, users, database). Call site_redteam now.")
 
 
-def t_intake(ctx, files, program=""):
+def t_intake(ctx, files=None, program=""):
     """Intake a program from scope files the user downloaded (HackerOne's scope CSV, the Burp project JSON), on any
     OS, then make it the active program. The API intake (scripts/intake.sh) is bash and needs the platform's API;
     this needs only the files (Windows drive 2026-12-11)."""
     (
-        WS, t_set_program,
+        WS, root, t_set_program,
     ) = bind(
-        "WS", "t_set_program",
+        "WS", "root", "t_set_program",
     )
     import gnoc_scope_import
     if isinstance(files, str):
         files = [f for f in __import__("re").split(r"[\n,;]+|\s{2,}", files) if f.strip()]
+    if not files:
+        # "set up the targets folder and move the scope there" names no file: the newest program's exports
+        files = gnoc_scope_import.recent_exports(gnoc_scope_import.default_dirs(root()))
+        if not files:
+            return ("not run: no scope export named, and none downloaded in the last "
+                    f"{gnoc_scope_import.RECENT_DAYS} days in the working folder, Downloads or Desktop. Ask the user "
+                    "for the files (HackerOne: the program's Scope tab, Download CSV and Burp config).")
     handle, report, ok = gnoc_scope_import.intake(WS, list(files or []), program)
     if not ok:
         return report

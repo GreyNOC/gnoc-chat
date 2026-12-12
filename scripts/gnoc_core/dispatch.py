@@ -98,6 +98,11 @@ def _exec(name, args, ctx):
             own |= set(re.findall(r"pid (\d+), user [^,()]+, GNOC'S OWN", res))
             ctx.s["_gnoc_own_pids"] = sorted(own)[-50:]
         res += _hook_post(ctx, name, args, res)
+        try:
+            from gnoc_core.rails import note_poll_result
+            note_poll_result(ctx, name, args, res)   # jobs / bot: an unchanged answer is not polling
+        except Exception:  # noqa: BLE001 - bookkeeping never costs the result
+            pass
         try:   # PLUGINS: post_tool may rewrite or withhold the result; it runs before the fence and redaction below
             import gnoc_plugins
             res = str(gnoc_plugins.post_tool(name, args, res))
