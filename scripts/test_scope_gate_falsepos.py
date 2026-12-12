@@ -192,6 +192,8 @@ class StillBlocks(unittest.TestCase):
         blocked, err = gate("curl -s https://api.program-0.example/v1/x")
         self.assertFalse(blocked, err)
 
+    @unittest.skipUnless(os.path.isfile(os.path.join(WS, "targets", "anthropic", "SCOPE.txt")),
+                         "needs the workspace's own targets/program-0/SCOPE.txt (a release checkout has none)")
     def test_an_operator_approved_successor_host_passes(self):
         """Added by the user's 2026-10-27 ruling; if SCOPE.txt loses the row this fails loudly."""
         blocked, err = gate("curl -s https://platform.claude.com/")

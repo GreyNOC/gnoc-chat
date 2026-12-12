@@ -3017,6 +3017,23 @@ def directive(program, goal="", briefed=False, peek=False):
     return _directive(program, goal, briefed, peek)
 
 
+RECON_TURNS = 2   # a fresh program gets at most this many RECON turns, then COMPREHEND whatever recon produced
+
+
+def _recon_todo(program):
+    """(wildcard apexes, exact hosts) of a program with NOTHING under targets/<p>/recon yet, else None. The order
+    the user hunts in is recon, inventory, theorize, test, verdict; a freshly intaken program went straight to
+    COMPREHEND with nothing on disk to fingerprint, and a small lead guessed at hosts (Windows drive 2026-12-11)."""
+    rdir = os.path.join(WS, "targets", program, "recon")
+    if any(fns for _, _, fns in os.walk(rdir)):
+        return None
+    try:
+        from bbtools import lib_scope
+        return lib_scope.wildcard_apexes(program, WS)[:4], lib_scope.exact_hosts(program, WS)[:40]
+    except Exception:  # noqa: BLE001 - no scope to read: COMPREHEND says what is missing
+        return None
+
+
 def _directive(program, goal="", briefed=False, peek=False):
     d = load(program)
     H = d["hypotheses"]
@@ -3042,6 +3059,26 @@ def _directive(program, goal="", briefed=False, peek=False):
     if walls:
         head += ("WALLED ROUTES (refused before the wire for any hypothesis and any method past the cap; pick other routes): "
                  + "; ".join(f"{r} ({s.replace(':', ' len=')} x{n})" for r, (s, n) in list(walls.items())[:6]) + ". ")
+    todo = None if (d["model"].get("boundaries") or H or int(d.get("recon_turns") or 0) >= RECON_TURNS) \
+        else _recon_todo(program)
+    if todo and (todo[0] or todo[1]):
+        apexes, exact = todo
+        if not peek:
+            modify(program, lambda dd: dd.__setitem__("recon_turns", int(dd.get("recon_turns") or 0) + 1))
+        steps = []
+        if apexes:
+            steps.append("(1) RECON: " + ", ".join(f"recon(domain='{a}')" for a in apexes) + ", one call each: "
+                         "passive names (certificate logs, subfinder when installed), filtered through the scope gate, "
+                         f"written to targets/{program}/recon/")
+        steps.append(f"({len(steps) + 1}) INVENTORY: host_sweep over the in-scope hosts "
+                     + ("recon wrote (recon/gnoc-*/in-scope.txt, up to 40, most app-like names first: api, app, "
+                        "auth, account, admin, dev, staging)" if apexes else "of the program: " + ", ".join(exact[:12]))
+                     + "; it says which are live and what they answer")
+        steps.append(f"({len(steps) + 1}) write targets/{program}/recon/INVENTORY.md: one line per live host with "
+                     "status, title or stack, and why it is worth a look; nothing else this turn")
+        return head + ("PHASE RECON (then COMPREHEND, HYPOTHESIZE, PROBE, VERDICT, in that order). This program has "
+                       "no recon on disk. Do not guess at hosts, do not write a plan file, and do not probe for bugs "
+                       "yet. Do, in order: " + "; ".join(steps) + "." + tail)
     if not briefed and d["model"].get("boundaries") and H:
         # RE-ENTRY (2026-10-23): a /hunt restart used to re-run the whole COMPREHEND turn even though the model and
         # the hypotheses were already on disk (program-104: five restarts, each ~10 min of the 9B lead re-modelling the

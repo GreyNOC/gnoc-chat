@@ -87,6 +87,7 @@ scripts/gnoc_repo.py
 scripts/gnoc_report.py
 scripts/gnoc_sandbox.py
 scripts/gnoc_scan.py
+scripts/gnoc_scope_import.py
 scripts/gnoc_sec.py
 scripts/gnoc_session.py
 scripts/gnoc_setup.py

@@ -117,6 +117,7 @@ scripts/gnoc_repo.py
 scripts/gnoc_sandbox.py
 scripts/gnoc_scan.py
 scripts/gnoc_schedule.py
+scripts/gnoc_scope_import.py
 scripts/gnoc_sec.py
 scripts/gnoc_secrets.py
 scripts/gnoc_setup.py
@@ -222,6 +223,7 @@ scripts/test_gnoc_redteam.py
 scripts/test_gnoc_release_20261126.py
 scripts/test_gnoc_repo_20261127.py
 scripts/test_gnoc_route_wall.py
+scripts/test_gnoc_scope_intake_20261211.py
 scripts/test_gnoc_session_gates.py
 scripts/test_gnoc_setup.py
 scripts/test_gnoc_site.py

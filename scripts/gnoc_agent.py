@@ -812,7 +812,7 @@ ACTING_TOOLS = {"bash", "write_file", "edit_file", "http_request", "graphql", "p
                 "learn", "generate_image", "apply_patch", "tasks",
                 # these act too: they move the hunt target, read a file off disk, or send bytes outward.
                 # draft_outgoing is deliberately NOT here: drafting never sends, /send is the gated step.
-                "set_program", "pick_target", "malware", "oast"}
+                "set_program", "pick_target", "malware", "oast", "intake"}
 ACTING_TOOLS |= {"sweep", "escalate"}  # ORACLE: both send bytes to a target (escalate via its worker)
 ACTING_TOOLS |= {"host_sweep"}  # one GET per in-scope host (2026-11-10)
 ACTING_TOOLS |= {"provision"}  # it creates accounts on the target (2026-10-23)
@@ -1204,7 +1204,7 @@ from gnoc_tools.hunt import (  # noqa: E402,F401
     _ghost_text, _known_paths_file, _index_routes, _load_known_paths, _learn_paths,
     _ghost_path_note, web_bytes, target_bytes, _hit_paths, _unknown_programs, _fts_terms,
     t_hunt_search, _rescue_ops_quoting, _gnoc_class, t_gnoc, resolve_program, clear_program,
-    t_set_program, _target_handles, _list_first_tokens, _scope_row_count, rank_targets,
+    t_set_program, t_intake, _target_handles, _list_first_tokens, _scope_row_count, rank_targets,
     t_pick_target, _dir_from, write_gchat, change_dir, t_change_dir, t_site_status,
     t_site_redteam, _turn_program, _program_gate_write, _read_program, _need_program,
     t_hunt_brief, _hunt_brief_body, t_hunt_phase, _add_refusal_example, t_hunt_hypothesis,
@@ -1388,7 +1388,7 @@ TOOLS = {
                                    {"path": S, "task": S}, ["path"]), None),
     "hunt_phase": (t_hunt_phase, _fn(
         "hunt_phase", "Read-only: which hunt phase a program is in right now and the exact directive the loop "
-                      "would give it (COMPREHEND, HYPOTHESIZE, PROBE, SURFACE, VERDICT, ESCALATE, CHAIN, CONTROL, "
+                      "would give it (RECON, COMPREHEND, HYPOTHESIZE, PROBE, SURFACE, VERDICT, ESCALATE, CHAIN, CONTROL, "
                       "SHIP), decided from the ledger, not from memory. For 'what phase', 'what should I do next "
                       "on <program>', 'why not PROBE'. It does not start a hunt and fires no request.",
         {"program": S}), None),
@@ -1928,6 +1928,13 @@ TOOLS = {
                       "dir and run the user's three review gates on it (reviewer-agent, report-killer, "
                       "report-repro-checker). Spends cloud tokens; always asks. Never files anything.",
         {"draft_dir": S}, ["draft_dir"]), "always"),  # a ship is GreyNOC's call: /auto and -s-p never skip it
+    "intake": (t_intake, _fn(
+        "intake", "Intake a bug bounty program from scope files the user downloaded (HackerOne's "
+                  "scopes_for_<handle>_at_<date>.csv and/or the Burp project <handle>-<date>.json): writes "
+                  "targets/<handle>/SCOPE.txt (and NOSCOPE.txt for excluded hosts), then makes it the active program. "
+                  "Use it FIRST when the user gives scope files and says intake / hunt this: never hand-write a scope "
+                  "file, and never probe before the program is set.",
+        {"files": {"type": "array", "items": {"type": "string"}}, "program": S}, ["files"]), None),
     "set_program": (t_set_program, _fn("set_program", "Make a program the active hunt target (shows its scope). "
                                                       "Loose names resolve: META -> program-65. When the user names "
                                                       "no program and wants a new one, use pick_target.",
@@ -2188,7 +2195,7 @@ _SPAWN_TOOLS = {"fan_out", "delegate", "team"}
 # Code hunts with ~15 tools. A directive turn ([HUNT ... / STUCK: ...) now gets the hunting subset; a plain chat
 # turn keeps everything. GNOC_HUNT_TOOLS_ALL=1 restores the old behaviour.
 HUNT_TOOLS = {
-    "bash", "read_file", "list_dir", "grep", "write_file", "edit_file",
+    "bash", "read_file", "list_dir", "grep", "write_file", "edit_file", "intake",
     "http_request", "graphql", "probe_matrix", "race", "sweep", "browser", "js_mine", "recon", "oast", "decode",
     "web_fetch",
     "web_search", "fingerprint", "burp_panels", "burp_check",
@@ -2217,6 +2224,7 @@ CODE_TOOLS = {
     "find_file", "bg", "typecheck",  # 2026-11-19: find_file was never in the code set; bg / typecheck are new
     "run_tests", "lint", "git", "code_review", "sast", "decode", "delegate", "fan_out", "second_opinion",
     "claude_worker", "jobs", "web_search", "web_fetch", "osint", "http_request", "browser", "change_dir", "set_program",
+    "intake",
     "goal", "tasks", "defend", "malware", "gnoc", "hunt_search",
     "plan", "team", "site_status",  # the senior-dev layer: plan panels and parallel specialists belong in repos
     "mcp",  # a code turn may use an MCP server (Burp repeater, a filesystem server) too

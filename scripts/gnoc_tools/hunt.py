@@ -899,6 +899,13 @@ def resolve_program(name, strict=False):
     low = name.lower()
     tests = [lambda d: d == name, lambda d: d.lower() == low,
              lambda d: re.split(r"[-_]", d.lower())[0] == low]  # META -> program-65 (first word of the handle)
+    dom = re.fullmatch(r"(?:www\.)?([a-z0-9][a-z0-9-]*)\.([a-z]{2,10})", low)
+    if dom and dom.group(2) not in ("md", "txt", "py", "js", "ts", "json", "csv", "html", "sh", "log", "yml",
+                                    "yaml", "toml", "ini", "cfg", "pdf", "png", "jpg", "zip", "exe"):
+        # "hunt acme.com" names the program by its site, and HackerOne's handle is "acme" (Windows drive
+        # 2026-12-11: set_program answered "no targets/acme.com/SCOPE.txt" with targets/acme/ intaken). A whole
+        # token shaped like a domain is not English, so strict (free-text) scanning takes it too: /goal names one.
+        tests.append(lambda d, _h=dom.group(1): d.lower() == _h)
     if not strict:
         tests += [lambda d: d.lower().startswith(low), lambda d: low in d.lower()]
     for test in tests:
@@ -954,6 +961,28 @@ def _own_site_note(name):
             "(posture, users, database). Call site_redteam now.")
 
 
+def t_intake(ctx, files, program=""):
+    """Intake a program from scope files the user downloaded (HackerOne's scope CSV, the Burp project JSON), on any
+    OS, then make it the active program. The API intake (scripts/intake.sh) is bash and needs the platform's API;
+    this needs only the files (Windows drive 2026-12-11)."""
+    (
+        WS, t_set_program,
+    ) = bind(
+        "WS", "t_set_program",
+    )
+    import gnoc_scope_import
+    if isinstance(files, str):
+        files = [f for f in __import__("re").split(r"[\n,;]+|\s{2,}", files) if f.strip()]
+    handle, report, ok = gnoc_scope_import.intake(WS, list(files or []), program)
+    if not ok:
+        return report
+    active = t_set_program(ctx, handle)
+    return (report + "\n" + active.splitlines()[0] + "\n\nNext: the hunt itself, in order: recon (recon on each "
+            "WILDCARD domain), inventory (host_sweep over what it found: what is live, what it runs), then "
+            "hunt_brief and the trust model, hypotheses, probes, verdicts. The user starts the continuous loop with: "
+            "hunt " + handle)
+
+
 def t_set_program(ctx, program):
     (
         WS, _graph_import_scope, _read, change_dir, gnoc_collab, gnoc_dedup, gnoc_pay,
@@ -967,7 +996,9 @@ def t_set_program(ctx, program):
         return own
     program = resolve_program(program) or str(program or "")
     if not valid_handle(program) or not os.path.isfile(os.path.join(WS, "targets", program, "SCOPE.txt")):
-        return f"no targets/{program}/SCOPE.txt; intake it first: gnoc pivot {program}, or scripts/intake.sh"
+        return (f"no targets/{program}/SCOPE.txt; intake it first: the intake tool with the program's downloaded "
+                f"scope files (files=[the HackerOne scope .csv and/or Burp .json], program={program}), or from the "
+                f"platform's API: gnoc pivot {program} / scripts/intake.sh")
     ctx.s["program"] = program
     if gnoc_collab.is_profile(program, WS):
         data = gnoc_collab.profile(program, WS) or {}

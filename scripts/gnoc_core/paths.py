@@ -253,7 +253,9 @@ def _spill(text, tag):
     # reproduced 2026-10-22). Microseconds + pid + thread, and an atomic write so a reader never sees a half file.
     path = os.path.join(STATE.out_dir, f"{_now():%Y%m%d-%H%M%S-%f}-{tag}-{os.getpid()}-{threading.get_ident()}.txt")
     tmp = path + ".tmp"
-    with open(tmp, "w") as f:
+    # utf-8 always: Windows opens text as cp1252 by default, and every long page with a "\u2192" in it failed as
+    # "web_fetch failed: UnicodeEncodeError: 'charmap' codec can't encode character" (Windows drive, 2026-12-11)
+    with open(tmp, "w", encoding="utf-8", errors="replace") as f:
         f.write(text)
     os.replace(tmp, path)
     rel = os.path.relpath(path, STATE.ws)

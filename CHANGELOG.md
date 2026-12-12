@@ -5,6 +5,27 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Hand gnoc a program's scope files and it hunts, on Windows too
+
+- Paste or drag in HackerOne's scope exports (the `scopes_for_<handle>_at_<date>.csv` and the Burp project
+  `<handle>-<date>.json`) with "intake and begin hunting", and gnoc writes `targets/<handle>/SCOPE.txt`, makes the
+  program active and starts the hunt loop. Before, intake needed bash and the platform's API, so on Windows the
+  model wrote a notes file into Downloads instead, and every hunt tool then refused because no program was set.
+- The new `intake` tool does the same from inside a turn. It keeps HackerOne's rules: only WILDCARD rows cover
+  subdomains, a path-limited asset stays path-limited, app ids, contracts and prose stay out of scope, an
+  existing `SCOPE.txt` is never overwritten (the new one is written as `SCOPE.txt.new`), and hosts the programme
+  excludes go into `NOSCOPE.txt`, so the gate refuses them even under a wildcard.
+- A new program's hunt starts with recon and an inventory of live hosts, then models the target, then forms and
+  tests hypotheses: recon on each wildcard domain (certificate logs, and subfinder when it is installed), then
+  a liveness sweep of what it found, written to `recon/INVENTORY.md`.
+- "hunt acme.com" and a `/goal` that names acme.com now find the program intaken as `acme`.
+- On Windows a long web page with an arrow or another character outside the code page no longer fails
+  `web_fetch` with a `UnicodeEncodeError`: gnoc now runs in Python's UTF-8 mode there and writes long tool
+  output as UTF-8.
+- An approval key typed while no approval was waiting (`a`, `aa`) is no longer sent to the model as a message.
+- Packages no longer include the `.mypy_cache` and `.ruff_cache` folders that a lint run leaves in the release
+  repo.
+
 ### A short follow-up in the middle of a task keeps its tools
 
 - A reply like "ok put it on the b drive", "sure, B drive" or a bare "sure" after gnoc offered to do something read

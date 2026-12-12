@@ -162,6 +162,11 @@ def main(argv):
     ws = os.environ.setdefault("GNOC_WORKSPACE", os.path.join(os.path.expanduser("~"), ".gnoc"))
     os.environ["GNOC_WS"] = ws
     os.environ.setdefault("GNOC_ALLOW_STOCK", "1")
+    # UTF-8 mode for gnoc itself: on Windows open() defaults to the code page (cp1252) and gnoc reads and writes
+    # UTF-8 everywhere; a page with an arrow in it failed every web_fetch (2026-12-11). It has to be set before
+    # the interpreter starts, so it is set here, for the child.
+    os.environ.setdefault("PYTHONUTF8", "1")
+    os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     # The bundled build (gnoc.exe / gnoc-chat.exe, the installer and the portable .exe) carries its own Python with
     # every package already installed: use it as it is, no private environment to build.
     py = sys.executable if os.environ.get("GNOC_BUNDLED") == "1" else ensure_venv(venv)

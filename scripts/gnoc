@@ -263,6 +263,16 @@ Nothing here fires a probe. Only `gnoc submit --send` (three confirmations) and 
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+if os.name == "nt" and not sys.flags.utf8_mode and os.environ.get("GNOC_UTF8_REEXEC") != "1":
+    # Windows without UTF-8 mode opens every text file as cp1252, and gnoc writes UTF-8 (arrows, dashes) all over:
+    # web_fetch failed on any page with a "\u2192" in it (2026-12-11). The mode can only be chosen when the
+    # interpreter starts, so a start without it (python scripts\gnoc, an old gnoc.cmd) runs again with it.
+    import signal as _signal
+    import subprocess as _subprocess
+    os.environ["GNOC_UTF8_REEXEC"] = "1"
+    os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+    _signal.signal(_signal.SIGINT, _signal.SIG_IGN)   # Ctrl-C belongs to the child, which stops the current step
+    sys.exit(_subprocess.call([sys.executable, "-X", "utf8", os.path.abspath(__file__)] + sys.argv[1:]))
 import gnoc_compat  # noqa: E402  (native Windows: fcntl / signals / console before anything else imports)
 import gnoc_edition  # noqa: E402  (this machine's settings, .claude/state/orch/machine.json, before any env read)
 gnoc_compat.install()

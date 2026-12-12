@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""gnoc_scope_import.py - intake a program from scope files a person downloaded, on any OS.
+
+scripts/intake.sh fetches scope from a platform's API and is bash, so a native Windows install could not intake at
+all: "please intake and begin hunting" with HackerOne's two exports attached (the scope CSV and the Burp project
+JSON) ended in set_program's "no targets/acme/SCOPE.txt; intake it first: ... scripts/intake.sh", every hunt tool
+refused for want of a program, and the turn circled on web_fetch and curl (Windows drive, 2026-12-11).
+
+This writes the same targets/<handle>/SCOPE.txt that h1-scope.sh writes, with the same rules:
+- only assets eligible for submission go above the OUT OF SCOPE divider;
+- the identifier's SHAPE decides what is a host (an OTHER-typed URL is a host; prose and app ids are not);
+- only WILDCARD rows cover subdomains (the gate reads every other row as that exact host);
+- a path-restricted asset keeps its path in the tag (PATH-ONLY), because the gate matches hostnames only.
+A SCOPE.txt that already exists is never overwritten: the new one is written beside it as SCOPE.txt.new.
+"""
+import csv
+import json
+import os
+import re
+import time
+
+HOST_TYPES = re.compile(r"URL|WILDCARD|DOMAIN|IP_ADDRESS|CIDR|API")
+NON_HOST_TYPES = re.compile(r"APP_ID|HARDWARE|SOURCE_CODE|CPE|EXECUTABLE|AI_MODEL|SMART_CONTRACT|OTHER_ASSET")
+SUBDIRS = ("recon", "poc", "evidence", "hunts")
+
+
+def host_like(atype, ident):
+    """h1-scope.sh's host_like(): is this asset a host the scope gate can match?"""
+    t, i = str(atype or "").upper(), str(ident or "").strip()
+    if not i or " " in i:
+        return False                     # prose under a host type must never widen scope
+    if HOST_TYPES.search(t):
+        return True
+    if NON_HOST_TYPES.search(t):
+        return False                     # com.paypal.merchant is host-shaped and is not a host
+    if re.match(r"^https?://[^/]+\.", i):
+        return True
+    if re.match(r"^(com|org|net|io|co|app|dev)\.", i):
+        return False
+    return bool(re.match(r"^[A-Za-z0-9*][A-Za-z0-9*._-]*\.[A-Za-z]{2,}(/|$)", i))
+
+
+def _truthy(v):
+    return str(v or "").strip().lower() in ("true", "yes", "1", "y")
+
+
+def read_h1_csv(path):
+    """Rows of a HackerOne scope export (scopes_for_<handle>_at_<date>.csv): identifier, asset_type, instruction,
+    eligible_for_bounty, eligible_for_submission, ..., max_severity, ..."""
+    with open(path, encoding="utf-8-sig", errors="replace", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    out = []
+    for r in rows:
+        r = {str(k or "").strip().lower(): (v or "").strip() for k, v in r.items()}
+        ident = r.get("identifier") or r.get("asset_identifier") or ""
+        if not ident:
+            continue
+        out.append({"type": (r.get("asset_type") or "OTHER").upper(), "id": ident,
+                    "bounty": _truthy(r.get("eligible_for_bounty")),
+                    "submit": _truthy(r.get("eligible_for_submission", "true")),
+                    "max": (r.get("max_severity") or "?").lower(),
+                    "note": r.get("instruction") or ""})
+    return out
+
+
+def _burp_host(rx):
+    """A Burp scope host regex as a host token: ^.*\\.example\\.com$ -> *.example.com, ^example\\.com$ ->
+    example.com. Anything else (alternation, classes) -> None: it cannot be read back into one host safely."""
+    s = str(rx or "").strip()
+    s = re.sub(r"^\^", "", re.sub(r"\$$", "", s))
+    wild = False
+    for pre in (r".*\.", r"(.*\.)?", r"([^.]+\.)*", r"[^.]*\.", r".+\."):
+        if s.startswith(pre):
+            s, wild = s[len(pre):], True
+            break
+    s = s.replace(r"\.", ".").replace(r"\-", "-")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}", s):
+        return None
+    return ("*." if wild else "") + s.lower()
+
+
+def _burp_path(rx):
+    """A Burp 'file' regex as the path it restricts to, '' for the whole host, None when it cannot be read."""
+    s = str(rx or "").strip()
+    if s in ("", "^/.*", "^/.*$", "/.*", ".*", "^.*", "^.*$", "^/"):
+        return ""
+    s = re.sub(r"^\^", "", s)
+    s = re.sub(r"(\.\*|\$)+$", "", s)
+    s = s.replace(r"\.", ".").replace(r"\-", "-").replace(r"\/", "/")
+    if not s.startswith("/") or re.search(r"[\\()\[\]{}|*+?^$]", s):
+        return None
+    return s
+
+
+def read_burp_json(path):
+    """(include [(host, path)], exclude hosts, unreadable regexes) from a Burp project options export
+    (HackerOne's '<handle>-<date>.json' is one). path is '' for the whole host."""
+    with open(path, encoding="utf-8-sig", errors="replace") as fh:
+        data = json.load(fh)
+    scope = ((data.get("target") or {}).get("scope") or {}) if isinstance(data, dict) else {}
+    inc, exc, bad = [], [], []
+    for key, dest in (("include", inc), ("exclude", exc)):
+        for row in scope.get(key) or []:
+            if not isinstance(row, dict) or row.get("enabled") is False:
+                continue
+            h = _burp_host(row.get("host"))
+            pth = _burp_path(row.get("file"))
+            if h is None or (key == "include" and pth is None):
+                bad.append(f"{key}: {row.get('host')} {row.get('file') or ''}".strip())
+                continue
+            item = (h, pth) if key == "include" else h
+            if item not in dest:
+                dest.append(item)
+    return inc, exc, bad
+
+
+def handle_from_files(paths):
+    """'scopes_for_acme_at_2026-12-12_00_12_19_UTC.csv' or 'acme-2026-12-12T00_12_26Z.json' -> 'acme'."""
+    for p in paths:
+        name = os.path.basename(str(p))
+        m = re.match(r"scopes?_for_(.+?)_at_\d{4}-", name, re.I) or re.match(r"(.+?)-\d{4}-\d{2}-\d{2}T", name)
+        if m:
+            h = re.sub(r"[^a-z0-9_.-]+", "-", m.group(1).lower()).strip("-.")
+            if h:
+                return h
+    return ""
+
+
+def _row(atype, host, tag):
+    return f"{atype:<14} {host}\t{tag}"
+
+
+def build_scope(handle, csv_rows, burp_inc, burp_exc, sources):
+    """The SCOPE.txt text, and a summary dict."""
+    hosts, below, paths, seen = [], [], [], set()
+    burp_exc = list(burp_exc)
+    for r in csv_rows:
+        if not r["submit"]:
+            below.append(f"# NOT ELIGIBLE {r['type']} {r['id']}")
+            if host_like(r["type"], r["id"]):
+                h = re.sub(r"^https?://", "", r["id"], flags=re.I).split("/")[0].lower()
+                if h not in burp_exc:
+                    burp_exc.append(h)     # ineligible under a wildcard above: NOSCOPE.txt makes the gate refuse it
+            continue
+        if not host_like(r["type"], r["id"]):
+            below.append(f"# {r['type']} {r['id']}\t[{'bounty' if r['bounty'] else 'no-bounty'}; max={r['max']}]")
+            continue
+        ident = re.sub(r"^https?://", "", r["id"], flags=re.I)
+        host, _, rest = ident.partition("/")
+        path = "/" + rest if rest else ""
+        tag = f"[{'bounty' if r['bounty'] else 'no-bounty'}; max={r['max']}"
+        if path not in ("", "/", "/*"):
+            tag += f"; PATH-ONLY: {path}"
+            paths.append(f"https://{host}{path}")
+        tag += "]"
+        atype = r["type"] if HOST_TYPES.search(r["type"]) else "URL"
+        if atype == "URL" and "URL" not in r["type"]:
+            tag += f"  # filed by the programme as {r['type']}"
+        key = (atype, host.lower(), tag)
+        if key not in seen:
+            seen.add(key)
+            hosts.append(_row(atype, host.lower(), tag))
+    from_csv = {ln.split()[1] for ln in hosts}
+    for h, pth in burp_inc:
+        if h in from_csv:
+            continue     # the CSV row (with its bounty, severity and path) is the authority for this host
+        tag = "[burp-config; bounty=?; max=?" + (f"; PATH-ONLY: {pth}" if pth else "") + "]"
+        if pth:
+            paths.append(f"https://{h.lstrip('*.')}{pth}")
+        row = _row("WILDCARD" if h.startswith("*.") else "URL", h, tag)
+        if row not in hosts:
+            hosts.append(row)
+    head = [f"# {handle} - intaken from downloaded scope files ({', '.join(sources)}) on "
+            f"{time.strftime('%Y-%m-%d')}",
+            "# VERIFY against the live policy page before probing. Only WILDCARD rows cover subdomains; every other",
+            "# row is that exact host. Assets below the OUT OF SCOPE divider are not hosts the gate can match.",
+            "#"]
+    if paths:
+        head += ["# !! PATH-RESTRICTED assets: in scope ONLY at these exact paths (the gate matches hostnames only,",
+                 "#    so honour these yourself on every probe):"] + [f"#      {p}" for p in paths] + ["#"]
+    if burp_exc:
+        head += ["# !! EXCLUDED by the programme: listed in NOSCOPE.txt, which the gate checks first, so these",
+                 "#    stay refused even under a wildcard above:"] + [f"#      {h}" for h in burp_exc] + ["#"]
+    body = sorted(set(hosts))
+    tail = ["", "# === OUT OF SCOPE (non-host asset types below; see PROGRAM.md) ==="] + sorted(set(below))
+    return "\n".join(head + body + tail) + "\n", {"hosts": len(body), "below": len(below), "paths": paths,
+                                                    "excluded": burp_exc}
+
+
+def write_noscope(tdir, hosts):
+    """Add the excluded hosts to targets/<handle>/NOSCOPE.txt (the gate's deny list, checked before SCOPE.txt).
+    Rows already there are kept; nothing is ever removed from it."""
+    path = os.path.join(tdir, "NOSCOPE.txt")
+    old = open(path, encoding="utf-8", errors="replace").read() if os.path.isfile(path) else ""
+    have = {ln.split()[1].lower() for ln in old.splitlines() if ln.strip() and not ln.lstrip().startswith("#")
+            and len(ln.split()) > 1}
+    new = [_row("WILDCARD" if h.startswith("*.") else "URL", h, "[excluded by the programme]")
+           for h in hosts if h.lower() not in have]
+    if not new:
+        return 0
+    with open(path, "a", encoding="utf-8", newline="\n") as fh:
+        if not old:
+            fh.write("# Hosts the programme excludes. The scope gate refuses these before it reads SCOPE.txt.\n")
+        elif not old.endswith("\n"):
+            fh.write("\n")
+        fh.write("\n".join(new) + "\n")
+    return len(new)
+
+
+def program_md(handle, csv_rows, sources):
+    lines = [f"# {handle} - program notes (intaken from {', '.join(sources)})", "",
+             "The scope export does not carry the program policy: read the live program page for rules, testing",
+             "limits, required headers and excluded vulnerability types before the first request.", "",
+             "## Asset instructions (from the export)"]
+    for r in csv_rows:
+        if r["note"]:
+            lines.append(f"- {r['id']} ({r['type']}): {' '.join(r['note'].split())[:600]}")
+    if lines[-1].startswith("## "):
+        lines.append("- (none)")
+    return "\n".join(lines) + "\n"
+
+
+def intake(ws, files, program=""):
+    """Intake a program into ws/targets/<handle>/ from downloaded scope files. program names the handle when the
+    file names do not carry it. Returns (handle, report text, ok)."""
+    files = [os.path.expanduser(str(f).strip().strip('"').strip("'")) for f in files if str(f).strip()]
+    missing = [f for f in files if not os.path.isfile(f)]
+    if not files or missing:
+        return "", ("not run: no scope file to read" if not files else
+                    "not run: no such file: " + ", ".join(missing)), False
+    if str(program or "").strip() and re.search(r"[/\\]|\.\.", str(program)):
+        return "", f"not run: {program!r} is not a program handle (a bare name like the HackerOne handle)", False
+    handle = re.sub(r"[^a-z0-9_.-]+", "-", str(program or "").strip().lower()).strip("-.") or handle_from_files(files)
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,80}", handle or "") or ".." in handle:
+        return "", ("not run: name the program (program=<handle>, e.g. the HackerOne handle): it could not be read "
+                    "from the file names"), False
+    csv_rows, inc, exc, bad, sources, notes = [], [], [], [], [], []
+    for f in files:
+        low = f.lower()
+        try:
+            if low.endswith(".csv"):
+                csv_rows += read_h1_csv(f)
+                sources.append(os.path.basename(f))
+            elif low.endswith(".json"):
+                i, e, b = read_burp_json(f)
+                inc += [h for h in i if h not in inc]
+                exc += [h for h in e if h not in exc]
+                bad += b
+                sources.append(os.path.basename(f))
+            else:
+                notes.append(f"skipped {os.path.basename(f)}: not a .csv or .json scope export")
+        except (OSError, ValueError, csv.Error) as e:
+            notes.append(f"could not read {os.path.basename(f)}: {type(e).__name__}: {e}")
+    if not csv_rows and not inc:
+        return handle, "not run: no scope rows found in " + ", ".join(os.path.basename(f) for f in files) + (
+            "\n" + "\n".join(notes) if notes else ""), False
+    text, summary = build_scope(handle, csv_rows, inc, exc, sources)
+    tdir = os.path.join(ws, "targets", handle)
+    for sub in SUBDIRS:
+        os.makedirs(os.path.join(tdir, sub), exist_ok=True)
+    dest = os.path.join(tdir, "SCOPE.txt")
+    kept = os.path.isfile(dest) and os.path.getsize(dest) > 0
+    with open(dest + ".new" if kept else dest, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    write_noscope(tdir, summary["excluded"])
+    pmd = os.path.join(tdir, "PROGRAM.md")
+    if not os.path.isfile(pmd):
+        with open(pmd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(program_md(handle, csv_rows, sources))
+    rep = [f"intaken {handle}: {summary['hosts']} in-scope host row(s), {summary['below']} non-host or ineligible "
+           f"asset(s) below the divider" + (f", {len(summary['excluded'])} excluded host(s)" if summary["excluded"]
+                                            else "") + f"  ->  targets/{handle}/SCOPE.txt"]
+    if kept:
+        rep.append(f"targets/{handle}/SCOPE.txt already existed and was kept; the new scope is SCOPE.txt.new "
+                   "(compare them, then replace the old one by hand if the new one is right)")
+    if summary["paths"]:
+        rep.append("path-restricted: " + ", ".join(summary["paths"]))
+    if bad:
+        rep.append("Burp rows not read as one host (check them by hand): " + "; ".join(bad[:8]))
+    rep += notes
+    return handle, "\n".join(rep), True
+
+
+# ---------------------------------------------------------------- spotting an intake in a chat message
+_PATHS = re.compile(r'''"([^"]+)"|'([^']+)'|@?([A-Za-z]:\\[^\s"'<>|]+)|@?((?:~|\.{0,2})?/[^\s"'<>|]+)|@(\S+)''')
+_INTAKE_WORDS = re.compile(r"\b(intake|in-take|import|ingest|load|set ?up|workspace|scope|hunt(?:ing)?|program)\b", re.I)
+_HUNT_WORDS = re.compile(r"\b(hunt(?:ing)?|begin|start|go|attack|test(?:ing)?|recon)\b", re.I)
+_NOT_YET = re.compile(r"\b(don'?t|do not|never|without|no)\s+(?:\w+\s+){0,2}(hunt|start|begin|probe|test)", re.I)
+
+
+def looks_like_scope_file(path):
+    """A HackerOne scope CSV (identifier + asset_type columns) or a Burp project JSON with target.scope."""
+    low = path.lower()
+    try:
+        if low.endswith(".csv"):
+            with open(path, encoding="utf-8-sig", errors="replace") as fh:
+                head = fh.readline().lower()
+            return "identifier" in head and "asset_type" in head
+        if low.endswith(".json") and os.path.getsize(path) < 5_000_000:
+            with open(path, encoding="utf-8-sig", errors="replace") as fh:
+                data = json.load(fh)
+            return isinstance(data, dict) and isinstance((data.get("target") or {}).get("scope"), dict)
+    except (OSError, ValueError):
+        return False
+    return False
+
+
+def _file_spans(text):
+    """(path, span) for each scope export file named in a message (bare Windows or POSIX paths, quoted, or
+    @mentions) that exists. Only the head of the message: attached file content is not the message."""
+    out, seen = [], set()
+    for m in _PATHS.finditer(text):
+        raw = next(g for g in m.groups() if g)
+        p = os.path.expanduser(raw.rstrip(".,;:!?)"))
+        if p not in seen and os.path.isfile(p) and looks_like_scope_file(p):
+            seen.add(p)
+            out.append((p, m.span()))
+    return out
+
+
+def scope_files(text):
+    """Scope export files named in a message that exist."""
+    return [p for p, _ in _file_spans(str(text or "").split("\n\n[attached @", 1)[0])]
+
+
+def request(text):
+    """(files, hunt_after, rest of the message) when a message hands over scope files to intake, else None.
+    'C:\\...\\scopes_for_x.csv C:\\...\\x.json please intake and begin hunting' -> (both files, True, ...)."""
+    head = str(text or "").split("\n\n[attached @", 1)[0]
+    found = _file_spans(head)
+    if not found:
+        return None
+    rest = head
+    for a, b in sorted((sp for _, sp in found), reverse=True):
+        rest = rest[:a] + " " + rest[b:]
+    rest = " ".join(rest.split())
+    if rest and not _INTAKE_WORDS.search(rest):
+        return None      # "what does this csv say?" asks about the file; it does not hand over a program
+    hunt = bool(_HUNT_WORDS.search(rest)) and not _NOT_YET.search(rest)
+    return [p for p, _ in found], hunt, rest

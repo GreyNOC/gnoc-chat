@@ -151,3 +151,22 @@ class EveryReleaseIsANewVersion20261202(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LintCachesAreNeverPackaged20261211(unittest.TestCase):
+    """2026.12.11.4 was first packaged with .mypy_cache and .ruff_cache from a lint run in the release repo."""
+
+    def test_caches_stay_out_of_the_package_tree(self):
+        import tempfile
+        try:
+            import gnoc_release as R
+        except ImportError:
+            self.skipTest("the release builder is not part of a release")
+        rel = tempfile.mkdtemp(prefix="gnoc-rel-")
+        self.addCleanup(__import__("shutil").rmtree, rel, True)
+        for p in ("VERSION", "scripts/gnoc", ".mypy_cache/3.10/cache.db", ".ruff_cache/x/y", ".pytest_cache/v"):
+            os.makedirs(os.path.dirname(os.path.join(rel, p)) or rel, exist_ok=True)
+            open(os.path.join(rel, p), "w").close()
+        with mock.patch.object(R, "REL", rel):
+            names = [a for a, _ in R._tree()]
+        self.assertEqual(names, ["VERSION", "scripts/gnoc"])

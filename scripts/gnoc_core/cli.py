@@ -384,6 +384,31 @@ def help_text(width=None):
     return "\n".join(out)
 
 
+def intake_then_hunt(agent, req):
+    """The user handed over a program's scope files ("C:\\...\\scopes_for_x.csv C:\\...\\x.json please intake and begin
+    hunting"): intake them, make the program active and, when the user said hunt, run the hunt loop, whose phases go
+    recon, model, hypotheses, probes, verdicts in order. A small lead used to answer this by writing a markdown
+    "workspace" into Downloads, and every hunt tool then refused for want of a program (Windows drive 2026-12-11)."""
+    (
+        dim, green, red, say, t_intake,
+    ) = bind(
+        "dim", "green", "red", "say", "t_intake",
+    )
+    files, hunt, _rest = req
+    out = str(t_intake(agent.ctx, files))
+    if out.startswith("not run"):
+        say(red("  intake: " + out))
+        return False
+    for ln in out.split("\n\nNext:", 1)[0].splitlines():
+        say((green("● ") + ln) if ln.startswith(("intaken", "active program")) else dim("  " + ln))
+    agent.save()
+    if hunt and agent.ctx.program:
+        agent.hunt(agent.ctx.program, "")
+    else:
+        say(dim(f"  start the hunt loop with: hunt {agent.ctx.program}"))
+    return True
+
+
 def set_repo(agent, spec):
     """Point the agent at a repo (a folder, or a public remote cloned once) or back at the hunt workspace.
 
@@ -947,6 +972,8 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                     handle_slash(agent, one_shot, legacy)
                 finally:
                     agent._typed_line = None
+            elif __import__("gnoc_scope_import").request(one_shot):
+                intake_then_hunt(agent, __import__("gnoc_scope_import").request(one_shot))
             elif auto_hunt_request(one_shot):
                 prog, goal = auto_hunt_request(one_shot)
                 agent.hunt(prog or agent.ctx.program, goal)
@@ -1091,6 +1118,12 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                 # \002 over 2 rows, typed 0 over 1. .strip() too: without it a staged " q" missed the
                 # leave check and a staged " /goal ..." was sent to the model as prose.
                 line = staged.strip()
+                if re.fullmatch(r"[aA]{1,4}", line):
+                    # an approval key pressed while no approval was waiting: "a" (always) typed ahead during a
+                    # turn came back as its own message, the model answered "a" and "aa" as chat and lost the hunt
+                    # (Windows drive, 2026-12-11). It is not a message.
+                    say(dim(f"  ({line!r} was typed while no approval was waiting; it is not sent)"))
+                    continue
                 say(echo_prompt(prompt_for(), line))
             else:
                 line = BAR.read_line(prompt_for()).strip()
@@ -1128,6 +1161,9 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                 continue
             line = (rest_before_file + " " if rest_before_file else "") \
                 + (pick if pick.startswith("@") else "@" + pick)
+        # scope files handed over with "intake / hunt": spotted on the line as typed, before @-mentions append
+        # the files' content to it
+        intake_req = None if line.startswith("/") else __import__("gnoc_scope_import").request(line)
         # @-mentions attach file content to GreyNOC's own message; slash commands never get expanded.
         if not line.startswith("/"):
             line = expand_mentions(line)
@@ -1153,6 +1189,8 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                             say(closing)
                     break
                 _CHAT_SID[0] = agent.s.get("sid")  # /resume or /reset may have switched the conversation
+            elif intake_req:
+                intake_then_hunt(agent, intake_req)
             elif auto_hunt_request(line):
                 prog, goal = auto_hunt_request(line)
                 agent.hunt(prog or agent.ctx.program, goal)

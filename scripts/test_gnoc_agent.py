@@ -9575,7 +9575,9 @@ class DefendAndScanGate20261024(unittest.TestCase):
             # exact-host scope exception; one more irrelevant tool is pushed out. The pins above still hold.
             # 2026-12-10: osint (passive domain lookups) joined; a reading turn that names no domain loses two more
             # tools it does not use. The pins above still hold.
-            self.assertLessEqual(len(dropped), 28, f"{query!r} dropped too many: {dropped}")
+            # 2026-12-11: intake (scope files -> SCOPE.txt) joined; a reading turn drops it, since it needs no
+            # intake. The pins above still hold.
+            self.assertLessEqual(len(dropped), 29, f"{query!r} dropped too many: {dropped}")
 
     def test_core_tools_survive_any_budget(self):
         allt = G.turn_tools(False, False)
