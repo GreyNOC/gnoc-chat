@@ -8057,7 +8057,15 @@ class BottomBarTests(unittest.TestCase):
         size(slave, 40, 100)                   # restored, larger
         os.kill(pid, _sig.SIGWINCH)
         drain(0.8)
-        os.waitpid(pid, 0)
+        # keep reading until the child exits: macOS's pty buffer is small, so a child still drawing blocked in
+        # write() once nobody read, and a bare waitpid() waited for it forever (CI, 2026-12-12)
+        end = time.time() + 30
+        while not os.waitpid(pid, os.WNOHANG)[0]:
+            if time.time() > end:
+                os.kill(pid, _sig.SIGKILL)
+                os.waitpid(pid, 0)
+                break
+            drain(0.1)
         os.close(master)
         os.close(slave)
         on_min = out[0][a:b].decode("utf-8", "replace")
@@ -9034,6 +9042,20 @@ class DriveFixes20261024(unittest.TestCase):
         master, slave = os.openpty()
         saved = sys.stdin
         sys.stdin = os.fdopen(slave, "r", closefd=False)
+        import threading
+        stop = threading.Event()
+
+        def drain():
+            # macOS: restoring the mode (TCSADRAIN) waits until the terminal side has read the pty's output, and
+            # here nobody read the master, so the pause hung (CI, 2026-12-12). A terminal always reads it.
+            import select
+            while not stop.is_set():
+                try:
+                    if select.select([master], [], [], 0.05)[0]:
+                        os.read(master, 4096)
+                except OSError:
+                    return
+        threading.Thread(target=drain, daemon=True).start()
         try:
             ta = gnoc_typeahead.TypeAhead()
             self.assertTrue(ta.start())
@@ -9054,6 +9076,7 @@ class DriveFixes20261024(unittest.TestCase):
             self.assertEqual(ta.buf, "half", "the half-typed line survives the pause")
             ta.stop()
         finally:
+            stop.set()
             sys.stdin = saved
             os.close(master)
             os.close(slave)
