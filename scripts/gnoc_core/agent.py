@@ -3532,7 +3532,9 @@ class Agent:
         self.s.pop("_calls", None)
         self.s["_turn_tools_last"] = int(self.s.get("_turn_tools") or 0)
         self.s["_turn_probes_last"] = int(self.s.get("_turn_probes") or 0)
+        self.s["_turn_tool_names_last"] = list(self.s.get("_turn_tool_names") or ())
         self.s.pop("_turn_tools", None)
+        self.s.pop("_turn_tool_names", None)
         self.s.pop("_turn_edit_last", None)   # fs._revert_note compares edits within one turn only
         self.s.pop("_turn_assert_flips", None)   # fs._assert_note: said once, in the turn that made them
         self.s.pop("_turn_refused", None)
@@ -3737,19 +3739,37 @@ class Agent:
                                               "probe_matrix / race with a negative control) and record the bytes.")
                 else:
                     self.s["_thin_turns"] = 0
-                nxt = re.search(r"(?m)^\W*NEXT:\s*(.+)$", ans or "")
-                nxt = re.sub(r"\s+", " ", nxt.group(1)).strip().lower()[:160] if nxt else ""
-                if nxt and nxt == self.s.get("_last_next"):
-                    self.s["_next_repeats"] = int(self.s.get("_next_repeats") or 0) + 1
-                else:
-                    self.s["_next_repeats"] = 0
-                self.s["_last_next"] = nxt
+                nxt, reps, nxt_tool = gnoc_hunt.stuck_next(
+                    ans, self.s.get("_last_next"), self.s.get("_next_repeats"),
+                    called=self.s.get("_turn_tool_names_last") or (), tools=__import__("gnoc_agent").TOOLS)
+                self.s["_next_repeats"], self.s["_last_next"] = reps, nxt
+                if reps + 1 >= gnoc_hunt.NEXT_REPEAT_STOP:
+                    # 2026-12-12: "the same NEXT line 25 turns in a row; nudging", one ~50-token answer per turn.
+                    # A nudge the model has ignored this many times will be ignored again; every further turn is
+                    # a full prompt for nothing. Hand control back; the goal stays open for /hunt to resume.
+                    say(red(f"  the same NEXT line {reps + 1} turns in a row and it was never done; hunt paused"))
+                    say(dim(f"  NEXT: {nxt[:100]}  - this model is not acting on its own plan: /model for another "
+                            "lead, or /hunt to try again"))
+                    self.s["_next_repeats"], self.s["_last_next"] = 0, ""
+                    with contextlib.suppress(Exception):
+                        line = goal_before_stop("hunt stuck on one NEXT line")
+                        if line:
+                            say(line)
+                    break
                 if self.s["_next_repeats"] >= 2:
-                    say(yellow(f"  the same NEXT line {self.s['_next_repeats'] + 1} turns in a row; nudging"))
-                    gnoc_hunt.nudge(prog, f"You ended the last {self.s['_next_repeats'] + 1} turns with the same NEXT "
-                                          f"line ({nxt[:100]!r}) and did not do it. This turn: fire that exact request "
-                                          "now with http_request and record the result, or mark the hypothesis "
-                                          "dead/exhausted with its negatives and pick another.")
+                    say(yellow(f"  the same NEXT line {reps + 1} turns in a row; nudging"))
+                    if nxt_tool:
+                        # the old text always said "fire that exact request with http_request"; for "NEXT: Call
+                        # hunt_brief" that is an order the model cannot map onto its own line
+                        gnoc_hunt.nudge(prog, f"You ended the last {reps + 1} turns with the same NEXT line "
+                                              f"({nxt[:100]!r}) and never called {nxt_tool}. Writing a NEXT line does "
+                                              f"not run anything. This turn: make the {nxt_tool} tool call itself, "
+                                              "or do something else and end on a different NEXT line.")
+                    else:
+                        gnoc_hunt.nudge(prog, f"You ended the last {reps + 1} turns with the same NEXT line "
+                                              f"({nxt[:100]!r}) and did not do it. This turn: fire that exact "
+                                              "request now with http_request and record the result, or mark the "
+                                              "hypothesis dead/exhausted with its negatives and pick another.")
                 # NO-PROGRESS BREAKER (2026-10-24): a 3-5-tool, 0-probe turn that just re-concludes "still a
                 # lead / not proven" and re-tries the refused promotion slips past thin-turn AND NEXT-repeat.
                 # Count those turns; after two, force a decision so the hunt pivots instead of spinning.
@@ -3776,8 +3796,10 @@ class Agent:
                 if self.interrupted:
                     say(yellow("  hunt paused; talk to it, or /hunt to resume"))
                     break
-                if not (ans or "").strip():
-                    # turn() returns "" on a lead model error: without this the loop restarted at once, forever
+                if not (ans or "").strip() or (ans or "").lstrip().startswith("(gnoc: the model "):
+                    # turn() returns "" on a lead model error: without this the loop restarted at once, forever.
+                    # gnoc's own "(gnoc: the model repeated itself twice and gave no answer ...)" is no answer
+                    # either (2026-12-12: the loop ran straight into another repeating turn after it).
                     empty += 1
                     if empty >= 3:
                         say(red("  three turns in a row with no answer (lead model down?); hunt paused"))

@@ -5,6 +5,22 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### A hunt that kept writing the same NEXT line
+
+- A hunt now pauses and hands control back when the model ends six turns in a row on the same NEXT line without
+  doing it. The goal stays open, and `/hunt` resumes. Before, a small lead wrote "NEXT: Call hypothesize" for 25
+  turns, about 50 tokens each, and the nudge fired every turn without effect.
+- A NEXT line counts as repeated only when the turn did not call the tool it names. When it names a tool, the nudge
+  says to make that tool call. It used to tell the model to fire an http_request even when the NEXT line was
+  "Call hunt_brief".
+- When a `hypothesize` tournament keeps nothing, its result says what to do instead: add one hypothesis by hand on
+  a route that exists (with an example that passes the gates), or mine routes first. After two such tournaments
+  with no new routes since, the HYPOTHESIZE phase stops telling the model to call `hypothesize`. With live
+  hypotheses the hunt goes on to PROBE; without any, it asks for `js_mine` on an unmined host or one hand-written
+  hypothesis. A newly learned route makes a tournament worth running again.
+- A turn that ends with "(gnoc: the model repeated itself twice and gave no answer ...)" counts as a turn with no
+  answer, so three in a row pause the hunt.
+
 ### A model too big for the computer, and a false "partly on the CPU" note
 
 - gnoc's engine (1.5.1) compares a model with the computer's GPU memory and RAM together. A model bigger than both
