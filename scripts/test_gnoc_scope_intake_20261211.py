@@ -461,7 +461,7 @@ class WindowsTextIsUtf8(unittest.TestCase):
         with open(os.path.join(HERE, "gnoc"), encoding="utf-8") as fh:
             src = fh.read()
         head = src[:src.index("import gnoc_compat")]
-        self.assertIn('if os.name == "nt" and not sys.flags.utf8_mode', head)
+        self.assertRegex(head, r'if \(os\.name == "nt" and __name__ == "__main__" and not sys\.flags\.utf8_mode')
         self.assertIn('"-X", "utf8"', head)
         # the source tree keeps it with the release templates; a release has it at the top
         for p in (os.path.join(HERE, "gnoc_release_files", "gnoc-launcher.py"),
