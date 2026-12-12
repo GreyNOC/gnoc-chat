@@ -78,7 +78,7 @@ jobs:
         run: |
           export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
           /usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate || true
-          timeout 300 python _diag_mac.py || true
+          python _diag_mac.py || true
       - name: Test suite
         working-directory: scripts
         shell: bash
