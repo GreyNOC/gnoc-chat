@@ -50,7 +50,20 @@ MODEL_PORTS = (11434, 11439, 11435)
 DEFAULT_PORTS = MODEL_PORTS + (22,)   # 22 only inventories a machine; it never authenticates to it
 MAX_SCAN_ADDRESSES = 1024
 MAX_RESPONSE = 64 << 10
-RELEASE_BASE = "https://chat.grey-noc.com/downloads/gnoc-chat/"
+
+
+def _release_base():
+    """The download folder a node's bootstrap fetches from: gnoc_update.BASE, the updater's own (GNOC_UPDATE_URL
+    included). A literal here is rewritten to a placeholder by the public build's sanitizer, so the public copy
+    would have bootstrapped nodes from "your-site.example" (export port 2026-12-11)."""
+    try:
+        import gnoc_update
+        return gnoc_update.BASE
+    except Exception:  # noqa: BLE001 - a test tree without the updater: the documented default
+        return (os.environ.get("GNOC_UPDATE_URL") or "https://your-site.example/downloads/gnoc-chat/").rstrip("/") + "/"
+
+
+RELEASE_BASE = _release_base()
 # 100.64.0.0/10 is the shared address space Tailscale and some carrier/CGNAT LANs use. Python classifies it as
 # neither private nor global; a node there is still a local machine, not the internet.
 CGNAT = ipaddress.ip_network("100.64.0.0/10")

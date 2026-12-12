@@ -10,6 +10,12 @@ so there is exactly one source of truth for what a role is set to.
 Binds 127.0.0.1 only; not reachable from the network. Run via pm2 (name: control-panel) or
 directly: python3 server.py, then open http://127.0.0.1:8787
 """
+import os
+import sys
+
+# gnoc_compat lives in scripts/, one level up; Python only adds this file's own folder (scripts/control-panel/)
+# to the import path, so without this the import fails and pm2 crash-loops the panel.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import gnoc_compat  # noqa: E402 - BASH/SH: Git for Windows bash on native Windows
 import hmac
 import json

@@ -8,7 +8,7 @@ run() { # <expect block|pass> <label> <command text>
   local expect="$1" label="$2" cmd="$3" out rc
   out=$(printf '%s' "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":$(python3 -c '
 import json,sys; print(json.dumps(sys.argv[1]))' "$cmd")}}" \
-        | HUNT_TARGET=program-62 bash "$HOOK" 2>&1)
+        | HUNT_TARGET=program-63 bash "$HOOK" 2>&1)
   rc=$?
   if [ "$expect" = block ]; then
     if [ $rc -ne 0 ]; then echo "  ok   BLOCKED  $label"; pass=$((pass+1));

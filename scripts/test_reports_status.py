@@ -130,7 +130,7 @@ class DraftCountPerProgram(unittest.TestCase):
 
 class UnderscoreProgramHandles(unittest.TestCase):
     """`<venue>_<program>_<slug>` was split on the first underscore, with a comment asserting that no
-    program handle contains one. program-19, program-32, program-60, program-50 and program-66 all
+    program handle contains one. program-19, program-32, program-61, program-50 and program-67 all
     do. program-19/autorelease-... was read as program "massive", slug "public_autorelease-...",
     the dedup check then missed the real row, and a PHANTOM held draft appeared for a program with
     nothing on disk (2026-10-25)."""

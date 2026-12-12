@@ -1,6 +1,6 @@
 """Lesson-book hygiene of 2026-10-25 (stdlib unittest, an isolated book, no network).
 
-The live book held 25+ lessons about program-102's INVENTED /api/v1/admin/twin route ("the admin twin endpoint requires a
+The live book held 25+ lessons about program-104's INVENTED /api/v1/admin/twin route ("the admin twin endpoint requires a
 JSON body with pid, device_class and action to trigger the terminal capability"), six of them filed under "*" and so
 recalled on program-32 and program-0, where both hunts then aimed at an "admin twin". Across 1,802 captures the
 words never appeared in a response, only in our own request bodies. These tests pin the gates and the audit."""
@@ -66,7 +66,7 @@ class Gates(_Book):
         self.assertIsNone(lid)
         self.assertIn("program-bound", how)
         lid, how = L.add("The /api/v1/admin/twin endpoint requires pid and action to trigger the terminal capability",
-                         WHY, "rule", "program-102", "reflection")
+                         WHY, "rule", "program-104", "reflection")
         self.assertEqual(how, "added")
 
     def test_a_site_or_infra_fact_naming_a_host_stays_universal(self):
@@ -85,9 +85,9 @@ class Gates(_Book):
                         "text": "POST /api/v1/orders with control:true answers 403 error_code 40003 as identity A"}]}
         turn = [{"role": "user", "content": "probe it"},
                 {"role": "tool", "content": "HTTP 403 len=35 /api/v1/orders error_code 40003 control:true identity A"}]
-        n = L.apply_ops(ops, program="program-102", turn=turn)
+        n = L.apply_ops(ops, program="program-104", turn=turn)
         self.assertEqual(n["added"], 1)
-        self.assertEqual(L.load()[0]["program"], "program-102")
+        self.assertEqual(L.load()[0]["program"], "program-104")
 
     def test_a_refused_add_is_counted_as_rejected(self):
         ops = {"add": [{"kind": "rule", "program": "*", "why": WHY,
@@ -125,14 +125,14 @@ class Grounding(_Book):
 
 class Audit(_Book):
     def seed(self):
-        self.program("program-102", scope_hosts=["www.temu-t.com", "seller.temu-t.com"], known=["/api/orders"],
+        self.program("program-104", scope_hosts=["www.temu-t.com", "seller.temu-t.com"], known=["/api/orders"],
                      captures=[("https://www.temu-t.com/api/v1/admin/twin", 403)] * 5
                      + [("https://www.temu-t.com/api/orders", 200)])
         rows = [
             ("L1", "rule", "*", "The 'SAME DEFECT, HIGHER-VALUE ASSET' move targets the admin twin"),
             ("L2", "rule", "*", "The 'admin twin' endpoint requires pid and action fields to trigger the terminal capability"),
-            ("L3", "fact", "program-102", "The /api/v1/admin/twin endpoint requires admin_twin:true to reach the terminal state"),
-            ("L4", "fact", "program-102", "/api/orders answers 200 as identity A with 702 bytes, 401 unauth"),
+            ("L3", "fact", "program-104", "The /api/v1/admin/twin endpoint requires admin_twin:true to reach the terminal state"),
+            ("L4", "fact", "program-104", "/api/orders answers 200 as identity A with 702 bytes, 401 unauth"),
             ("L5", "rule", "*", "On www.temu-t.com a plain-curl 403 is the TLS fingerprint; use curl_cffi, 12 probes"),
             ("L6", "fact", "*", "The host chat.greysite.com is served by pm2 app greynoc; public/ is live at once"),
             ("L7", "rule", "*", "A 403 with error_code 40003 on the admin twin is a LEAD needing admin_twin:true"),
@@ -154,7 +154,7 @@ class Audit(_Book):
         self.assertEqual(acts["L3"][0], "retire")                       # route only ever 403 on disk
         self.assertIn("never answered 2xx", acts["L3"][1])
         self.assertNotIn("L4", acts)                                    # a real fact about a real route
-        self.assertEqual(acts["L5"][0], "bind:program-102")                    # host owned by program-102's scope
+        self.assertEqual(acts["L5"][0], "bind:program-104")                    # host owned by program-104's scope
         self.assertNotIn("L6", acts)                                    # GreyNOC's site: no program, stays "*"
         self.assertEqual(acts["L7"][0], "retire")
         self.assertNotIn("L8", acts)                                    # GreyNOC's own lesson is never touched
@@ -165,7 +165,7 @@ class Audit(_Book):
         L.audit(apply=True)
         live = {r["id"]: r for r in L.load()}
         self.assertEqual(sorted(live), ["L4", "L5", "L6", "L8"])
-        self.assertEqual(live["L5"]["program"], "program-102")
+        self.assertEqual(live["L5"]["program"], "program-104")
         retired = {r["id"]: r for r in L.load(L.RETIRED)}
         self.assertEqual(sorted(retired), ["L1", "L2", "L3", "L7"])
         self.assertTrue(all(r["reason"].startswith("audit: ") for r in retired.values()))

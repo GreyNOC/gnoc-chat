@@ -123,7 +123,7 @@ def t_decode(ctx, text):
     out = gnoc_sec.decode(str(text))
     t = str(text).strip()
     if out.startswith("no known encoding") and t.startswith("eyJ") and t.count(".") < 2:
-        # the 9B lead retypes a JWT from a truncated capture line and loses its tail (program-102 2026-10-23)
+        # the 9B lead retypes a JWT from a truncated capture line and loses its tail (program-104 2026-10-23)
         out += ("; this looks like a JWT cut short (a JWT has two dots and three parts). Pass the WHOLE token: read "
                 "the raw capture file with read_file and copy the complete value, do not retype it from a summary")
     return out
@@ -454,7 +454,7 @@ def t_identities(ctx, action="list", name=None, headers=None, from_raw=None, tok
         if from_raw:
             fr = str(from_raw).strip()
             if fr.startswith(("{", "[", "eyJ")) or "\n" in fr or len(fr) > 400:
-                # the 9B lead pasted a mail.tm inbox JSON and then its JWT here 12 times (program-102 2026-10-23)
+                # the 9B lead pasted a mail.tm inbox JSON and then its JWT here 12 times (program-104 2026-10-23)
                 return ("bad arguments: from_raw must be the PATH of a raw capture written by http_request "
                         "(targets/<program>/hunts/.../raw/<id>.json), not the token or JSON itself. A token copied "
                         "out of an inbox file (mail.tm, roles ROLE_USER) is the MAILBOX session, not a target "
@@ -485,7 +485,7 @@ def t_identities(ctx, action="list", name=None, headers=None, from_raw=None, tok
 
 
 def _provision_budget(program, action, tag, tags, record=True):
-    """Why a fresh browser signup must NOT run now, or '' when it may. Two receipts (program-102 2026-10-23): the lead
+    """Why a fresh browser signup must NOT run now, or '' when it may. Two receipts (program-104 2026-10-23): the lead
     re-ran `provision action=pair` twice in 40 minutes while A and B already sat in targets/<p>/accounts/ with
     status submitted and an inbox token (the verify code was the missing step, not another signup); and every
     attempt leaves the shared residential egress, which the first worker measured as rate-gated after ~6 tries."""
@@ -584,7 +584,7 @@ def _identity_from_state(program, tag, state_path, note):
         return ("identity not saved: no in-scope cookies in the state file; log in with http_request and then "
                 "identities action=save from_raw=<that raw capture>")
     if not session_like:
-        # the chat's provision pair on program-102 returned status=submitted and saved A and B whose jars held only
+        # the chat's provision pair on program-104 returned status=submitted and saved A and B whose jars held only
         # region / language / currency / _nano_fp / timezone / img_sup: a VISITOR, not an account (2026-10-23)
         names = ", ".join(p.split("=", 1)[0] for p in pairs)[:160]
         return (f"identity not saved: the browser jar holds only preference cookies ({names}), no session cookie "
@@ -646,7 +646,7 @@ def t_provision(ctx, action="register", program=None, signup_url=None, tag="A", 
         return "no active program: call set_program first (accounts are kept per program)"
     action = str(action or "register").strip().lower()
     tag = re.sub(r"[^A-Za-z0-9_-]", "", str(tag or "A"))[:24] or "A"
-    # Egress matters more than the captcha on a reputation-scored signup (T-26c): program-102 answered 429 "System busy" to
+    # Egress matters more than the captcha on a reputation-scored signup (T-26c): program-104 answered 429 "System busy" to
     # a CORRECT code from every datacenter client and lets the same flow through from a residential IP. Default to
     # the phone egress (scripts/PHONE-EGRESS.md, socks5h://127.0.0.1:1081) when it is up, unless told otherwise.
     if proxy is None:
@@ -800,7 +800,7 @@ def t_provision(ctx, action="register", program=None, signup_url=None, tag="A", 
 def _login_shape(raw_path):
     """A reason the capture is NOT a login exchange, or '' when it is. An anonymous 403 on /api/admin/config carried
     a Set-Cookie (api_uid=...) and the lead saved it as 'identity A', then probed 'as A' for three hours with a
-    visitor cookie it mistook for an account (program-102 2026-10-23). A session comes from a login-shaped request (a
+    visitor cookie it mistook for an account (program-104 2026-10-23). A session comes from a login-shaped request (a
     write to an auth route) or a response that names the account; everything else is a visitor jar."""
     (
         _AUTH_PATH, _ID_MARKER, json, re,
@@ -840,7 +840,7 @@ def _login_shape(raw_path):
 def _identity_from_storage_state(program, name, path, note):
     """A Playwright storage_state.json (top-level "cookies" list) is a browser jar, not a capture. It becomes an
     identity ONLY when provisioning verified the account behind it (targets/<p>/accounts/<tag>.json with status
-    ok or submitted); the program-102 lead tried to save hunts/provision-20261023/A.state.json, the jar of a signup that
+    ok or submitted); the program-104 lead tried to save hunts/provision-20261023/A.state.json, the jar of a signup that
     never completed (2026-10-23). Returns None when the file is not a storage state."""
     (
         WS, _identity_from_state, _rel, json, os,

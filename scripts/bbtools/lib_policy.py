@@ -2,7 +2,7 @@
 """lib_policy - T-156 (automation ban) + per-program rate + identification header, as code, in ONE place.
 
     from bbtools import lib_policy
-    p = lib_policy.policy("program-60")
+    p = lib_policy.policy("program-61")
     if not p["network_ok"]:
         sys.exit(f"REFUSED: {p['status']} {p['evidence']}")
 
@@ -34,17 +34,17 @@ BAN_RES = [re.compile(r, re.I) for r in (
     # the two auto-hunt.py alternatives, verbatim
     r"(automated (scanning|tools?|testing)|scanners?)[^.\n]{0,40}(prohibited|not (allowed|permitted)|forbidden|banned)",
     r"(do not|don't|must not)[^.\n]{0,20}(use )?(automated|scanners?)",
-    # 2026-10-21 additions (F1: program-92, program-56, umbrella were missed)
+    # 2026-10-21 additions (F1: program-94, program-56, umbrella were missed)
     r"\bno automated (scann|scanner|tool|test)",
     r"automated scanners?,?\s*(tools?,?\s*)?(and the like\s*)?(is|are)\s*(strictly\s*)?(disallowed|prohibited|forbidden|not (allowed|permitted))",
     r"(scanners?|automated (tools?|scanning))[^.\n]{0,60}(disallowed|will (result|lead) in|disqualif|suspen)",
-    # 2026-10-21 harmony 2.1: the two AI-agent alternatives from auto-target.BAN_RE, verbatim (program-88:116).
+    # 2026-10-21 harmony 2.1: the two AI-agent alternatives from auto-target.BAN_RE, verbatim (program-90:116).
     # auto-target's `bots?` alternatives are deliberately NOT ported: their false-ban rate is unmeasured.
 )]
 # An AI-AGENT ban is categorically different from a SCANNER ban and must stay a HARD block: the programme
 # is refusing US, not a tool we chose. These two alternatives used to sit in BAN_RES with the scanner
 # patterns, so both produced the same total network block (2026-10-21 harmony 2.1, from auto-target.BAN_RE,
-# program-88:116).
+# program-90:116).
 AGENT_BAN_RES = [re.compile(r, re.I) for r in (
     r"(prohibit|forbid|ban|not allow)[^.\n]{0,40}(ai agents?|llms?|large language|generative ai|third-party (llm|ai))",
     r"(ai agents?|llms?|generative ai)[^.\n]{0,40}(prohibited|not (allowed|permitted)|forbidden|banned)",
@@ -61,8 +61,8 @@ AGENT_BAN_RES = [re.compile(r, re.I) for r in (
     r"\bno (ai|llm|autonomous|ai[- ]powered)[- ]?(agents?|tools?|testing|bots?|hacking)\b",
 )]
 RPS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:requests?|reqs?|rps)?\s*(?:/|per)\s*(second|sec|s|minute|min)\b", re.I)
-# A DIRECTIVE, NOT A MENTION (2026-11-04, program-75). The alternation used to list only the VENUE names, so
-# it matched program-75 PROGRAM.md:47 "Bugcrowd mandates no platform-wide identification header (unlike
+# A DIRECTIVE, NOT A MENTION (2026-11-04, program-77). The alternation used to list only the VENUE names, so
+# it matched program-77 PROGRAM.md:47 "Bugcrowd mandates no platform-wide identification header (unlike
 # HackerOne's `X-HackerOne:`)" - a sentence saying the header must NOT be sent - and missed the real
 # directive on the next line, "X-Bug-Bounty: BugCrowd-<username>", because "Bug-Bounty" names no venue.
 # The harness then sent an unrequested X-HackerOne and NOT the header their penalty-stacking clause prices
@@ -71,28 +71,28 @@ RPS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:requests?|reqs?|rps)?\s*(?:/|per)\s*(
 # not qualify), then a negated mention is dropped in header_directive().
 HDR_RE = re.compile(r"\b(X-(?:[A-Za-z0-9-]*-)?(?:HackerOne|Bugcrowd|Bug-?Bounty|Intigriti|YesWeHack|YWH|Researcher)"
                     r"[A-Za-z0-9-]*)\s*:", re.I)
-# The same directive written as prose, with no colon: program-99 PROGRAM.md:61 "Every request must include the
+# The same directive written as prose, with no colon: program-101 PROGRAM.md:61 "Every request must include the
 # X-Bugcrowd header with Bugcrowd username for e.g: Bugcrowd-<Username>". HDR_RE alone missed it, so the
-# harness sent program-99 NO identification header while its brief says EVERY request must carry one (2026-11-06).
+# harness sent program-101 NO identification header while its brief says EVERY request must carry one (2026-11-06).
 HDR_WORD_RE = re.compile(r"\b(X-(?:[A-Za-z0-9-]*-)?(?:HackerOne|Bugcrowd|Bug-?Bounty|Intigriti|YesWeHack|YWH|"
                          r"Researcher)[A-Za-z0-9-]*)`?\s+header\b", re.I)
 # "no X-Bug-Bounty header", "unlike HackerOne's X-HackerOne", "do not send X-...": a mention that forbids
 # or contrasts the header. Checked within the 60 chars BEFORE a match, since English leads with the
 # negation ("Bugcrowd mandates no ... header (unlike HackerOne's `X-HackerOne:`)").
-# LEADING WORD BOUNDARY MATTERS: "never" must not match inside "whenever" (measured: program-60's REAL
+# LEADING WORD BOUNDARY MATTERS: "never" must not match inside "whenever" (measured: program-61's REAL
 # directive "include your HackerOne username ... whenever feasible using a custom header: X-HackerOne:"
 # was dropped as a negation until the \b went in front).
 _HDR_NEG_RE = re.compile(r"\b(no|not|unlike|cannot|can't|isn't|aren't|without|do not|don't|never|"
                          r"no longer|instead of|rather than|in contrast)", re.I)
 # MANY PROGRAMMES CARRY THEIR IDENTIFICATION IN THE USER-AGENT, NOT IN A HEADER, and HDR_RE is blind to
-# those. program-73:45 "add the following User-Agent header ... User-agent: hackerone -. Requests that will
-# not contain this ... might get blocked by our tools/SOC team"; program-62:27 'Append the string
+# those. program-75:45 "add the following User-Agent header ... User-agent: hackerone -. Requests that will
+# not contain this ... might get blocked by our tools/SOC team"; program-63:27 'Append the string
 # "bugbounty" to your user agent'; program-55 wants `vendorresearcher_<handle>`. Missing the literal is
 # not cosmetic: the programme says it will BLOCK you, and the agent then reads its own 403s as a hard
-# target. Captured 2026-10-28: a /hunt program-73 run sent X-HackerOne (never asked for) and NOT the UA
+# target. Captured 2026-10-28: a /hunt program-75 run sent X-HackerOne (never asked for) and NOT the UA
 # literal, and every one of its 20+ probes came back 403 len=716.
 QUOTES = "\"'\u201c\u201d\u2018\u2019`"
-# Two shapes, in priority order, and the COLON form must win: program-73's line carries BOTH a prose
+# Two shapes, in priority order, and the COLON form must win: program-75's line carries BOTH a prose
 # mention ("add the following User-Agent header ... - ") and the real directive ("User-agent: hackerone"),
 # and a dash-tolerant pattern captured the words "User-agent" instead of the literal.
 UA_COLON_RE = re.compile(r"user[-\s]?agent\s*[:=]\s*[" + QUOTES + r"]?([A-Za-z0-9_][A-Za-z0-9_.<>-]{2,40})", re.I)
@@ -117,7 +117,7 @@ def ua_literal(text: str):
     """The literal a programme wants carried in the User-Agent, else None.
 
     Returns the TOKEN only; the caller splices it into a real browser UA. A bare literal as the whole
-    UA is usually wrong: program-73's own JS bootstrap breaks on a UA of exactly "hackerone", so the house
+    UA is usually wrong: program-75's own JS bootstrap breaks on a UA of exactly "hackerone", so the house
     rule is a real Chrome UA ENDING in the literal.
     """
     for ln in (text or "").splitlines():
@@ -133,7 +133,7 @@ def ua_literal(text: str):
 IMMUNEFI_RE = re.compile(r"immunefi", re.I)
 # a bare "immunefi" hit inside a negation window ("no X/Y/Immunefi intermediary", "not on Immunefi",
 # "unlike Immunefi") is a program DISTINGUISHING itself from Immunefi, not an Immunefi program -
-# 2026-10-21, caught on program-93: PROGRAM.md's own "no HackerOne/.../Immunefi intermediary" line
+# 2026-10-21, caught on program-95: PROGRAM.md's own "no HackerOne/.../Immunefi intermediary" line
 # false-positived the venue gate and silently refused every automated lane for a self-hosted program.
 IMMUNEFI_NEG_RE = re.compile(r"\b(no|not|non-?|without|unlike|rather than|isn.?t|aren.?t)\b[^.]{0,60}$", re.I)
 H1_SCOPE_RE = re.compile(r"hackerone", re.I)
@@ -233,7 +233,7 @@ def evaluate(program: str, text, scope_head: str = "", overrides=(None, None), h
         hname = header_directive(text)
         if hname:
             # THE VALUE SHAPE IS PART OF THE DIRECTIVE. X-Bug-Bounty takes "<Venue>-<username>"
-            # ("X-Bug-Bounty: BugCrowd-<username>", program-75 PROGRAM.md:48); X-HackerOne takes the bare
+            # ("X-Bug-Bounty: BugCrowd-<username>", program-77 PROGRAM.md:48); X-HackerOne takes the bare
             # handle. A bare handle in X-Bug-Bounty loses the attribution their clause prices.
             val = hdl
             if hname.lower().startswith("x-bug") and hdl and not re.match(r"(bugcrowd|hackerone|intigriti|"
@@ -249,7 +249,7 @@ def evaluate(program: str, text, scope_head: str = "", overrides=(None, None), h
     # THE BLANKET FALLBACK IS GONE (T-294, 2026-10-28). It used to read "this SCOPE.txt came from the
     # HackerOne API" as "this programme wants an X-HackerOne header", which added an identification header
     # to 81 of 132 intaken programmes while only 21 policies name one. Our own killrule says an
-    # unrequested X-HackerOne-Handle 403'd 25+ program-96 hosts and CORS-broke program-0's SPA, and HARNESS.md
+    # unrequested X-HackerOne-Handle 403'd 25+ program-98 hosts and CORS-broke program-0's SPA, and HARNESS.md
     # says plainly: IF THE PROGRAMME'S POLICY ASKS FOR NO HEADER, SEND NO HEADER. An unrequested header is
     # an unusual request attribute that a WAF fingerprints, and the agent then reads the block as a dead
     # estate. Only a header the POLICY names is sent now.
@@ -275,8 +275,8 @@ def evaluate(program: str, text, scope_head: str = "", overrides=(None, None), h
 
 # ---------- EXCLUDED FUNCTIONALITY ----------
 # The scope gate checks HOSTS. Nothing checked what the programme put OUT OF SCOPE by FUNCTION, so an agent
-# could spend a whole budget on a surface the programme will not read. Measured 2026-10-28: a /hunt program-73
-# session fired ~40 probes at /ro/user/register while program-73's PROGRAM.md line 10 reads
+# could spend a whole budget on a surface the programme will not read. Measured 2026-10-28: a /hunt program-75
+# session fired ~40 probes at /ro/user/register while program-75's PROGRAM.md line 10 reads
 # "***All our LOGIN services are out of scope for the moment." The brief printed that line and nothing acted
 # on it. This is a WARNING, never a block: "LOGIN services" may or may not cover registration, and that
 # judgement is the hunter's. It just has to be made deliberately instead of by accident.
@@ -304,7 +304,7 @@ def exclusion_lines(text: str):
 
 
 # A policy says "LOGIN services"; a hypothesis says "/ro/user/register". Same family, zero shared tokens,
-# so a bare intersection misses it - measured on program-73, where the agent went back to the registration
+# so a bare intersection misses it - measured on program-75, where the agent went back to the registration
 # route one turn after being told login was out of scope. Expanding the POLICY side (not the hypothesis
 # side) keeps this conservative: the families below only widen what the programme itself named.
 _EXCL_SYNONYMS = {
@@ -397,7 +397,7 @@ def policy(program: str, root: str = WS_ROOT) -> dict:
     # READ BOTH FILENAMES. HARNESS.md says it plainly: "Some programmes have no PROGRAM.md, only
     # policy.md - check both." The loader only ever opened PROGRAM.md, so 35 intaken programmes that
     # carry a real policy.md were scored NO-POLICY and had network_ok False, i.e. the agent could not
-    # send them a single request AND could not see their rate limits or identification carrier. program-62
+    # send them a single request AND could not see their rate limits or identification carrier. program-63
     # is one of them, and its policy.md:27 is the line that mandates the "bugbounty" User-Agent literal.
     # Concatenated rather than first-wins, so a ban or a carrier in EITHER file is honoured.
     parts = []
@@ -418,7 +418,7 @@ def policy(program: str, root: str = WS_ROOT) -> dict:
 
 def selfcheck() -> None:
     ban = [
-        "Use of automated scanners, tools, and the like is strictly disallowed",          # program-92:109
+        "Use of automated scanners, tools, and the like is strictly disallowed",          # program-94:109
         "No automated scanners (e.g., Nuclei) or bulk discovery scans.",                    # program-56:79
         "No Automated Scanning: do not run automated scanners against our assets.",        # umbrella:138
         "Automated scanning is prohibited.",
@@ -427,13 +427,13 @@ def selfcheck() -> None:
     ]
     # An AI-agent ban is the ONLY kind that stops us touching the target: it refuses the researcher.
     agent_ban = [
-        "We prohibit any AI agents from searching for vulnerabilities",                     # program-88:116
+        "We prohibit any AI agents from searching for vulnerabilities",                     # program-90:116
         "LLMs are not permitted to test this scope.",
         "Generative AI is forbidden for vulnerability discovery.",
     ]
     ok = [
-        "If using automated scanning tools, include your HackerOne username in requests",  # program-60
-        "Avoid excessive automated scanning; keep requests to 10 per second or lower.",    # program-66
+        "If using automated scanning tools, include your HackerOne username in requests",  # program-61
+        "Avoid excessive automated scanning; keep requests to 10 per second or lower.",    # program-67
         "Do not perform denial of service attacks.",
         "Reports written with the help of AI must be verified by the researcher",
     ]
@@ -461,11 +461,11 @@ def selfcheck() -> None:
     # single crafted request, which is what _scan_gate's own refusal text tells it to do. Only an
     # AI-agent ban closes the network. Before this, 10 of 132 intaken programmes were fully unreachable
     # and 9 of them banned scanners rather than us.
-    sc = e("x\nDo not use Scanners such as Nessus, acunetix, etc.")                    # program-73:9
+    sc = e("x\nDo not use Scanners such as Nessus, acunetix, etc.")                    # program-75:9
     assert sc["status"] == "SCANNERS-BANNED", sc["status"]
     assert sc["network_ok"] is True, "a scanner ban must NOT close the network leg"
     assert sc["scanners_ok"] is False, "a scanner ban must still block the scanners"
-    ab = e("x\nWe prohibit any AI agents from searching for vulnerabilities")          # program-88:116
+    ab = e("x\nWe prohibit any AI agents from searching for vulnerabilities")          # program-90:116
     assert ab["status"] == "AGENT-BANNED", ab["status"]
     assert ab["network_ok"] is False, "an AI-agent ban MUST close the network leg"
     assert ab["scanners_ok"] is False
@@ -474,7 +474,7 @@ def selfcheck() -> None:
     assert both["status"] == "AGENT-BANNED" and not both["network_ok"]
     assert e("nothing")["scanners_ok"] is True
     assert e("send X-HackerOne: your_username")["header"] == ["X-HackerOne", "h"]
-    # 2026-11-04 program-75: a DIRECTIVE, NOT A MENTION. PROGRAM.md:47 says Bugcrowd mandates no
+    # 2026-11-04 program-77: a DIRECTIVE, NOT A MENTION. PROGRAM.md:47 says Bugcrowd mandates no
     # platform-wide header and names X-HackerOne only to CONTRAST it; :48 is the real directive,
     # "X-Bug-Bounty: BugCrowd-<username>". Before the fix the harness sent an unrequested X-HackerOne
     # and not the mandated header (worth up to 50% of the bounty under their penalty stacking).
@@ -483,12 +483,12 @@ def selfcheck() -> None:
            "    - X-Bug-Bounty: BugCrowd-<username>\n")
     assert e(_tm)["header"] == ["X-Bug-Bounty", "BugCrowd-h"], e(_tm)["header"]
     # the value shape: X-Bug-Bounty takes <Venue>-<handle>, not the bare handle. The prefix mirrors the
-    # brief's own spelling when it gives one (evaluate(), "Bugcrowd-<Username>" on program-99); with no spelled
+    # brief's own spelling when it gives one (evaluate(), "Bugcrowd-<Username>" on program-101); with no spelled
     # prefix it defaults to BugCrowd-. This line used to expect BugCrowd- for a brief spelling "Bugcrowd-",
-    # which predates the mirror rule and contradicted the program-99 assertion below.
+    # which predates the mirror rule and contradicted the program-101 assertion below.
     assert e("send X-Bug-Bounty: Bugcrowd-<username>")["header"][1] == "Bugcrowd-h"
     assert e("send X-Bug-Bounty: <username>")["header"][1] == "BugCrowd-h"
-    # program-99 PROGRAM.md:61: the directive in prose, no colon, value prefix spelled "Bugcrowd-"
+    # program-101 PROGRAM.md:61: the directive in prose, no colon, value prefix spelled "Bugcrowd-"
     _rp = e("- Every request must include the X-Bugcrowd header with Bugcrowd username for e.g: Bugcrowd-<Username>'")
     assert _rp["header"] == ["X-Bugcrowd", "Bugcrowd-h"], _rp["header"]
     assert e("We do not want an X-Bugcrowd header on requests.")["header"] is None
@@ -510,7 +510,7 @@ def selfcheck() -> None:
     assert e("User-agent: hackerone")["ua_literal"] == "hackerone"
     assert e("plain")["header"] is None
     assert not e("This is an Immunefi program.")["network_ok"]
-    # 2026-10-21 program-93 false positive: self-hosted program distinguishing itself FROM Immunefi
+    # 2026-10-21 program-95 false positive: self-hosted program distinguishing itself FROM Immunefi
     assert e("No HackerOne/Bugcrowd/Intigriti/YesWeHack/Immunefi intermediary.")["network_ok"]
     assert e("Unlike Immunefi, this program pays in BTC directly.")["network_ok"]
     b = "Automated scanning is prohibited."

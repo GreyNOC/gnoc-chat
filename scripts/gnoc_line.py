@@ -389,7 +389,7 @@ def gate_probe(program, wo, path):
     if not item:
         return False, f"{hid!r} is not a hypothesis of this work order", {}
     # counted=True: probes spent on a route that only ever refused (gnoc_hunt.walled_routes, T-49) do not reach
-    # the floor; 14 of program-102 H6's 20 probes were one 403 shape on an invented path (2026-10-25)
+    # the floor; 14 of program-104 H6's 20 probes were one 403 shape on an invented path (2026-10-25)
     probes, bursts = H.floor_status(program, hid, counted=True) if "counted" in H.floor_status.__code__.co_varnames \
         else H.floor_status(program, hid)
     o = O.oracles(program).get(item.get("oracle_id") or "") or {}

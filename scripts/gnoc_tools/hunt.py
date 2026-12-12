@@ -280,7 +280,7 @@ def t_graphql(ctx, url, field=None, args=None, select=None, op="query", wrap=Non
     seen = ctx.s.setdefault("_not_graphql", {}) if isinstance(getattr(ctx, "s", None), dict) else {}
     key = str(url).split("?")[0].rstrip("/").lower()
     if key in seen:
-        # program-79 gnoc run 2026-11-26: the lead sent graphql field=root to a docs site three times; each answer was
+        # program-81 gnoc run 2026-11-26: the lead sent graphql field=root to a docs site three times; each answer was
         # an HTML page. An endpoint that did not answer as GraphQL once will not on the next query either.
         return (f"not sent: {url} already answered a GraphQL request as {seen[key]}, so it is not a GraphQL "
                 "endpoint. Find the real one in the app's JS (js_mine) or use http_request for this API.")
@@ -357,7 +357,7 @@ def _count_ghost(ctx, url):
 
 def _ghost_strict(ctx, program, url):
     """For burst and matrix tools: a path that is not in the mined routes AND already answered as a ghost once, or
-    is simply unknown while routes exist, is refused before any wire. race fired 8+8 at /api/admin/config (program-102)."""
+    is simply unknown while routes exist, is refused before any wire. race fired 8+8 at /api/admin/config (program-104)."""
     (
         _GHOST_SKIP_EXT, _ghost_key, _ghost_text, _load_known_paths,
     ) = bind(
@@ -390,7 +390,7 @@ def _ghost_strict(ctx, program, url):
 
 def _ghost_gate(ctx, program, url):
     """The note alone did not stop it: after GHOST-PATH on /api/seller/dashboard the lead sent the same path again
-    with a header, then a body, then as a probe_matrix and a sweep (program-102 2026-10-23). The third plain probe of a
+    with a header, then a body, then as a probe_matrix and a sweep (program-104 2026-10-23). The third plain probe of a
     ghost path in one turn is refused with the fix; a mined route is never gated."""
     (
         GHOST_LIMIT, _ghost_key, _ghost_text,
@@ -431,7 +431,7 @@ def _index_routes(program, limit=400):
     """Routes we have ACTUALLY CAPTURED for this programme's in-scope hosts, read from the hunt index.
 
     The mined-route gate is right to refuse an invented path, but it is only as good as what js_mine
-    happened to find. Measured 2026-10-28 on program-73: known-paths.txt held THREE routes, all static JS,
+    happened to find. Measured 2026-10-28 on program-75: known-paths.txt held THREE routes, all static JS,
     so the agent dutifully stayed inside them and hypothesised "RCE" and "seam-race pay-then-verify"
     about /static/js/fetchConfig/app - a static config file - because that was all it was allowed to
     touch. Meanwhile the index already held
@@ -876,7 +876,7 @@ def t_gnoc(ctx, args):
 
 
 def resolve_program(name, strict=False):
-    """'META', 'meta', 'program-64', or a path under targets/<program>/ -> the program handle, else None.
+    """'META', 'meta', 'program-65', or a path under targets/<program>/ -> the program handle, else None.
     Exact first, then case-insensitive, then a UNIQUE prefix / substring match among intaken programs.
     strict: no prefix / substring tier. For scanning the words of free text, where a substring match turns
     English into a target: "make all tests pass" -> program-53 ("all"), "pass ci" -> 1vault (2026-10-24)."""
@@ -898,7 +898,7 @@ def resolve_program(name, strict=False):
         return None   # a fresh workspace has no targets/ yet: free text is not a program
     low = name.lower()
     tests = [lambda d: d == name, lambda d: d.lower() == low,
-             lambda d: re.split(r"[-_]", d.lower())[0] == low]  # META -> program-64 (first word of the handle)
+             lambda d: re.split(r"[-_]", d.lower())[0] == low]  # META -> program-65 (first word of the handle)
     if not strict:
         tests += [lambda d: d.lower().startswith(low), lambda d: low in d.lower()]
     for test in tests:
@@ -1137,7 +1137,7 @@ def t_pick_target(ctx, switch=True, n=10, kind="target"):
 def _dir_from(path):
     """Resolve a directory the user named: absolute, ~, relative to the current dir, relative to the workspace,
     relative to home (`/dir .gnoc` from anywhere), a sibling of the current dir, or a bare program
-    name (META -> targets/program-64)."""
+    name (META -> targets/program-65)."""
     (
         WS, os, resolve_program, root,
     ) = bind(
@@ -1323,7 +1323,7 @@ def _turn_program(ctx):
     """The one program handle this turn names, when exactly one is named and it is not the active one.
 
     Two passes, both narrow on purpose. A bare token counts only when it IS a handle (exact, or case-only),
-    which is why "probe bravo now" is caught without a preposition. The first-word tier ("meta" -> program-64)
+    which is why "probe bravo now" is caught without a preposition. The first-word tier ("meta" -> program-65)
     is allowed only right after a preposition, because on its own it turns English into a target: "the common
     case" would otherwise resolve to program-32 and refuse an unrelated write."""
     (
@@ -1367,13 +1367,13 @@ def _program_gate_write(ctx, what):
     if not ctx.program:
         # NO sticky program means there is no OTHER ledger to mis-file into: _read_program resolves the
         # turn's program and the write lands where it was asked for. Refusing here told the model that
-        # adding a program-63 hypothesis "would land on the wrong target's ledger" when the active program
+        # adding a program-64 hypothesis "would land on the wrong target's ledger" when the active program
         # was None - a refusal naming no real risk, which is the other half of the _need_program defect
         # above (measured 2026-11-03, same lane).
         return None
     return (f"refused: this turn is about {other}, but the active program is {ctx.program}, so {what} would land on "
             f"the wrong target's ledger. Call set_program(program='{other}') first, then repeat this call. (Measured "
-            "2026-10-25: a hypothesis asked for on program-102 was written into program-64.)")
+            "2026-10-25: a hypothesis asked for on program-104 was written into program-65.)")
 
 
 def _read_program(ctx):
@@ -1397,7 +1397,7 @@ def _need_program(ctx):
     It used to test ONLY the sticky ctx.program, while _read_program two lines down in every caller
     already resolves the program the TURN names. So on a conversation with no sticky program every
     ledger call died with "no active program" even when the turn named one by handle. Measured
-    2026-11-03: a resumed program-63 conversation carried no sticky program, the two hypotheses the
+    2026-11-03: a resumed program-64 conversation carried no sticky program, the two hypotheses the
     turn asked for by name were refused, and the lane fired nothing for two turns while the model
     read the refusal as "the ledger is unavailable"."""
     (
@@ -1533,7 +1533,7 @@ def t_hunt_hypothesis(ctx, action="list", id=None, title=None, crown=None, assum
         ctx.s["_promo_refusals"][key] = int(ctx.s["_promo_refusals"].get(key) or 0) + 1
     out = _add_refusal_example(ctx, prog, action, out)   # F3: the third identical refusal carries a passing shape
     # EXCLUDED FUNCTIONALITY (2026-10-28). The scope gate checks hosts; nothing checked what the programme
-    # put out of scope by FUNCTION. A /hunt program-73 session spent ~40 probes on /ro/user/register while
+    # put out of scope by FUNCTION. A /hunt program-75 session spent ~40 probes on /ro/user/register while
     # PROGRAM.md line 10 says "All our LOGIN services are out of scope for the moment" - the brief printed
     # that line and nothing acted on it. A warning, never a block: whether "LOGIN services" covers
     # registration is the hunter's judgement, it just has to be made on purpose.

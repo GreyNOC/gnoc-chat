@@ -1,9 +1,9 @@
 """Venue-side filing record for venues that have NO API and NO public feed.
 
-WHY THIS EXISTS (receipt, 2026-10-28). `reports/drafts/program-64/E-mcpguard-fork-escape` was filed
+WHY THIS EXISTS (receipt, 2026-10-28). `reports/drafts/program-65/E-mcpguard-fork-escape` was filed
 THREE times. Meta closed it Not Applicable twice (#1046966351699081, #1056950997367283) before the
 third filing (#1073417372387312) went out. Nothing on disk recorded any of it: a UI filing never
-writes `reports/submitted/`, program-64 has no API, and the draft's own dedup stamp read
+writes `reports/submitted/`, program-65 has no API, and the draft's own dedup stamp read
 "self-hosted program, no public hacktivity feed" - which the pipeline treated as THERE IS NO
 CHANNEL TO CHECK rather than THE CHANNEL IS OUR OWN LOGGED-IN REPORT LIST. dedup-scout, the
 reviewer and report-killer all checked `reports/submitted/`, `reports/archive/` and the public
@@ -132,7 +132,7 @@ def check(program, venue, title=None):
     if not d:
         return False, (f"venue {venue} has no API, and there is no record of what we have already filed on it. "
                        f"Run: scripts/venue-reports.py {program} --refresh (reads our own report list from the "
-                       "authed browser). Filing blind here already cost three filings of one finding on program-64")
+                       "authed browser). Filing blind here already cost three filings of one finding on program-65")
     age = age_days(program)
     if age is not None and age > MAX_AGE_DAYS:
         return False, (f"the venue report list for {program} is {age:.0f} days old (max {MAX_AGE_DAYS}): "

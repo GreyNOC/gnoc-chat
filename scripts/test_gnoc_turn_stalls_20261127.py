@@ -154,5 +154,61 @@ class WrittenCallToAnUnofferedTool(unittest.TestCase):
         self.assertTrue(any("was not loaded this turn" in s for s in self.said))
 
 
+class AFollowUpMidTaskKeepsItsTools(unittest.TestCase):
+    """2026-12-11: setting up a hunt folder, a short follow-up read as chat, the turn had no tools, and the lead
+    wrote bg/powershell as <function=...> text that never ran."""
+
+    WORKED = [{"role": "user", "content": "set up a hunt folder"},
+              {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "bash", "arguments": {}}}]},
+              {"role": "tool", "content": "made C:/hunt"},
+              {"role": "assistant", "content": "Made C:/hunt. Want me to move it to the B drive?"}]
+    WRITTEN = [{"role": "user", "content": "set up a hunt folder"},
+               {"role": "assistant", "content": "Trying again:\n<tool_call>\n<function=bg>\n<parameter=action>\n"
+                "start\n</parameter>\n<parameter=command>\nmkdir B:/hunt\n</parameter>\n</function>\n</tool_call>"}]
+    DONE = [{"role": "user", "content": "fix the test"},
+            {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "bash", "arguments": {}}}]},
+            {"role": "tool", "content": "1 passed"},
+            {"role": "assistant", "content": "Done, the test passes."}]
+
+    def test_follow_ups_after_work_carry_it_on(self):
+        for hist, t in ((self.WORKED, "sure"), (self.WORKED, "ok put it on the b drive"),
+                        (self.WORKED, "sure, B drive"), (self.WRITTEN, "ok use powershell"),
+                        (self.WRITTEN, "ok the tool isnt working"), (self.WRITTEN, "ok"),
+                        (self.DONE, "cool it didnt work")):
+            self.assertTrue(G.is_conversation(t), t)   # alone, each reads as chat...
+            self.assertTrue(G.continues_work(t, hist), t)   # ...after work, it is the work
+
+    def test_social_replies_stay_chat(self):
+        for hist, t in ((self.WORKED, "thanks"), (self.WORKED, "how are you"),
+                        (self.WORKED, "thanks, how are you?"), (self.DONE, "ok"), (self.DONE, "thanks"),
+                        (self.WRITTEN, "ok, without using any tools, summarize"),
+                        ([{"role": "user", "content": "hey"}, {"role": "assistant", "content": "Hi!"}], "ok b drive"),
+                        ([], "ok b drive")):
+            self.assertFalse(G.continues_work(t, hist), t)
+
+    def test_the_turn_offers_tools(self):
+        import shutil
+        import tempfile
+        tmp = tempfile.mkdtemp(prefix="gnoc-cont-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        saved = {n: getattr(G, n) for n in ("AGENT_DIR", "SESSIONS_DIR", "resolve", "llm_chat", "say", "turn_tools")}
+        self.addCleanup(lambda: [setattr(G, n, v) for n, v in saved.items()])
+        G.AGENT_DIR, G.SESSIONS_DIR = tmp, os.path.join(tmp, "sessions")
+        G.say = lambda *a, **k: None
+        G.resolve = lambda role, quiet=False: ("m", "local")
+        touch = G.gnoc_hf.touch
+        G.gnoc_hf.touch = lambda *a, **k: None
+        self.addCleanup(setattr, G.gnoc_hf, "touch", touch)
+        smalls = []
+        real = saved["turn_tools"]
+        G.turn_tools = lambda small, *a, **k: (smalls.append(small), real(small, *a, **k))[1]
+        G.llm_chat = lambda *a, **k: {"role": "assistant", "content": "Moved it."}
+        a = G.Agent(interactive=False)
+        a.s["learn"] = False
+        a.s["history"] = [dict(m) for m in self.WORKED]
+        a.turn("sure, B drive")
+        self.assertTrue(smalls and smalls[0] is False, smalls)
+
+
 if __name__ == "__main__":
     unittest.main()

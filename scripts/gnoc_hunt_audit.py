@@ -12,7 +12,7 @@ waste% = refused / tools (a refusal is any result starting with refused / not ru
 no such / unknown or unavailable / duplicate of / GHOST-PATH). A Claude Code session on the same task runs at
 roughly 0-5% waste and 3-8 tools per probe turn; the 9B lead measured 30-60% before the 2026-10-23 gates.
 
-    python3 scripts/gnoc_hunt_audit.py [--program program-102] [--since 2026-10-23T05:00] [--turns 20] [--json]
+    python3 scripts/gnoc_hunt_audit.py [--program program-104] [--since 2026-10-23T05:00] [--turns 20] [--json]
 """
 import argparse
 import collections

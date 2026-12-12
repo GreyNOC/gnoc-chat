@@ -51,7 +51,7 @@ def copies_untrusted(ctx, name, args):
         # A NOTES or evidence file under the active program's own targets/ tree is a research RECORD, not an action:
         # quoting a response string into it (a JS global, an error message, a cookie name) is exactly what a hunt
         # log is for, and nothing executes that file. The guard stays on every tool that ACTS on the text (bash,
-        # workers, fan-out, patches) and on writes anywhere else. Receipt 2026-10-23 program-102: the lead spent a whole
+        # workers, fan-out, patches) and on writes anywhere else. Receipt 2026-10-23 program-104: the lead spent a whole
         # turn refused on write_file / edit_file / bash / fan_out for quoting `window.__NPM_PACKAGE_CONFIG__`
         # into its trust-model notes, and never reached a hypothesis.
         return None

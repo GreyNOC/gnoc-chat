@@ -60,22 +60,22 @@ class TrailingPunctuationIsNotPartOfTheHost(unittest.TestCase):
     PATH kept whatever prose punctuation followed it: `https://app.example.com,` parsed as the host
     `app.example.com,`. That token missed the RFC 2606 reserved-name drop (which requires the WHOLE token to
     be a hostname) and could never match a scope row, so the gate hard blocked `app.example.com,` as out of
-    scope against program-63's OWN SCOPE.txt - it blocked the programme's primary in-scope asset, and it
+    scope against program-64's OWN SCOPE.txt - it blocked the programme's primary in-scope asset, and it
     blocked the reserved-name forms the drop exists to allow. With a path (`https://app.example.com/casino,`)
     every case already passed, because / ends the match, which is why this went unseen. The last test
     is the other half: stripping to the last alphanumeric makes a token MORE canonical, so nothing out
     of scope gets through."""
 
     def test_an_in_scope_host_followed_by_a_comma_passes(self):
-        blocked, err = gate("curl https://app.example.com,", program="program-63")
+        blocked, err = gate("curl https://app.example.com,", program="program-64")
         self.assertFalse(blocked, err)
 
     def test_an_in_scope_host_followed_by_a_full_stop_passes(self):
-        blocked, err = gate("curl https://app.example.com.", program="program-63")
+        blocked, err = gate("curl https://app.example.com.", program="program-64")
         self.assertFalse(blocked, err)
 
     def test_an_in_scope_host_in_parentheses_passes(self):
-        blocked, err = gate("curl (https://app.example.com)", program="program-63")
+        blocked, err = gate("curl (https://app.example.com)", program="program-64")
         self.assertFalse(blocked, err)
 
     def test_a_reserved_name_followed_by_punctuation_passes(self):
@@ -83,19 +83,19 @@ class TrailingPunctuationIsNotPartOfTheHost(unittest.TestCase):
                     "curl https://attacker.invalid)",
                     "curl https://api.acme.test;",
                     "curl https://thing.localhost."):
-            blocked, err = gate(cmd, program="program-63")
+            blocked, err = gate(cmd, program="program-64")
             self.assertFalse(blocked, f"{cmd}: {err}")
 
     def test_a_port_survives_the_strip(self):
         """:8080 ends in a digit, so nothing is stripped and the port logic still sees it."""
-        blocked, err = gate("curl https://app.example.com:8080/casino", program="program-63")
+        blocked, err = gate("curl https://app.example.com:8080/casino", program="program-64")
         self.assertFalse(blocked, err)
 
     def test_punctuation_does_not_smuggle_an_out_of_scope_host_through(self):
         for cmd in ("curl https://%s," % OOS_HOST,
                     "curl https://%s)" % OOS_HOST,
                     "curl https://%s," % NESTED_HOST):
-            blocked, err = gate(cmd, program="program-63")
+            blocked, err = gate(cmd, program="program-64")
             self.assertTrue(blocked, f"{cmd} must still block")
 
 

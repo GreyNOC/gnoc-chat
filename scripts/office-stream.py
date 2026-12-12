@@ -77,7 +77,7 @@ _GENERIC_CORPUS = _generic_corpus()
 
 
 def _vocab():
-    """Program handles under targets/, their brand stems (program-64 -> meta), and the brand label of every scope
+    """Program handles under targets/, their brand stems (program-65 -> meta), and the brand label of every scope
     host (the label before the public suffix), so a bare brand word in free text is blacked out too.
     Over-redacting an ordinary word is the safe failure; matching is substring and case-insensitive."""
     words = set()
@@ -182,7 +182,7 @@ def _program_names():
 
 
 def _brand_words(name):
-    """The words of one program name that identify it. A handle (program-64, program-19): every stem. A display
+    """The words of one program name that identify it. A handle (program-65, program-19): every stem. A display
     name ("Medicare & Medicaid Services Bug Bounty"): the brand, which is the first word (plus the second when the
     first is an acronym or an ordinary word: "New Relic", "DPG Media"), and any word the dictionary does not know.
     Ordinary words further in ("Services", "Trading") are not names and are left readable."""
@@ -201,7 +201,7 @@ def _brand_words(name):
 
 
 def _program_words():
-    """Program names -> vocabulary: the whole handle (program-64), its stems (meta), and the distinctive words of a
+    """Program names -> vocabulary: the whole handle (program-65), its stems (meta), and the distinctive words of a
     display name ("Tiffany & Co Bug Bounty" -> tiffany). The office's own UI words are left out, so a program
     called after an office word cannot black out the furniture labels."""
     ui = _office_ui_words()

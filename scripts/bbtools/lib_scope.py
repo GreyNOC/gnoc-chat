@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 
 WS_ROOT = (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-# Third-party platforms that appear in SCOPE.txt only so source code can be fetched (e.g. program-77 "Hosts
+# Third-party platforms that appear in SCOPE.txt only so source code can be fetched (e.g. program-79 "Hosts
 # needed to review them: github.com"). They are never the program's asset; no unattended caller may
 # sweep them. Moved here from scripts/auto-hunt.py (2026-10-21) so every gate shares one copy.
 THIRD_PARTY = re.compile(r"(^|\.)(github\.com|githubusercontent\.com|githubassets\.com|gitlab\.com|bitbucket\.org|"
@@ -45,7 +45,7 @@ _OOS_RE = re.compile(
 )
 _HOST_IN_LINE_RE = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?\.[a-z]{2,}", re.IGNORECASE)
 # a FILE NAME is not a host: the standard divider "# === OUT OF SCOPE (non-host asset types below; see PROGRAM.md) ==="
-# read as an inline note naming a host, and every row after it was parsed as IN scope (QAQC r2: program-60, vandelay)
+# read as an inline note naming a host, and every row after it was parsed as IN scope (QAQC r2: program-61, vandelay)
 _FILE_NAME_RE = re.compile(r"\b[\w.-]+\.(md|txt|json|ya?ml|csv|pdf|html?|png|jpe?g|log|sh|py)\b", re.IGNORECASE)
 
 

@@ -1,8 +1,8 @@
 """The API-less venue dedup gate.
 
-RECEIPT (2026-10-28): reports/drafts/program-64/E-mcpguard-fork-escape was filed THREE times. Meta
+RECEIPT (2026-10-28): reports/drafts/program-65/E-mcpguard-fork-escape was filed THREE times. Meta
 closed it Not Applicable twice (#1046966351699081, #1056950997367283) before #1073417372387312 went
-out. Nothing on disk recorded any of it: a UI filing never writes reports/submitted/ and program-64 has
+out. Nothing on disk recorded any of it: a UI filing never writes reports/submitted/ and program-65 has
 no API. dedup-scout, the reviewer and report-killer all answered "never filed" and all three were
 right about what they could see. These tests pin the three things that were actually wrong.
 """
@@ -51,14 +51,14 @@ class Matcher(unittest.TestCase):
         saved = V.WS
         V.WS = self.tmp
         self.addCleanup(lambda: setattr(V, "WS", saved))
-        V.save("program-64", "test", FILED)
+        V.save("program-65", "test", FILED)
 
     def test_the_form_stripped_prefix_does_not_hide_the_duplicate(self):
         """The third filing's title was the first's minus 'facebook/mcpguard-dynamic: ', stripped by the
         form itself. An equality test on raw strings passes that straight through."""
         nearly_sent = ("Complete eBPF policy bypass in facebook/mcpguard-dynamic fork_guard "
                        "via unchecked pid_policy_map update")
-        hits = V.match("program-64", nearly_sent)
+        hits = V.match("program-65", nearly_sent)
         self.assertTrue(hits, "the re-file must be caught")
         self.assertEqual(hits[0]["id"], "1046966351699081")
         self.assertEqual(hits[0]["state"], "Not Applicable")
@@ -69,23 +69,23 @@ class Matcher(unittest.TestCase):
         gate_text = ("e-mcpguard-fork-escape unchecked bpf_map_update_elem in fork_guard lets a saturated "
                      "pid_policy_map untrack every later child of the monitored server so the file net and "
                      "proc guards all allow the operation")
-        self.assertTrue(V.match("program-64", gate_text))
+        self.assertTrue(V.match("program-65", gate_text))
 
     def test_a_different_finding_does_not_match(self):
-        self.assertEqual(V.match("program-64", "Instagram story URL leaks a private account media without auth"), [])
+        self.assertEqual(V.match("program-65", "Instagram story URL leaks a private account media without auth"), [])
 
     def test_a_short_generic_title_does_not_match_everything(self):
-        self.assertEqual(V.match("program-64", "eBPF bypass"), [],
+        self.assertEqual(V.match("program-65", "eBPF bypass"), [],
                          "MIN_SHARED must stop a two-word title matching by accident")
 
     def test_a_corrupt_or_missing_record_is_no_record_not_a_crash(self):
-        p = V.record_path("program-64")
+        p = V.record_path("program-65")
         with open(p, "w") as f:
             f.write("{not json")
-        self.assertIsNone(V.load("program-64"))
-        self.assertEqual(V.match("program-64", "anything at all written here"), [])
+        self.assertIsNone(V.load("program-65"))
+        self.assertEqual(V.match("program-65", "anything at all written here"), [])
         os.remove(p)
-        self.assertIsNone(V.load("program-64"))
+        self.assertIsNone(V.load("program-65"))
 
 
 class Gate(unittest.TestCase):
@@ -96,25 +96,25 @@ class Gate(unittest.TestCase):
         self.addCleanup(lambda: setattr(V, "WS", saved))
 
     def test_no_record_on_an_api_less_venue_refuses(self):
-        ok, why = V.check("program-64", "self-hosted")
+        ok, why = V.check("program-65", "self-hosted")
         self.assertFalse(ok, "filing blind on a venue with no API is what cost three filings")
         self.assertIn("--refresh", why)
 
     def test_a_stale_record_refuses(self):
-        V.save("program-64", "test", FILED, read="2020-01-01T00:00:00+00:00")
-        ok, why = V.check("program-64", "self-hosted")
+        V.save("program-65", "test", FILED, read="2020-01-01T00:00:00+00:00")
+        ok, why = V.check("program-65", "self-hosted")
         self.assertFalse(ok)
         self.assertIn("days old", why)
 
     def test_a_fresh_record_passes_and_counts(self):
-        V.save("program-64", "test", FILED)
-        ok, why = V.check("program-64", "self-hosted", title="something entirely unrelated to those two")
+        V.save("program-65", "test", FILED)
+        ok, why = V.check("program-65", "self-hosted", title="something entirely unrelated to those two")
         self.assertTrue(ok)
         self.assertIn("2 report(s)", why)
 
     def test_a_closed_prior_filing_is_named_as_closed(self):
-        V.save("program-64", "test", FILED)
-        ok, why = V.check("program-64", "self-hosted",
+        V.save("program-65", "test", FILED)
+        ok, why = V.check("program-65", "self-hosted",
                           title="complete eBPF policy bypass via unchecked pid_policy_map update in fork_guard")
         self.assertFalse(ok)
         self.assertIn("ALREADY FILED", why)
@@ -122,8 +122,8 @@ class Gate(unittest.TestCase):
         self.assertIn("CLOSED", why)
 
     def test_an_open_prior_filing_says_comment_instead(self):
-        V.save("program-64", "test", FILED)
-        ok, why = V.check("program-64", "self-hosted",
+        V.save("program-65", "test", FILED)
+        ok, why = V.check("program-65", "self-hosted",
                           title="facebook/openzl out of bounds heap write in SDDL2 VM via member_count multiply")
         self.assertFalse(ok)
         self.assertIn("still open", why)
@@ -149,7 +149,7 @@ class VenueResolution(unittest.TestCase):
                          "the file's own platform claim outranks the filename it lives under")
 
     def test_a_payout_processing_mention_of_the_platform_is_not_the_venue(self):
-        """program-64's PROGRAM.md names HackerOne exactly once: Meta shares payout data with them."""
+        """program-65's PROGRAM.md names HackerOne exactly once: Meta shares payout data with them."""
         self._point_pay_at(_program_dir(program_md=(
             "- https://" + BB + ".p.example/scope/\n"
             "P may share report information with Bugcrowd and " + H1.capitalize()

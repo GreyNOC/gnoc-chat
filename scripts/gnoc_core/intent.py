@@ -438,6 +438,49 @@ def is_conversation(text):
         and not _GO_ON.search(rest) and not _REQUEST.search(rest)
 
 
+# A short reply right after gnoc WORKED carries that work on, whatever its words. is_conversation reads the message
+# alone, so mid-task "ok put it on the b drive", "sure, B drive", "ok use powershell" and "cool it didnt work" all
+# read as chat and the turn got NO tools: the lead wrote bg/powershell calls as <function=...> text, nothing ran,
+# and the turn ended on "your message read as chat" in the middle of setting up a hunt folder (2026-12-11).
+# A bare "ok"/"sure"/"yes" carries on only when the last answer was waiting on him (an offer, a question, a promise
+# or a call written as text); "thanks" and "how are you" stay chat either way.
+_ASSENT = re.compile(r"^(?:ok(?:ay)?|k|sure|yes|yeah|yep|yup|y|go|go on|go for it|do it|got it|roger|understood|"
+                     r"alright|all right|fine|right|cool|great|nice|perfect|sounds good)\W*$", re.I)
+_OFFER = re.compile(r"\b(?:want me to|shall i|should i|would you like|do you want|ready (?:to|when)|say the word|"
+                    r"let me know)\b", re.I)
+
+
+def continues_work(text, history):
+    """True when this message carries on the previous turn's work, so it keeps its tools even though
+    is_conversation reads it as chat. history is the chat BEFORE this message."""
+    (
+        _CONVERSATIONAL, _NO_TOOLS, _OFFER, _ASSENT, _own_text, is_conversation, promised_action, text_tool_calls,
+    ) = bind(
+        "_CONVERSATIONAL", "_NO_TOOLS", "_OFFER", "_ASSENT", "_own_text", "is_conversation", "promised_action",
+        "text_tool_calls",
+    )
+    t = (text or "").rsplit("\n\n", 1)[-1].strip()
+    if not t or not history or _NO_TOOLS.search(t):
+        return False
+    prev = []   # the previous turn: everything after his last own message (harness notes are not his)
+    for m in reversed(history):
+        if m.get("role") == "user" and _own_text(m.get("content")):
+            break
+        prev.append(m)
+    worked = any(m.get("tool_calls") or m.get("role") == "tool" for m in prev)
+    last = next((str(m.get("content") or "") for m in prev
+                 if m.get("role") == "assistant" and str(m.get("content") or "").strip()), "")
+    waiting = bool(last) and (bool(text_tool_calls(last)) or "did NOT run" in last or bool(promised_action(last))
+                              or bool(_OFFER.search(last[-400:])) or last.rstrip().endswith("?"))
+    if not (worked or waiting):
+        return False
+    m = _CONVERSATIONAL.match(t)
+    rest = _CONVERSATIONAL.sub(" ", t, count=1).strip(" ,.!") if m else t
+    if not rest:
+        return waiting and bool(_ASSENT.match(t))
+    return not is_conversation(rest)   # "thanks, how are you?" is still chat
+
+
 def is_small_talk(text):
     """A greeting or acknowledgement, nothing to act on: the turn runs with NO tools and no bot-event preamble.
     'hello' once came in with 8 bot events prepended and a fallback model answered it with `gnoc stop` and

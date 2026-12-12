@@ -576,7 +576,8 @@ def _system(ctx, query=""):
     ) = bind(
         "EFFORT", "ULTRA_NOTE", "_system_core", "is_conversation", "is_general_question",
     )
-    ultra = ULTRA_NOTE if EFFORT[0] == "ultra" and not is_conversation(query) and not is_general_question(query) \
+    convo = is_conversation(query) and not ctx.s.get("_turn_continues")
+    ultra = ULTRA_NOTE if EFFORT[0] == "ultra" and not convo and not is_general_question(query) \
         else ""
     import gnoc_compat
     return (_system_core(ctx, query) + ultra + _settings_line()
@@ -869,7 +870,7 @@ def _system_core(ctx, query=""):
     if lessons:
         notes = (notes + "\n\n" + lessons).strip()
     in_ws = root() == WS or root().startswith(WS + os.sep)
-    convo = is_conversation(query)
+    convo = is_conversation(query) and not ctx.s.get("_turn_continues")
     if in_ws and (convo or not hunt_stance(ctx, query)):
         # the workspace's gchat.md is the HUNT handoff, so the general prompt carries only the recalled lessons
         # A conversation gets no mode block at all: "how are you today?" must not read loop text even in a chat

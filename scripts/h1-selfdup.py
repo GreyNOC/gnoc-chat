@@ -206,8 +206,8 @@ def local_submitted(program):
 def local_archived(program):
     """Reports we WITHDREW or archived before filing. These are invisible to every other dedup we run:
     the H1 API never saw them, reports/submitted/ does not hold them, and the public sweep cannot find an
-    unfiled report. On 2026-10-28 a program-62 captcha draft reached a CLEAN submit-qaqc and a SELFDUP CLEAR
-    while reports/archive/program-62/unauth-captcha-free-mail-send/ already held our own written kill for the
+    unfiled report. On 2026-10-28 a program-63 captcha draft reached a CLEAN submit-qaqc and a SELFDUP CLEAR
+    while reports/archive/program-63/unauth-captcha-free-mail-send/ already held our own written kill for the
     same mechanism on the same host. An archived report is a decision we already paid for; surface it."""
     out = []
     for base in ("reports/archive", ".claude/worktrees/hunt-storage-system/reports/archive"):
@@ -283,7 +283,7 @@ def check(target, program=None, refresh=False):
         lines.append("  to clear: the user writes SELF-DUP-OK.txt in the draft dir naming each id + a one-line reason")
     # ALWAYS surface our own archived decisions on this programme, even on a CLEAR. The title matcher compares
     # titles and endpoints, so it misses a sibling that shares a ROOT CAUSE under a different name: on 2026-10-28
-    # this returned CLEAR for a captcha draft while reports/archive/program-62/ already held our written kill for
+    # this returned CLEAR for a captcha draft while reports/archive/program-63/ already held our written kill for
     # the same client-chosen-site-key mechanism on the same host. An archived report is a decision we already paid
     # for, and nothing else in the chain can see it (the H1 API never saw it, it was withdrawn before filing).
     arch = {r["id"]: r["title"] for r in local_archived(program)}

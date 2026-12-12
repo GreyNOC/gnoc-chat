@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Read OUR OWN filed-report list from a venue that has no API, and cache it for the filing gate.
 
-    scripts/venue-reports.py program-64 --refresh     read it from the authed browser
-    scripts/venue-reports.py program-64               show what is cached
-    scripts/venue-reports.py program-64 --match "<title>"   would this title be a duplicate of ours?
+    scripts/venue-reports.py program-65 --refresh     read it from the authed browser
+    scripts/venue-reports.py program-65               show what is cached
+    scripts/venue-reports.py program-65 --match "<title>"   would this title be a duplicate of ours?
 
 A self-hosted venue publishes no hacktivity feed and offers no API, so `reports/submitted/` and a
 public dedup sweep are both blind to what we have already sent it. The authenticated report list is
-the only authoritative channel. Receipt (2026-10-28): program-64 E-mcpguard-fork-escape was filed
+the only authoritative channel. Receipt (2026-10-28): program-65 E-mcpguard-fork-escape was filed
 three times, closed Not Applicable twice, with nothing on disk recording any of it.
 
 Needs the user's Chrome on CDP: scripts/cdp-chrome.sh
@@ -23,7 +23,7 @@ import gnoc_venue  # noqa: E402
 
 # per-venue reader: the page that lists OUR reports, and how to pull the rows out of it
 READERS = {
-    "program-64": {
+    "program-65": {
         "url": "https://bugbounty.meta.com/profile/1403358712849745/",
         "tab": "payouts and reports",
         "source": "bugbounty.meta.com profile, Payouts and Reports tab (authed)",

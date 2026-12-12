@@ -364,7 +364,7 @@ if h1:
     submitted_progs = collections.Counter(r.get("program") for r in h1)
     # FIX (2026-09-30): the de-rank set conflated NEVER-FILED with FILED-AND-FAILED, and so
     # permanently de-ranked every non-H1 venue by construction. A program that has no H1
-    # report at all (self-hosted like program-64, or Immunefi, or simply not submitted yet)
+    # report at all (self-hosted like program-65, or Immunefi, or simply not submitted yet)
     # can never hold an H1 positive state, so its absence says nothing about conversion.
     # De-rank ONLY a program we actually FILED to H1 (it appears in the H1 data) that still
     # has zero positive state. The never-filed pile gets its own honest line below.

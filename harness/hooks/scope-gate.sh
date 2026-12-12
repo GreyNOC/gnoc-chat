@@ -343,7 +343,7 @@ esac
 # so a URL with NO PATH followed by prose punctuation keeps it: `https://app.example.com,` parsed as the
 # host `app.example.com,`. That token then (a) misses the RFC 2606 drop below, which requires the whole
 # token to be a hostname, and (b) is scope-matched malformed, so it NEVER matches - the gate hard
-# blocked `app.example.com,` as out of scope against program-63's OWN SCOPE.txt, and blocked `evil.example,`
+# blocked `app.example.com,` as out of scope against program-64's OWN SCOPE.txt, and blocked `evil.example,`
 # and `attacker.invalid)` that the reserved drop exists to allow. Measured 2026-11-03: with a path
 # (`https://app.example.com/casino,`) every case already passed, because / ends the match - only the
 # no-path form was affected. Stripping to the last hostname character makes the token MORE
@@ -399,7 +399,7 @@ HOSTS=$(printf '%s\n' "$HOSTS" \
 # payout pages -- which the rules of engagement REQUIRE before the first packet -- was
 # hard-blocked. bugbounty.meta.com is Meta's portal, the same category as the platform
 # hosts below: a policy-documentation host, never a bounty asset. Meta's in-scope
-# ASSETS stay gated by targets/program-64/SCOPE.txt and are unaffected by this entry.
+# ASSETS stay gated by targets/program-65/SCOPE.txt and are unaffected by this entry.
 # CVE / security-documentation research hosts (read-only advisory + vendor-doc
 # sources, same category as nvd.nist.gov / cve.org; used for static CVE research,
 # never live-target probes): kubernetes.io, cloud.google.com + docs mirror, developers.google.com,
@@ -409,7 +409,7 @@ HOSTS=$(printf '%s\n' "$HOSTS" \
 PLATFORM_RE='bugbounty\.meta\.com|your-site\.example|api\.stripe\.com|mullvad\.net|registry\.ollama\.ai|ollama\.com|203\.0\.113\.10|203-0-113-10\.sslip\.io|203-0-113-10\.nip\.io|webhook\.site|immunefi\.com|docs\.parallel\.best|parallel\.best|hackerone\.com|bugcrowd\.com|intigriti\.com|yeswehack\.com|huntr\.com|hackenproof\.com|github\.com|githubusercontent\.com|nvd\.nist\.gov|cve\.org|kubernetes\.io|cloud\.google\.com|docs\.cloud\.google\.com|developers\.google\.com|bugzilla\.redhat\.com|access\.redhat\.com|lwkd\.info|osv\.dev|tenable\.com|cisecurity\.org|mitre\.org|cwe\.mitre\.org|first\.org|learn\.microsoft\.com|suse\.com|groups\.google\.com|crt\.sh|hackertarget\.com|rapiddns\.io|jldc\.me|otx\.alienvault\.com|urlscan\.io|certspotter\.com|api\.certspotter\.com|web\.archive\.org|dns\.google|cloudflare-dns\.com|api\.cloudflare\.com|apkpure\.com|apkpure\.net|apkmirror\.com|aptoide\.com|uptodown\.com|f-droid\.org|d\.apkpure\.com|apkcombo\.com|apkcombo\.app|uptodown\.com|uptodown\.net|androidapksfree\.com|r2\.cloudflarestorage\.com|apkflash\.com|apkcombo\.org|mail\.tm|mail\.gw|1secmail\.com|guerrillamail\.com|api\.guerrillamail\.com|guerrillamailblock\.com|sharklasers\.com|grr\.la|quackr\.io|receive-sms\.com|receive-smss\.com|receivesmss\.com|mytempsms\.com|receivesmsfast\.com|freereceivesms\.com|smss\.biz|onlinesim\.io|smspva\.com|receivesms\.org|receivesms\.co|receivesms\.in|sms24\.me|anonymsms\.com|temp-number\.com|receive-sms-online\.info|getfreesmsnumber\.com|smsreceivefree\.com|freephonenum\.com|textverified\.com|5sim\.net|sms-activate\.org|sms-activate\.io|temporary-phone-number\.com|mobilesms\.io|receive-sms-free\.cc|temp-sms\.org|sms-receive\.net|receivesmsonline\.net|sms-online\.co|quackr\.io|oastify\.com|burpcollaborator\.net|interact\.sh|oast\.fun|oast\.online|oast\.pro|oast\.live|oast\.site|oast\.me|2captcha\.com|rucaptcha\.com|api\.capmonster\.cloud|api\.vercel\.com|globex\.com|repo1\.maven\.org|repo\.maven\.apache\.org|search\.maven\.org|central\.sonatype\.com|oss\.sonatype\.org|maven\.org|mvnrepository\.com|sourcegraph\.com|grep\.app|searchcode\.com|publicwww\.com|api\.postman\.com|www\.postman\.com|postman\.com|go\.postman\.co|app\.swaggerhub\.com|api\.swaggerhub\.com|swaggerhub\.com|gitlab\.com|bitbucket\.org|api\.bitbucket\.org|registry\.npmjs\.org|www\.npmjs\.com|npmjs\.com|pypi\.org|files\.pythonhosted\.org|hub\.docker\.com|registry\.hub\.docker\.com|registry-1\.docker\.io|auth\.docker\.io|index\.docker\.io|gallery\.ecr\.aws|public\.ecr\.aws|api\.ecr-public\.aws|registry\.terraform\.io|api\.github\.com|gist\.github\.com|gist\.githubusercontent\.com|raw\.githubusercontent\.com|bgp\.he\.net|viewdns\.info|dnsdumpster\.com|columbus\.elmasy\.com|subdomain\.center|api\.subdomain\.center|index\.commoncrawl\.org|c99\.nl|dns\.bufferover\.run|tls\.bufferover\.run|api\.hackertarget\.com|crt\.sh|www\.dnsdb\.info|riddler\.io|api\.threatminer\.org|threatminer\.org|www\.virustotal\.com|otx\.alienvault\.com|sonar\.omnisint\.io|api\.certspotter\.com'
 
 # Toolchain / package-registry hosts (see the FAIL-OPEN note below). Never bounty assets.
-TOOLCHAIN_RE='hf\.co|huggingface\.co|cdn-lfs\.hf\.co|cas-bridge\.xethub\.hf\.co|github\.io|golang\.org|go\.dev|proxy\.golang\.org|sum\.golang\.org|googlesource\.com|storage\.googleapis\.com|dl\.google\.com|edgedl\.me\.gvt1\.com|nodejs\.org|unpkg\.com|cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com|jsdelivr\.net|crates\.io|static\.crates\.io|rubygems\.org|packagist\.org|nuget\.org|deb\.debian\.org|security\.debian\.org|archive\.parrotsec\.org|deb\.parrot\.sh|ftp\.debian\.org|snapcraft\.io|api\.snapcraft\.io|launchpad\.net|sh\.rustup\.rs|static\.rust-lang\.org|rust-lang\.org|pkg\.go\.dev|deepseek\.com'
+TOOLCHAIN_RE='hf\.co|huggingface\.co|cdn-lfs\.hf\.co|cas-bridge\.xethub\.hf\.co|github\.io|golang\.org|go\.dev|proxy\.golang\.org|sum\.golang\.org|googlesource\.com|storage\.googleapis\.com|dl\.google\.com|clients2\.google\.com|clients2\.googleusercontent\.com|edgedl\.me\.gvt1\.com|nodejs\.org|unpkg\.com|cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com|jsdelivr\.net|crates\.io|static\.crates\.io|rubygems\.org|packagist\.org|nuget\.org|deb\.debian\.org|security\.debian\.org|archive\.parrotsec\.org|deb\.parrot\.sh|ftp\.debian\.org|snapcraft\.io|api\.snapcraft\.io|launchpad\.net|sh\.rustup\.rs|static\.rust-lang\.org|rust-lang\.org|pkg\.go\.dev|deepseek\.com'
 
 # Evaluate each parsed host. First OOS host blocks.
 while IFS= read -r HOSTPORT; do
@@ -481,8 +481,8 @@ EODENY
   # for the whole session, so a WebFetch read ABOUT a different program - a brand-new
   # pre-intake candidate's own policy page, a CVE advisory, an OSS source file - resolves
   # PROG to whatever is locked and then fails the OOS-host check below, even though the
-  # read has nothing to do with that locked program (observed live: cloudflare, program-91,
-  # program-39 policy reads blocked while the session was locked to program-60). WebFetch is
+  # read has nothing to do with that locked program (observed live: cloudflare, program-93,
+  # program-39 policy reads blocked while the session was locked to program-61). WebFetch is
   # a passive GET + summarize - it cannot submit an exploit payload, run a scan, or mutate
   # target state - so it is not the kind of activity this gate exists to forbid; Bash and
   # the MCP send_http path (where curl/nuclei/sqlmap actually run) are UNCHANGED below and

@@ -98,7 +98,7 @@ def _rows_from_scope_txt(program):
     # Bugcrowd (scripts/bugcrowd-scope.sh) writes no inline [bounty] tag; it writes one group header per
     # target group, "# --- group 'X' -- rewards: P1 $a-$b, ..." (cash) or "-- rewards: none", and tags a
     # cashless host "NO-BOUNTY" inline. Carry the group's cash state onto its rows (2026-11-04: station 0
-    # refused program-98, a paying engagement, as 'unknown' because of this gap).
+    # refused program-100, a paying engagement, as 'unknown' because of this gap).
     group_pays = None
     for raw in text.splitlines():
         is_comment = bool(re.match(r"^\s*#", raw))
@@ -259,7 +259,7 @@ def _venue_from_text(text):
     """The venue that appears EARLIEST in a header passage, else None.
 
     A fixed hackerone-first scan returns the wrong answer for a Bugcrowd brief, whose first line says
-    Bugcrowd and whose prose names HackerOne later in the same breath (program-98: "Bugcrowd mandates no
+    Bugcrowd and whose prose names HackerOne later in the same breath (program-100: "Bugcrowd mandates no
     platform-wide identification header (unlike HackerOne's `X-HackerOne:`)" - the sentence is a contrast,
     not a venue). The header of an intake file names its own source first, so position is the evidence.
     """
@@ -277,15 +277,15 @@ def _venue(program):
     """hackerone | bugcrowd | intigriti | yeswehack | immunefi | self-hosted | unknown, from intake's files.
 
     SELF-HOSTED IS TESTED FIRST AND POSITIVELY (2026-10-28). The brand scan below is a bare substring
-    match, and program-64's PROGRAM.md names HackerOne exactly once - line 167, "Meta may share report
+    match, and program-65's PROGRAM.md names HackerOne exactly once - line 167, "Meta may share report
     information ... with Bugcrowd and HackerOne for the purpose of processing bounty payouts". That
-    sentence made every program-64 filing decision run through the HackerOne signal gate, which answered
+    sentence made every program-65 filing decision run through the HackerOne signal gate, which answered
     "team flags unknown, file with care" instead of "this venue has no API, read your own report list".
     Receipt: one finding filed three times, closed Not Applicable twice first.
 
     A scopes_raw.json WITH NO "platform" KEY IS NOT PROOF OF HACKERONE (2026-11-04). That path is where
     h1-scope.sh drops its API dump, but bugcrowd-scope.sh writes the same filename with no platform key,
-    and this function used to return "hackerone" for it. Measured on the live tree: program-98 and
+    and this function used to return "hackerone" for it. Measured on the live tree: program-100 and
     program-13 (both Bugcrowd engagements) were routed through the HackerOne signal gate, which
     skips gnoc_venue.check - the only dedupe a venue with no API has. A missing key now falls through to
     the file header, which says "auto-pulled from the Bugcrowd public engagement brief" in line 1.
@@ -295,7 +295,7 @@ def _venue(program):
     plat = ""
     if raw_ok:
         # That path is where h1-scope.sh drops its API dump, but a HAND-PINNED scope lives there too and
-        # says what it is: program-64's carries "platform": "self-hosted (bugbounty.meta.com)". Inferring
+        # says what it is: program-65's carries "platform": "self-hosted (bugbounty.meta.com)". Inferring
         # the venue from the FILENAME is what routed Meta filings into the HackerOne signal gate.
         try:
             d = json.loads(_read(raw) or "null")
@@ -479,7 +479,7 @@ def filing_gate(program, offline=False, title=None):
     if venue != "hackerone":
         # An API-less venue has no feed and no API, so the ONLY record of what we already filed there is
         # our own logged-in report list. Refusing without it is refusing on a fact (2026-10-28 receipt:
-        # one program-64 finding filed three times, closed Not Applicable twice first).
+        # one program-65 finding filed three times, closed Not Applicable twice first).
         vok, vwhy = gnoc_venue.check(program, venue, title=title)
         if not vok:
             return False, vwhy

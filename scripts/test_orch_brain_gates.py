@@ -19,12 +19,12 @@ def _dec(action, status="ok", detail="", started=False):
 class Churn(unittest.TestCase):
     def test_two_moves_and_the_programs_left(self):
         rows = [_dec("pivot", detail="acmeprog: pivot: (none) -> acmeprog"),
-                _dec("pivot", detail="program-60: pivot: acmeprog -> program-60"),
-                _dec("pick_target", detail="pivot: parked program-60; auto-target picks the next program")]
+                _dec("pivot", detail="program-61: pivot: acmeprog -> program-61"),
+                _dec("pick_target", detail="pivot: parked program-61; auto-target picks the next program")]
         with mock.patch.object(B, "last_decisions", return_value=rows):
             moved, left = B.churn()
         self.assertEqual(moved, 3)
-        self.assertEqual(left, {"acmeprog", "program-60"})
+        self.assertEqual(left, {"acmeprog", "program-61"})
 
     def test_a_started_job_resets_the_count(self):
         rows = [_dec("pivot", detail="a: pivot: (none) -> a"), _dec("sweep_host", started=True),
@@ -56,7 +56,7 @@ class MoveGates(unittest.TestCase):
 
     def test_queued_lane_forces_run_queue(self):
         with mock.patch.object(B, "line_work", return_value=([], ["acmeprog|lane|b|p"])):
-            err = B.precheck({"action": "pivot", "program": "program-60", "reason": "x" * 40}, "acmeprog")
+            err = B.precheck({"action": "pivot", "program": "program-61", "reason": "x" * 40}, "acmeprog")
         self.assertIn("run_queue", err)
 
     def test_open_work_order_owns_the_program(self):
@@ -72,14 +72,14 @@ class MoveGates(unittest.TestCase):
 
     def test_pivot_back_is_ping_pong(self):
         with mock.patch.object(B, "line_work", return_value=([], [])), \
-             mock.patch.object(B, "churn", return_value=(1, {"program-60"})):
-            err = B.precheck({"action": "pivot", "program": "program-60", "reason": "x" * 40}, "acmeprog")
+             mock.patch.object(B, "churn", return_value=(1, {"program-61"})):
+            err = B.precheck({"action": "pivot", "program": "program-61", "reason": "x" * 40}, "acmeprog")
         self.assertIn("ping-pong", err)
 
     def test_a_clean_pivot_still_passes_the_move_gates(self):
         with mock.patch.object(B, "line_work", return_value=([], [])), \
              mock.patch.object(B, "churn", return_value=(0, set())):
-            err = B.precheck({"action": "pivot", "program": "program-60", "reason": "x" * 40}, "acmeprog")
+            err = B.precheck({"action": "pivot", "program": "program-61", "reason": "x" * 40}, "acmeprog")
         self.assertEqual(err, "")
 
     def test_work_actions_are_not_gated(self):

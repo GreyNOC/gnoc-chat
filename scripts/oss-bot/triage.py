@@ -72,7 +72,7 @@ def plan(rows):
     flood = {}
     for r in left:
         # a hit inside a response WE captured from the target (hunts/*/raw, evidence/) is where a real leak shows up:
-        # never bulk-cull it (the 2026-10-21 dry run would have culled program-77 actuator /env captures at random)
+        # never bulk-cull it (the 2026-10-21 dry run would have culled program-79 actuator /env captures at random)
         if r[3] in LOW_PRECISION and not ("/hunts/" in str(r[6]) or "/evidence/" in str(r[6])):
             flood.setdefault((r[1], r[3]), []).append(r)
     for (p, rule), g in flood.items():

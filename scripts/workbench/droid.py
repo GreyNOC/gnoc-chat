@@ -72,6 +72,43 @@ def die(msg, code=1):
     sys.exit(code)
 
 
+# Memory guard for the decompile step (2026-12-09). A jadx run on a 170MB APK, on top of live hunt
+# lanes, drove the no-swap host into a 26-minute thrash livelock that needed a hard reset.
+# Each java child now runs in a systemd --user scope with a hard MemoryMax (the kernel kills
+# only that scope), and static refuses to start when MemAvailable is low.
+# Turn off: WB_DECOMPILE_MEMMAX=off (no cap) and/or WB_MIN_AVAIL_GB=0 (no preflight).
+# Revert notes: ~/.claude/projects/-home-you-gnoc-workspace/memory/reference-host-memory-safety-2026-12-09.md
+DECOMPILE_MEMMAX = os.environ.get("WB_DECOMPILE_MEMMAX", "7G")
+MIN_AVAIL_GB = float(os.environ.get("WB_MIN_AVAIL_GB", "10"))
+
+
+def mem_available_gb():
+    try:
+        for line in open("/proc/meminfo"):
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) / 1048576
+    except OSError:
+        pass
+    return None
+
+
+def preflight_mem(what):
+    avail = mem_available_gb()
+    if MIN_AVAIL_GB > 0 and avail is not None and avail < MIN_AVAIL_GB:
+        die(f"{what}: only {avail:.1f} GiB available, need {MIN_AVAIL_GB:g} (close lanes/browsers, "
+            f"or set WB_MIN_AVAIL_GB lower). Refusing so the host does not thrash.")
+
+
+def capped(cmd):
+    if DECOMPILE_MEMMAX.lower() in ("off", "0", "none", ""):
+        return cmd
+    if not shutil.which("systemd-run"):
+        print("droid: systemd-run missing, decompile runs WITHOUT a memory cap", file=sys.stderr)
+        return cmd
+    return ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={DECOMPILE_MEMMAX}",
+            "-p", "MemorySwapMax=0"] + cmd
+
+
 def sh(cmd, check=False, timeout=None, quiet=False, env=None):
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     if check and r.returncode != 0:
@@ -554,24 +591,29 @@ def cmd_static(a):
         die(f"no APK under {md}/apk; run intake first")
     work = os.path.join(md, "decoded")
     os.makedirs(work, exist_ok=True)
-    env = dict(os.environ, JAVA_OPTS=os.environ.get("JAVA_OPTS", "-Xmx4g"))
+    env = dict(os.environ, JAVA_OPTS=os.environ.get("JAVA_OPTS", "-Xmx3g"))
     t0 = time.time()
     adir = os.path.join(work, "apktool")
     jdir = os.path.join(work, "jadx")
+    if a.redo or not os.path.isdir(adir) or not os.path.isdir(jdir):
+        preflight_mem("static decompile")
     if a.redo or not os.path.isdir(adir):
-        r = sh(["java", "-Xmx3g", "-jar", APKTOOL_JAR, "d", "-f", "-o", adir, b], timeout=3600)
+        r = sh(capped(["java", "-Xmx3g", "-jar", APKTOOL_JAR, "d", "-f", "-o", adir, b]), timeout=3600)
         if r.returncode != 0:
             print("apktool full decode failed, retrying without resources:", (r.stderr or r.stdout).strip()[-200:])
-            sh(["java", "-Xmx3g", "-jar", APKTOOL_JAR, "d", "-f", "-r", "-o", adir, b], timeout=3600)
+            sh(capped(["java", "-Xmx3g", "-jar", APKTOOL_JAR, "d", "-f", "-r", "-o", adir, b]), timeout=3600)
     if a.redo or not os.path.isdir(jdir):
-        sh([JADX, "-d", jdir, "-j", "4", "--show-bad-code", "--no-imports", b], timeout=7200, env=env)
+        r = sh(capped([JADX, "-d", jdir, "-j", os.environ.get("WB_JADX_THREADS", "2"), "--show-bad-code",
+                       "--no-imports", b]), timeout=7200, env=env)
+        if r.returncode in (137, -9):
+            print(f"jadx hit the {DECOMPILE_MEMMAX} memory cap and was killed; output is partial", file=sys.stderr)
     # split APKs: decode their resources/native libs too (config splits carry the .so files)
     for sp in allapks:
         if sp == b:
             continue
         sd = os.path.join(work, "split-" + os.path.basename(sp)[:-4])
         if a.redo or not os.path.isdir(sd):
-            sh(["java", "-jar", APKTOOL_JAR, "d", "-f", "-s", "-o", sd, sp], timeout=1800)
+            sh(capped(["java", "-Xmx2g", "-jar", APKTOOL_JAR, "d", "-f", "-s", "-o", sd, sp]), timeout=1800)
     decode_s = int(time.time() - t0)
 
     man_path = os.path.join(adir, "AndroidManifest.xml")

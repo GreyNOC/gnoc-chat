@@ -2,10 +2,10 @@
 
 `hunt_model` is free text an agent types with action=add. Nothing checked it against
 targets/<program>/TARGET-MODEL.md, and SPINE 2 tells every hunt to reason FROM it. Both programs
-with a comparable section on disk were contaminated: program-64's slot held GATEWAYCO's model (0-click ATO
+with a comparable section on disk were contaminated: program-65's slot held GATEWAYCO's model (0-click ATO
 via bearer revocation, unauth dispatcher past the IdP gate, client-side PKCE injection) while its own
 file lists OSS parser memory corruption to RCE at $300k and cross-user Meta AI session access at
-$130k; program-32' held program-102's "admin twin" vocabulary.
+$130k; program-32' held program-104's "admin twin" vocabulary.
 
 A NOTE was tried first and measurably failed: handed the drifted list with the note attached, the
 lead reasoned from it anyway, never opened the file, and fired real requests at facebook.com chasing

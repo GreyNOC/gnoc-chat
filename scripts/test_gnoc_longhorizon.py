@@ -401,7 +401,7 @@ class GoalDriverTests(LongHorizonTestCase):
         self.assertIn("budget reached", out)
 
     def test_a_budget_holds_the_goal_until_he_says_continue(self):
-        """Long-horizon drive 2026-12-10 turn 9: "budget reached ... /goal resume continues", and then his next
+        """Long-horizon drive 2026-12-10 turn 9: "budget reached ... /goal resume continues", and then their next
         question restarted the goal with no budget."""
         os.environ["GNOC_GOAL_TURNS"] = "2"
         try:
@@ -467,7 +467,7 @@ class GoalDriverTests(LongHorizonTestCase):
     def test_a_stall_still_resumes_on_his_next_message(self):
         self.script = [("thinking about it", 0, None)] * 20
         self.drive()
-        self.assertNotIn("_goal_hold", self.fake.s, "a stall asks for a new angle: his message is one")
+        self.assertNotIn("_goal_hold", self.fake.s, "a stall asks for a new angle: their message is one")
 
     def test_a_program_goal_runs_the_continuous_hunt(self):
         d = self.goal.load()

@@ -5,6 +5,20 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### A short follow-up in the middle of a task keeps its tools
+
+- A reply like "ok put it on the b drive", "sure, B drive" or a bare "sure" after gnoc offered to do something read
+  as small talk, so the turn had no tools: the model wrote its tool calls as text, nothing ran, and the answer
+  ended "your message read as chat". A message now keeps its tools when the previous turn ran tools, wrote a call
+  as text, promised an action or asked a question. "thanks", "how are you" and "without using any tools" still
+  get a plain answer.
+
+### 2026.12.11.3 is whole again
+
+- 2026.12.11.3 was built without OSINT (`/osint`, `gnoc osint`, the OSINT report), compute nodes and the mesh,
+  scope legs and several fixes from 2026-12-10, along with their tests. This release puts all of it back.
+- Compute nodes fetch gnoc from the same download address as the updater, not a placeholder host.
+
 ### Windows: commands that worked no longer look like failures
 
 - On Windows every command's answer ended in a block of PowerShell progress XML (`#< CLIXML`), and a command that

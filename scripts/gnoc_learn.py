@@ -104,7 +104,7 @@ TRIVIA = re.compile(r"\b(was|were|has been|have been|got)\s+(added|created|writt
 STATUS = re.compile(r"^\s*(the\s+)?[\w ./:@-]{1,48}?\s+(ran|was run|has run|completed|finished|passed|succeeded|"
                     r"failed|works|worked|is (up|down|running|operational|online|offline|available|working|"
                     r"reachable|unreachable|live|ready))\s*\.?\s*$", re.I)
-# "No identity 'A' found for program-64" sat in the live book as a fact: an absence with no count is a moment in
+# "No identity 'A' found for program-65" sat in the live book as a fact: an absence with no count is a moment in
 # time, not a negative. One that carries its measure ("no /graphql after 40 probes") is kept.
 ABSENCE = re.compile(r"^\s*no\s+[^.]{1,80}?\b(found|exists?|available|configured|present|set)\b|"
                      r"\b(does not|doesn't|did not|didn't) exist\b|\bwas not found\b", re.I)
@@ -122,7 +122,7 @@ FICTIONAL = re.compile(r"\b[\w-]+\.(test|example|invalid)\b|\bacme\b", re.I)
 HARNESS_TRIVIA = re.compile(r"\(via\s+[\w.-]+\s*\)|\bthe host ['\"`]?bb-hunt-system['\"`]?", re.I)
 # PROGRAM-BOUND anchors: a host, a URL path, a ledger id (H2, E1, H2-edge), a specific error code, or the "admin
 # twin" an escalation aimed at. A lesson carrying one is true about ONE program and can never be filed under "*".
-# Measured 2026-10-25: six "*" rules about program-102's INVENTED /api/v1/admin/twin ("the admin twin endpoint requires a
+# Measured 2026-10-25: six "*" rules about program-104's INVENTED /api/v1/admin/twin ("the admin twin endpoint requires a
 # JSON body with pid, device_class and action to trigger the terminal capability") were recalled on program-32
 # and program-0, and both hunts then aimed hypotheses at an "admin twin" that neither program has.
 _HOST = r"\b[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|net|org|io|dev|app|cloud|tech|co|ai|rest|xyz)\b"

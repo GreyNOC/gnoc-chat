@@ -897,7 +897,7 @@ def _lead_tool_in(tasks):
     """A brief that names a LEAD-only tool sends the worker hunting the DISK for it: it grepped for fan_out and
     read invented paths like ./model/fan_out.py until its budget ran out (the user's meta session 2026-10-22)."""
     # Only names that cannot be ordinary words or path segments, and never one INSIDE a path: the brief
-    # "read targets/program-64/hunts/gnoc/ledger.json" is legitimate and must not be refused.
+    # "read targets/program-65/hunts/gnoc/ledger.json" is legitimate and must not be refused.
     (
         TOOLS, WORKER_TOOLS, re,
     ) = bind(
@@ -1316,7 +1316,7 @@ def t_second_opinion(ctx, question, context=""):
 def t_econ_status(ctx, bot=None):  # ECON: read-only view of the proof market
     import gnoc_economy as ECON
     if bot and bot not in ECON.participants():
-        # launch #19 asked econ_status(bot='program-102') and read "program-102: 0 RC" as the hunt's wallet
+        # launch #19 asked econ_status(bot='program-104') and read "program-104: 0 RC" as the hunt's wallet
         return (f"no bot named {bot!r}; bots are {', '.join(ECON.participants())}. The acting bot is "
                 f"{ECON.current_bot('lead')} ({ECON.balance(ECON.current_bot('lead'))} RC).")
     return ECON.status_text() if not bot else f"{bot}: {ECON.balance(bot)} RC, brier {ECON.brier(bot)}"

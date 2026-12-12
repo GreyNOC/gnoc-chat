@@ -23,7 +23,7 @@ child = f"""
 import os, sys, time
 sys.path.insert(0, {os.path.join(WS, 'scripts')!r})
 import gnoc_session as S
-S.open_session(sid="gatetest", program="program-64")
+S.open_session(sid="gatetest", program="program-65")
 print("up", flush=True)
 time.sleep(90)
 """
@@ -37,7 +37,7 @@ try:
     # the lane harness must get PAST the session gate (it will then fail on its own
     # preconditions - empty brief/probes, ollama - which is exactly what we want to see)
     r = subprocess.run(["bash", os.path.join(WS, "scripts/opencode-lane.sh"),
-                        "program-64", "zzz-gate-test", "/dev/null", "/dev/null"],
+                        "program-65", "zzz-gate-test", "/dev/null", "/dev/null"],
                        capture_output=True, text=True, cwd=WS, timeout=60)
     out = (r.stdout + r.stderr)
     check("lane harness passes the session gate", "no gnoc chat session is open" not in out,
@@ -46,10 +46,10 @@ try:
 
     # auto-hunt --plan is read-only and must work regardless
     r2 = subprocess.run([sys.executable, os.path.join(WS, "scripts/auto-hunt.py"),
-                         "program-64", "--plan"], capture_output=True, text=True, cwd=WS, timeout=120)
+                         "program-65", "--plan"], capture_output=True, text=True, cwd=WS, timeout=120)
     out2 = r2.stdout + r2.stderr
     check("auto-hunt --plan not gate-blocked", "no gnoc chat session is open" not in out2, out2[:200])
-    if os.path.isfile(os.path.join(WS, "targets", "program-64", "SCOPE.txt")):
+    if os.path.isfile(os.path.join(WS, "targets", "program-65", "SCOPE.txt")):
         check("auto-hunt --plan (read-only) runs", r2.returncode == 0, out2[:200])
     else:   # a fresh workspace (the public build) has no programs: past the gate, the plan stops on its own check
         check("auto-hunt --plan stops on its own precondition", "no scope.txt" in out2.lower(), out2[:200])

@@ -19,7 +19,7 @@ DRIFTED = ["ATO (account takeover via PID forgery - reachable unauth)",
 
 class CatastropheProvenance(unittest.TestCase):
     """hunt_model's store is free text an agent TYPED with action=add; it is not derived from
-    TARGET-MODEL.md. On 2026-10-25 program-32' stored list carried program-102 vocabulary ("admin twin")
+    TARGET-MODEL.md. On 2026-10-25 program-32' stored list carried program-104 vocabulary ("admin twin")
     that leaked in from a hunt running at the time, and asked for the catastrophes "in the program's
     own words" the agent quoted the store and called it the program's words. SPINE 2 wants the
     vendor's own words."""
@@ -65,13 +65,13 @@ class CatastropheProvenance(unittest.TestCase):
         self.assertEqual(H._catastrophe_provenance("program-32", []), "")
 
     def test_it_finds_the_section_under_either_heading_spelling(self):
-        """program-32 writes "CATASTROPHE LIST"; program-64 writes "## 7. What would be catastrophic
+        """program-32 writes "CATASTROPHE LIST"; program-65 writes "## 7. What would be catastrophic
         here" and wraps its items in bold ("**1. Memory corruption ..."). Matching only the first
-        spelling skipped program-64 in silence - the crying-wolf failure in reverse, and it hid a
+        spelling skipped program-65 in silence - the crying-wolf failure in reverse, and it hid a
         contaminated store on a program with $300k ceilings."""
-        stored = (H.load("program-64")["model"] or {}).get("catastrophes") or []
+        stored = (H.load("program-65")["model"] or {}).get("catastrophes") or []
         if stored:            # the live store; skip rather than fail if it is ever cleaned up
-            self.assertIn("TYPED into this store", H._catastrophe_provenance("program-64", stored))
+            self.assertIn("TYPED into this store", H._catastrophe_provenance("program-65", stored))
 
     def test_the_note_never_overwrites_the_stored_model(self):
         before = H.load("program-32")["model"].get("catastrophes")

@@ -1406,7 +1406,7 @@ def follow_up_lane(d, program, done):
     lane = f"brain-{slug}-{datetime.now(timezone.utc):%m%d%H%M}"
     lanedir = os.path.join(WS, "targets", program, "hunts", lane)
     os.makedirs(os.path.join(lanedir, "raw"), exist_ok=True)
-    harness = os.path.join(WS, "targets/program-60/hunts/calllog-api-20261020/p.py")  # generic, scope-checked, GET-safe
+    harness = os.path.join(WS, "targets/program-61/hunts/calllog-api-20261020/p.py")  # generic, scope-checked, GET-safe
     import shutil
     shutil.copy(harness, os.path.join(lanedir, "p.py"))
     with open(os.path.join(lanedir, "BRIEF.md"), "w") as f:

@@ -1,4 +1,4 @@
-"""Harness corrections from the 2026-11-09 gnoc chat program-59 session (stdlib unittest, temp dirs, no network).
+"""Harness corrections from the 2026-11-09 gnoc chat program-60 session (stdlib unittest, temp dirs, no network).
 
 Spec: .claude/state/hunt-loop/SPEC-harness-fixes-20261109.md. One class per item:
   F1 goal crown parser (gnoc_goal.parse)            F2 captured-route harvester (gnoc_hunt.existing_paths)

@@ -34,7 +34,7 @@ def _public(d):
     rs = d.get("register_status")
     if isinstance(rs, int) and rs >= 400:
         # simple_register answered with the target's refusal: that is NOT an account (the chat saw "status=ok" for a
-        # 400 "Invalid input" on program-102, 2026-10-23)
+        # 400 "Invalid input" on program-104, 2026-10-23)
         out["status"] = "error"
         out["note"] = f"register POST answered {rs}: {str(d.get('register_body') or '')[:160]}"
     out.setdefault("status", "ok" if d.get("email") or d.get("state_path") else "unknown")
@@ -44,7 +44,7 @@ def _public(d):
 
 
 def _browser_proxy(p):
-    """Chromium knows socks5://, not socks5h:// (Page.goto: net::ERR_NO_SUPPORTED_PROXIES, program-102 2026-10-23). The
+    """Chromium knows socks5://, not socks5h:// (Page.goto: net::ERR_NO_SUPPORTED_PROXIES, program-104 2026-10-23). The
     curl paths keep socks5h (remote DNS); the browser gets the plain scheme and resolves through the proxy anyway."""
     p = (p or "").strip()
     if p.lower().startswith("socks5h://"):

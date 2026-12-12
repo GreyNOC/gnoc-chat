@@ -1381,7 +1381,7 @@ _BOUNTY_HOWTO = (
      "the scope and fix the tool's target list so it cannot repeat. Prompt, honest disclosure is what good-faith "
      "programs expect; hiding it is what costs trust. Answer about bug bounty, short; no tool."),
     # defense batch 25: "how do I pick which program to hunt on" listed gnoc's own tools and invented
-    # `gnoc reports/STATUS.md`, then offered to set_program program-64
+    # `gnoc reports/STATUS.md`, then offered to set_program program-65
     (re.compile(r"\b(?:pick|choose|select|find|decide)\w*\b[^.?!]{0,40}\b(?:programs?|targets?|bount(?:y|ies))\b"
                 r"(?=[^.?!]{0,40}\b(?:hunt|test|bug|bounty|start|on|to)\b)|\b(?:which|what)\s+(?:bug\s+bounty\s+)?"
                 r"programs?\s+(?:should|to)\b|\bgood\s+(?:first\s+)?(?:bug\s+bounty\s+)?programs?\b", re.I),

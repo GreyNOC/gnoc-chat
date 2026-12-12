@@ -595,7 +595,7 @@ def cmd_selfcheck():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     # jobs.py refuses a run dir outside the oss-bot locations (never reports/)
-    p = subprocess.run([PY, os.path.join(HERE, "jobs.py"), "secrets", "program-60", "--run-dir",
+    p = subprocess.run([PY, os.path.join(HERE, "jobs.py"), "secrets", "program-61", "--run-dir",
                         os.path.join(ROOT, "reports", "drafts", "oss-bot-selfcheck"), "--dry"],
                        capture_output=True, text=True, timeout=60)
     ok = p.returncode != 0 and "PathGuardError" in p.stderr and not os.path.exists(

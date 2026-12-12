@@ -118,7 +118,7 @@ def warn_goal_excluded(prog, goal):
     """THE GOAL TEXT GETS THE SAME EXCLUSION CHECK A HYPOTHESIS GETS. T-303's warning lives in
     hunt_hypothesis(add/update/list), so it only ever sees a hypothesis the agent TYPED. A goal handed in
     prose - which is how the orchestrator briefs a lane - walked straight past it: on 2026-10-28 a brief
-    aimed a program-73 lane at the registration couponCode field while PROGRAM.md:10 says "All our LOGIN
+    aimed a program-75 lane at the registration couponCode field while PROGRAM.md:10 says "All our LOGIN
     services are out of scope for the moment", and the whole run was spent before anything said so. Same
     warning, same reason it is a warning: whether an exclusion reaches the surface is the hunter's
     judgement, it just has to be made before the probes, not after.

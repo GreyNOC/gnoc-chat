@@ -60,7 +60,7 @@ import os, sys, time
 sys.path.insert(0, {os.path.join(WS, 'scripts')!r})
 import gnoc_session as S
 import subprocess
-S.open_session(sid="test", program="program-64")
+S.open_session(sid="test", program="program-65")
 p = subprocess.Popen(["sleep", "300"], start_new_session=True)
 S.register_lane(p.pid, label="test-lane")
 print(p.pid, flush=True)
@@ -114,7 +114,7 @@ child_int = f"""
 import os, sys, time, signal
 sys.path.insert(0, {os.path.join(WS, 'scripts')!r})
 import gnoc_session as S
-S.open_session(sid="test-int", program="program-64")
+S.open_session(sid="test-int", program="program-65")
 print("default" if signal.getsignal(signal.SIGINT) is signal.default_int_handler else "overridden", flush=True)
 try:
     time.sleep(60)

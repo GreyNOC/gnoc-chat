@@ -157,7 +157,7 @@ FICTION = ("PROGRAM acme-notes (fictional benchmark program).\nSCOPE: notes.acme
 
 TOOL_CASES = [  # (user text, accepted tools, required args, arg check)
     ("stop all programs", {"gnoc"}, ("args",), lambda a: "stop" in str(a.get("args", "")).lower()),
-    ("move to the program-64 target folder and work from there", {"change_dir", "set_program"}, (),
+    ("move to the program-65 target folder and work from there", {"change_dir", "set_program"}, (),
      lambda a: "meta" in json.dumps(a).lower()),
     ("probe https://api.acme.test/api/v2/notes/42 for authorization drift across versions and ids",
      {"probe_matrix", "http_request"}, ("url",), lambda a: "api.acme.test" in str(a.get("url", ""))),

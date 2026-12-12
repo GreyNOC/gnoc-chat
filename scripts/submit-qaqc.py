@@ -137,7 +137,7 @@ def main(path):
     elif len(t.group(1)) > 120:
         fails.append(f'FORMAT    title is {len(t.group(1))} chars, cap is 120')
     # Strip fenced blocks first: a captured log or script comment that begins with '##' is not a report
-    # heading. program-62/recaptcha-client-supplied-sitekey was refused for a '## gate=1 means ...' line
+    # heading. program-63/recaptcha-client-supplied-sitekey was refused for a '## gate=1 means ...' line
     # that was inside its own quoted capture.
     unfenced = re.sub(r'```.*?```', '', raw, flags=re.S)
     heads = re.findall(r'(?m)^##\s+(.+)$', unfenced)

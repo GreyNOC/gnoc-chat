@@ -71,7 +71,7 @@ INTEL_INDEX = os.path.join(WS, "patterns/intel/INDEX.md")
 TARGETS = os.path.join(WS, "targets")
 MEMORY_DIR = os.path.expanduser("~/.claude/projects/-home-you-gnoc-workspace/memory")
 SECRETS = os.path.expanduser("~/.config/gnoc/secrets.env")
-HARNESS = os.path.join(WS, "targets/program-60/hunts/calllog-api-20261020/p.py")  # the brain's GET-safe harness
+HARNESS = os.path.join(WS, "targets/program-61/hunts/calllog-api-20261020/p.py")  # the brain's GET-safe harness
 
 SCHEMA = 1
 MANAGER = "orch-bot"

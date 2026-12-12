@@ -13,11 +13,11 @@
 set -uo pipefail
 
 BURP_HOME=/usr/share/burpsuite
-LAUNCHER="$BURP_HOME/BurpSuiteCommunity"       # install4j launcher; prefers $BURP_HOME/jre
+LAUNCHER="$BURP_HOME/BurpSuite"       # install4j launcher (renamed from BurpSuiteCommunity in the 2026.11 package); prefers $BURP_HOME/jre
 LOG="${BURP_LOG:-/tmp/burp-start.$(id -u).log}"
 
-if pgrep -f 'burpsuite[_]community' >/dev/null 2>&1; then
-    echo "Burp is already running (pid $(pgrep -f 'burpsuite[_]community' | tr '\n' ' '))"
+if pgrep -f 'burpsuite[/]burpsuite[.]jar\|burpsuite[_]community' >/dev/null 2>&1; then
+    echo "Burp is already running (pid $(pgrep -f 'burpsuite[/]burpsuite[.]jar\|burpsuite[_]community' | tr '\n' ' '))"
     ss -tlnp 2>/dev/null | grep -E ':9876|:8080' || echo "  (no 9876/8080 listener yet)"
     exit 0
 fi

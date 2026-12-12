@@ -86,7 +86,7 @@ def session_file():
     already was separate - every launch mints a fresh sid and pops PER_CHAT - but the settings beside it
     were not: one global session.json, last writer wins. Measured the same minute: three live chats
     (two of their terminals on pts/3 and pts/5, one detached hunt) all writing `repo`, `mode`, `effort` and
-    `program_src` into that one file, so a detached hunt moving itself to targets/program-73 moved THEIR
+    `program_src` into that one file, so a detached hunt moving itself to targets/program-75 moved THEIR
     working directory too, and the program their next turn probed was whichever chat saved last.
 
     Keyed on _origin(), the same identity resume('last') uses, so a terminal keeps its own settings

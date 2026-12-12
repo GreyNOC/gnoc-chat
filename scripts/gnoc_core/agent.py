@@ -1014,7 +1014,7 @@ class Agent:
             _wait_for_endpoint, announce_goal_change, awaits_greynoc, bot_events_since,
             contextlib, ctx_for, ctx_pct_of, dim, effective_mode, effort, fit_tools,
             gnoc_goal, gnoc_hf, gnoc_learn, gnoc_modes, gnoc_plan, goal_before_stop,
-            goal_touched, green, hang, hunt_stance, is_action_request, is_conversation,
+            goal_touched, green, hang, hunt_stance, is_action_request, is_conversation, continues_work,
             is_direct_question, is_general_question, is_hunt_directive, is_instructions,
             is_question, is_refusal, is_retarget_request, is_small_talk,
             is_status_question, llm_chat, looks_like_plan, mark_broken, mark_down, needs_plan_push, orange,
@@ -1038,7 +1038,7 @@ class Agent:
             "awaits_greynoc", "bot_events_since", "contextlib", "ctx_for", "ctx_pct_of", "dim",
             "effective_mode", "effort", "fit_tools", "gnoc_goal", "gnoc_hf", "gnoc_learn",
             "gnoc_modes", "gnoc_plan", "goal_before_stop", "goal_touched", "green", "hang",
-            "hunt_stance", "is_action_request", "is_conversation", "is_direct_question",
+            "hunt_stance", "is_action_request", "is_conversation", "continues_work", "is_direct_question",
             "is_general_question", "is_hunt_directive", "is_instructions", "is_question",
             "is_refusal", "is_retarget_request", "is_small_talk", "is_status_question",
             "llm_chat", "looks_like_plan", "mark_broken", "mark_down", "needs_plan_push", "orange", "os",
@@ -1103,6 +1103,8 @@ class Agent:
         _his = str(user_text or "").split("\n\n[gnoc:", 1)[0]
         self.ctx.s["_turn_text"] = "" if is_hunt_directive(_his) else _his[:2000]
         self.ctx.s.pop("_gnoc_guard_hit", None)   # the own-process guard lasts one turn
+        # "ok put it on the b drive" mid-task is the task, not chat: it keeps its tools (and the full prompt)
+        self.ctx.s["_turn_continues"] = bool(continues_work(_his, self.s.get("history") or []))
         self.ctx.s.pop("_images_this_turn", None)   # the per-turn picture cap
         self.ctx.s["_turn_started"] = __import__("time").time()   # pictures saved since then are this turn's
         self.ctx.s.pop("_gnoc_guard_pids", None)
@@ -1131,7 +1133,8 @@ class Agent:
             say(dim("  ⎿  ") + orange("✻ ") + dim("back to general chat"))
         msgs = [{"role": "system", "content": (
             __import__("gnoc_core.prompts", fromlist=["small_talk_system"]).small_talk_system(self.ctx)
-            if is_small_talk(user_text) and __import__("gnoc_core.prompts", fromlist=["small_talk_only"]).small_talk_only(
+            if not self.ctx.s["_turn_continues"]
+            and is_small_talk(user_text) and __import__("gnoc_core.prompts", fromlist=["small_talk_only"]).small_talk_only(
                 self.s["history"]) else _system(self.ctx, user_text))}] + self.s["history"]
         turn_start = len(msgs)
         # The interrupted turn is found by its REQUEST TEXT, not by an index: compaction (preflight, mid-turn, end
@@ -1145,7 +1148,7 @@ class Agent:
         # A conversation is answered, not worked: no events, no worker, no fan-out, and no tools at all.
         # A status question is still answered (no worker, no fan-out) but it KEEPS its tools: "what's the
         # status of gatewayco?" is answered by looking, and with zero tools the model could only guess.
-        convo = is_conversation(user_text)
+        convo = is_conversation(user_text) and not self.ctx.s["_turn_continues"]
         world = is_general_question(user_text)   # "how were the pyramids built?": answered, web tools only
         if world and effective_mode(self.ctx, user_text) == "defender":
             world = False   # a conversation pinned to /mode defender is about this machine, every turn
@@ -1917,8 +1920,8 @@ class Agent:
                         say(dim("  ⎿  ") + orange("✻ ") + dim("it started repeating itself; asking once more for "
                                                               "the answer alone"))
                         msgs.append({"role": "user", "content":
-                                     "Your last reply started repeating itself and was cut, so it was not given to "
-                                     "the user. Your tools are off for the rest of this turn. Now answer the user's "
+                                     "Your last reply started repeating itself and was cut, so it was not given to the "
+                                     "user. Your tools are off for the rest of this turn. Now answer the user's "
                                      "request (their last message before this notice) in a few short lines, from "
                                      "what the tool results this turn showed: no reasoning, no plan, no tool calls. "
                                      "Say plainly what could not be checked. Do not mention this notice."})
@@ -2728,7 +2731,7 @@ class Agent:
                 # a call he declined at the prompt did not run either: "The server is running on 8766" followed four
                 # bash calls, three declined and one refused, with no note (drive 2026-12-10, turn 394)
                 _no_look = bool(_tried) and not any(hm.get("role") == "tool" and not _re.match(
-                    r"\s*(?:refused|not run|bad arguments|unknown or unavailable|The user declined)",
+                    r"\s*(?:refused|not run|bad arguments|unknown or unavailable|(?:The user|GreyNOC) declined)",
                     str(hm.get("content") or "")) for hm in msgs[turn_start:])
                 # It reached for the machine (bash or defend), every call was refused or held, and it answered anyway.
                 # Either the question is about this machine and the answer states a machine fact, or - whatever the
@@ -3702,10 +3705,10 @@ class Agent:
                     prompt = self._probe_round(prog, prompt)
                 ans = self.turn(prompt)
                 rounds += 1
-                # STUCK DETECTOR (2026-10-23): the same NEXT: line 19 turns in a row on program-102. Three identical NEXT
+                # STUCK DETECTOR (2026-10-23): the same NEXT: line 19 turns in a row on program-104. Three identical NEXT
                 # lines = the plan is not being executed; the next directive carries that fact so the model either
                 # fires the request it keeps promising or changes hypothesis.
-                # THIN-TURN detector (2026-10-23): 17 of 25 ESCALATE turns on program-102 ran ONE tool (a hunt_edge add) and
+                # THIN-TURN detector (2026-10-23): 17 of 25 ESCALATE turns on program-104 ran ONE tool (a hunt_edge add) and
                 # ended; each cost a full prompt for zero probes. A hunting turn that fires fewer than two tools and
                 # no probe gets the next directive prefixed with the fact and the order to probe.
                 t_tools = int(self.s.get("_turn_tools_last") or 0)

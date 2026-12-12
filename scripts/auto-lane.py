@@ -24,7 +24,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
 WS = (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ORCH = os.path.join(WS, ".claude/state/orch")
-HARNESS = os.path.join(WS, "targets/program-60/hunts/calllog-api-20261020/p.py")  # generic, scope-checked
+HARNESS = os.path.join(WS, "targets/program-61/hunts/calllog-api-20261020/p.py")  # generic, scope-checked
 CRED_PATHS = ["env", "configprops", "mappings", "beans", "loggers", "info", "health", "metrics", "conditions", "scheduledtasks"]
 URL_PARAMS = ("url", "uri", "target", "dest", "destination", "proxy", "link", "feed")
 

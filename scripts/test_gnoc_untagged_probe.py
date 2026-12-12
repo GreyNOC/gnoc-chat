@@ -6,7 +6,7 @@ reached the wire and landed in NO hypothesis and NO budget. The empirical floor 
 `counted_probes(h)`, so a probe that is attached to no hypothesis is invisible to it - a hole straight
 through the floor, available to anything that simply omits the tag.
 
-Found on program-63 by the gnoc chat auditing its own control probe: capture `210947717597-get.json`
+Found on program-64 by the gnoc chat auditing its own control probe: capture `210947717597-get.json`
 carried `"hyp": null` and appeared in no hypothesis's evidence list. Its first report of this was that
 the probe had been MIS-attributed to H5; checking the ledger refuted that (H5 kept its own 18 h5-*
 captures), and the real defect turned out to be unattribution, which is worse.
