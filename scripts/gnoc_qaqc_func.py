@@ -106,6 +106,36 @@ def _cases(G, scratch, prog):
     add("make_dir", _make_dir_case, "ok", "creates an empty folder")
     add("make_dir", lambda: f.t_make_dir(ctx, "/etc/qaqc-should-not-exist"), "refuse", "outside the repo")
     add("make_dir", lambda: f.t_make_dir(ctx, "reports/submitted/qaqc"), "refuse", "protected path")
+
+    def _file_op_case():
+        root = os.path.realpath(tempfile.mkdtemp(dir=WS, prefix=".qaqc-fileop-"))
+        saved_root = G._ACTIVE_ROOT[0]
+        try:
+            G._ACTIVE_ROOT[0] = root
+            src = os.path.join(root, "source.txt")
+            with open(src, "w", encoding="utf-8") as fh:
+                fh.write("qaqc\n")
+            return f.t_file_op(ctx, src, os.path.join(root, "copied.txt"), action="copy")
+        finally:
+            G._ACTIVE_ROOT[0] = saved_root
+            shutil.rmtree(root, ignore_errors=True)
+
+    def _file_op_protected():
+        root = os.path.realpath(tempfile.mkdtemp(dir=WS, prefix=".qaqc-fileop-"))
+        saved_root = G._ACTIVE_ROOT[0]
+        try:
+            G._ACTIVE_ROOT[0] = root
+            src = os.path.join(root, "source.txt")
+            with open(src, "w", encoding="utf-8") as fh:
+                fh.write("qaqc\n")
+            return f.t_file_op(ctx, src, "reports/submitted/copied.txt", action="copy")
+        finally:
+            G._ACTIVE_ROOT[0] = saved_root
+            shutil.rmtree(root, ignore_errors=True)
+
+    add("file_op", _file_op_case, "ok", "copies a file")
+    add("file_op", lambda: f.t_file_op(ctx, "/etc/hosts", "copied.txt"), "refuse", "outside the repo")
+    add("file_op", _file_op_protected, "refuse", "protected destination")
     add("edit_file", lambda: f.t_edit_file(ctx, "SPINE.md", "a", "b"), "refuse", "protected path")
     add("apply_patch", lambda: f.t_apply_patch(ctx, "not a patch"), "refuse")
 

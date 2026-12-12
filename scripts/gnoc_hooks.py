@@ -173,7 +173,7 @@ def touched_files(tool, args):
     """Repo-relative paths a call names (best effort)."""
     args = args if isinstance(args, dict) else {}
     out = []
-    for k in ("path", "file"):
+    for k in ("path", "file", "src", "dst"):
         if isinstance(args.get(k), str) and args[k]:
             out.append(args[k])
     for k in ("paths", "files"):

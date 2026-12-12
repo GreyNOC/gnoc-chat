@@ -20,6 +20,18 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 - Desktop QA: the local probe now has a 15-second timeout and explains an empty or malformed answer, and a
   truncated PNG is a clean `ValueError` instead of a `struct.error`.
 
+### Copy, move, and open
+
+- New `file_op` tool: copy or move one file/folder inside the working repo, the workspace or Downloads. An
+  existing destination needs `overwrite=true` and must be a file; folder copies are bounded and refuse to
+  duplicate credential stores, captures or harness-owned files. It uses an atomic file copy, refuses a
+  destination inside its source, and is covered by the same `edit(...)` permission rules.
+- `desktop action=open` opens an existing file/folder or launches a program by name on this machine. It runs
+  under the existing desktop grant, uses argv only (never a shell), refuses secret paths and command-line app
+  strings, and clears the look because the screen changes.
+- `click_text` and `click_target` now re-OCR their fresh screenshot and refuse to click if a password, login,
+  payment or admin prompt appeared after the look.
+
 ### Choose where the hunt workspace lives
 
 - "Set up the hunt workspace in Hunting on drive B", or `/workspace B:\Hunting`, makes that folder the hunt

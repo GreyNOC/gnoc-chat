@@ -219,6 +219,8 @@ def misrouted_command(name, args):
             continue
         if k in ("path", "paths", "file", "files", "dir", "folder") and isinstance(v, str) and not v.strip().count(" "):
             continue    # read_file(path='./tests/test_store.py') is a path, not `./script.py` run (2026-11-22)
+        if name == "file_op" and k in ("src", "dst") and isinstance(v, str):
+            continue    # file_op's src/dst are paths: ./run.sh is the file to copy, not a command to run
         if isinstance(v, str) and _SHELLISH.match(v):
             cmd = v.strip()[:80]
             return (f"bad arguments: {name} does not run commands - {k}={cmd!r} is a shell command. "

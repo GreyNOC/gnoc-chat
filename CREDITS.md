@@ -69,6 +69,8 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
 - Computer use and filesystem (`feat/computer-fs-20261211`, 2026-12-11): `make_dir`, desktop availability in
   code-repo turns and on Windows/WSL, look-before-act screen control, safer probe/PNG errors, and private
   computer-action logs. See `docs/plans/computer-fs-20261211.md`.
+- File operations and desktop launch (`feat/fs-ops-20261211`, 2026-12-11): `file_op` copy/move, desktop
+  `action=open`, and a fresh-screenshot re-check before clicking. See `docs/plans/fs-ops-20261211.md`.
 - Identity exposure audit (`main`, 2026-12-11): written in a deepcode session; Claude reviewed it, added the
   missing `/privacy` hold on its three lookups, and ported it.
 - LAN device inventory (`main`, 2026-12-10): written in a deepcode session; Claude reviewed it against the safety

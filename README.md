@@ -299,14 +299,16 @@ that cover it, along with your project's type checker and linter. It can:
   (a GGUF repo that ships an `mmproj` file: `gnoc engine pull` fetches it along with the weights).
 - **build in parallel without collisions**: an isolated helper works in its own copy of the repo (a
   git worktree) and hands back a patch for you to review before it is applied.
-- **make folders and files**: the `make_dir` tool creates an empty folder (with any missing parents), and
-  `write_file` creates a file with its folders, inside the working repo, the workspace or Downloads. For
-  somewhere else, put gnoc there first (`/cd ~/Desktop`, or the model's `change_dir`), then create with a
-  relative name. Writes ask first unless you turned on `/auto` or saved a permission rule.
+- **make, copy and move folders and files**: the `make_dir` tool creates an empty folder (with any missing
+  parents), `write_file` creates a file with its folders, and `file_op` copies or moves one file/folder, inside
+  the working repo, the workspace or Downloads. For somewhere else, put gnoc there first (`/cd ~/Desktop`, or
+  the model's `change_dir`), then use a relative name. Writes ask first unless you turned on `/auto` or saved a
+  permission rule; overwriting an existing file is opt-in.
 - **work this computer's screen (Linux and Windows)**: the `desktop` tool takes a screenshot, sees it with a
-  local vision model, and clicks, types and presses keys in real GUI apps that have no command line. It asks
-  before control starts, requires a fresh look before each action, and refuses input on a password, login,
-  payment or admin screen; that step stays yours. Every action is logged with its screenshot.
+  local vision model, and clicks, types and presses keys in real GUI apps that have no command line. It can
+  also open an existing file/folder or launch a program by name (`action=open`, argv only), asks before control
+  starts, requires a fresh look before each action, and refuses input on a password, login, payment or admin
+  screen; that step stays yours. Every screen action is logged; input steps record the screenshot they acted on.
 
 **Hooks.** Put rules in `~/.gnoc/hooks.json` and gnoc runs them around its actions:
 

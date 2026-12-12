@@ -287,7 +287,7 @@ def _approval_required(name, args, ctx):
     if SKIP_PERMS[0] or rule is None:
         return False
     live = repo_is_live(root()) and (
-        name in ("write_file", "make_dir", "edit_file", "apply_patch")
+        name in ("write_file", "make_dir", "file_op", "edit_file", "apply_patch")
         or (name == "bash" and not _bash_readonly(args.get("command", "")))
         or (name == "bg" and not _bg_reads(args))
         or (name == "git" and not _git_reads(args)))   # QAQC 2026-11-19: apply_patch, bg and git writes too

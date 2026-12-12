@@ -6,7 +6,7 @@ forty times or give up the prompt entirely. These rules sit between the two:
 
     allow  bash(pytest *)       run without asking (in the repo it was saved for, unless saved --global)
     allow  edit(src/*)          file edits under src/ without asking (edit = edit_file, write_file, apply_patch,
-                                make_dir)
+                                make_dir, file_op)
     allow  run_tests            a whole tool
     deny   bash(rm -rf *)       never run, even with /auto or skip-perms on (everywhere, unless saved --here)
 
@@ -35,11 +35,11 @@ import os
 import re
 import time
 
-ALLOWABLE = ("bash", "bg", "edit", "edit_file", "write_file", "make_dir", "apply_patch", "run_tests", "lint",
-             "typecheck")
-# make_dir is an edit for the standing-rule engine: `allow edit(src/*)` is the same permission a user means when
-# they have already approved writes under src/, and `deny edit(*.lock)` blocks a locked folder by name too.
-EDIT_TOOLS = ("edit_file", "write_file", "apply_patch", "make_dir")
+ALLOWABLE = ("bash", "bg", "edit", "edit_file", "write_file", "make_dir", "file_op", "apply_patch", "run_tests",
+             "lint", "typecheck")
+# make_dir and file_op are edits for the standing-rule engine: `allow edit(src/*)` is the same permission a user
+# means when they have already approved writes under src/, and `deny edit(*.lock)` blocks a locked folder too.
+EDIT_TOOLS = ("edit_file", "write_file", "apply_patch", "make_dir", "file_op")
 _RULE = re.compile(r"^\s*([a-z_]+)\s*(?:\((.*)\))?\s*$", re.S)
 _SHELL_OPS = re.compile(r"[;&|`$<>()\n\r{}]|\\$")
 _SPLIT = re.compile(r"\$\(|`|&&|\|\||[;&|\n()]")

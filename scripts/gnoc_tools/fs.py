@@ -3,6 +3,7 @@ import contextlib as _contextlib
 import errno as _errno
 import os as _os
 import re as _re
+import shutil as _shutil
 import stat as _stat
 import threading as _threading
 
@@ -189,6 +190,148 @@ def t_make_dir(ctx, path):
         except OSError as e:
             return f"could not create directory {_rel(p)}: {e.strerror or e}"
     return f"created directory {_rel(p)}"
+
+
+FILE_OP_TREE_MAX_FILES = 20_000
+FILE_OP_TREE_MAX_BYTES = 2 * 1024 ** 3
+
+
+def _file_op_measure(p, is_secret, secret_path):
+    """(files, bytes, offending path or ''), never following a symlinked directory.
+
+    A folder copy duplicates whatever is in the tree, so it must not quietly carry a credential store, a
+    private key, or an unbounded build folder into a served path. The caps also keep the tool inside its wall.
+    """
+    count = total = 0
+    for dp, dns, fns in _os.walk(p, followlinks=False):
+        for sub in dns:
+            fp = _os.path.join(dp, sub)
+            if secret_path(fp):
+                return count, total, fp
+        for fn in fns:
+            fp = _os.path.join(dp, fn)
+            try:
+                st = _os.lstat(fp)
+            except OSError:
+                continue
+            # A FIFO/device/socket in the tree would block copy2 (or worse); only regular files and links are
+            # copied. A symlink is copied AS a link, so its target is never opened during the measurement.
+            if not (_stat.S_ISREG(st.st_mode) or _stat.S_ISLNK(st.st_mode)):
+                return count, total, fp
+            if secret_path(fp) or (_stat.S_ISREG(st.st_mode) and is_secret(fp)):
+                return count, total, fp
+            count += 1
+            total += st.st_size
+            if count > FILE_OP_TREE_MAX_FILES or total > FILE_OP_TREE_MAX_BYTES:
+                return count, total, ""
+    return count, total, ""
+
+
+def t_file_op(ctx, src, dst, action="copy", overwrite=False):
+    """Copy or move ONE file/folder inside the active repo, workspace or ~/Downloads.
+
+    The write tools own creation and editing; this is the missing move/copy pair. Destination overwrite is
+    opt-in and files only, a folder copy is bounded and refuses to duplicate credentials, and the source of a
+    MOVE may not be a capture or another harness-owned file (moving it would destroy the evidence).
+    """
+    (
+        _gate_owned_real, _inside_ws, _is_secret, _rel, _rel_home, _sandbox_fence, _write_refusal,
+        gnoc_secrets, os, root,
+    ) = bind(
+        "_gate_owned_real", "_inside_ws", "_is_secret", "_rel", "_rel_home", "_sandbox_fence", "_write_refusal",
+        "gnoc_secrets", "os", "root",
+    )
+    act = str(action or "").strip().lower()
+    if act not in ("copy", "move"):
+        return "bad arguments: action is copy or move"
+    src_raw, dst_raw = str(src or "").strip(), str(dst or "").strip()
+    if not src_raw or not dst_raw:
+        return "bad arguments: file_op needs src= and dst= (file or folder paths)"
+    for label, raw in (("src", src_raw), ("dst", dst_raw)):
+        why = _sandbox_fence(ctx, raw, f"file_op {label}")
+        if why:
+            return why
+    src_p, dst_p = _inside_ws(src_raw), _inside_ws(dst_raw)
+    if not src_p:
+        return (f"refused: {src_raw} is outside the active repo ({_rel_home(root())}), the workspace and "
+                "~/Downloads. change_dir to the folder that holds it first.")
+    if not dst_p:
+        return (f"refused: {dst_raw} is outside the active repo ({_rel_home(root())}), the workspace and "
+                "~/Downloads. To work elsewhere, change_dir to the destination's parent first, then use a "
+                "relative name.")
+    if not (os.path.isfile(src_p) or os.path.isdir(src_p)):
+        if os.path.lexists(src_p):
+            return f"refused: {_rel(src_p)} is not a regular file or folder; file_op handles only those"
+        return f"no such file or folder: {_rel(src_p)}"
+    if os.path.realpath(src_p) == os.path.realpath(dst_p):
+        return "refused: src and dst are the same path; nothing to do"
+    if _is_secret(src_p) or gnoc_secrets.is_secret_path(src_p):
+        return "refused: that source is a credential store or key; file_op never copies or moves secrets"
+    owned = _gate_owned_real(src_raw) or _gate_owned_real(dst_raw)
+    if owned:
+        return owned
+    is_dir = os.path.isdir(src_p)
+    if is_dir and os.path.realpath(dst_p).startswith(os.path.realpath(src_p) + os.sep):
+        return "refused: the destination is inside the source folder"
+    with _locked([src_p, dst_p]):
+        exists = os.path.lexists(dst_p)
+        if exists:
+            if os.path.isdir(dst_p):
+                return f"refused: {_rel(dst_p)} is an existing folder; file_op does not overwrite folders"
+            if is_dir:
+                return f"refused: {_rel(dst_p)} is an existing file; a folder cannot replace it"
+            if not overwrite:
+                return (f"refused: {_rel(dst_p)} already exists; pass overwrite=true to replace that file")
+        why = _write_refusal(dst_p, whole_file=bool(overwrite and exists))
+        if why:
+            return why
+        if is_dir:
+            count, total, secret = _file_op_measure(src_p, _is_secret, gnoc_secrets.is_secret_path)
+            if secret:
+                return (f"refused: the folder contains a credential store, key or special file ({_rel(secret)}); "
+                        "file_op will not handle that tree")
+            if act == "copy" and (count > FILE_OP_TREE_MAX_FILES or total > FILE_OP_TREE_MAX_BYTES):
+                return (f"refused: the folder has more than {FILE_OP_TREE_MAX_FILES} files or "
+                        f"{FILE_OP_TREE_MAX_BYTES // (1024 ** 3)} GiB; use bash for a deliberate bulk copy")
+        else:
+            try:
+                size = os.path.getsize(src_p)
+            except OSError as e:
+                return f"could not read {_rel(src_p)}: {e.strerror or e}"
+            if act == "copy" and size > FILE_OP_TREE_MAX_BYTES:
+                return (f"refused: {_rel(src_p)} is larger than {FILE_OP_TREE_MAX_BYTES // (1024 ** 3)} GiB; "
+                        "use bash for a deliberate bulk copy")
+        try:
+            os.makedirs(os.path.dirname(dst_p) or ".", exist_ok=True)
+        except OSError as e:
+            return f"could not create the destination folder for {_rel(dst_p)}: {e.strerror or e}"
+        try:
+            if act == "copy":
+                tmp = os.path.join(os.path.dirname(dst_p) or ".",
+                                   f".gnoc-copy-{os.getpid()}-{_threading.get_ident()}-{os.urandom(4).hex()}")
+                try:
+                    if is_dir:
+                        _shutil.copytree(src_p, tmp, symlinks=True)
+                    else:
+                        _shutil.copy2(src_p, tmp)
+                    os.replace(tmp, dst_p)
+                except BaseException:
+                    with _contextlib.suppress(OSError):
+                        _shutil.rmtree(tmp, ignore_errors=True) if is_dir else os.remove(tmp)
+                    raise
+            elif is_dir:
+                _shutil.move(src_p, dst_p)
+            else:
+                try:
+                    os.replace(src_p, dst_p)
+                except OSError as e:
+                    if e.errno != _errno.EXDEV:
+                        raise
+                    _shutil.move(src_p, dst_p)
+        except (OSError, _shutil.Error) as e:
+            return f"could not {act} {_rel(src_p)} -> {_rel(dst_p)}: {e}"
+    kind = "folder" if is_dir else "file"
+    return f"{'copied' if act == 'copy' else 'moved'} {kind} {_rel(src_p)} -> {_rel(dst_p)}"
 
 
 def t_read_file(ctx, path, offset=1, limit=250, question=""):

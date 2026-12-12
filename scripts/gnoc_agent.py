@@ -816,7 +816,8 @@ _COPY_GATED = {"bash": ("command",), "bg": ("command", "text"), "mcp": ("argumen
 _NOTE_EXT = (".md", ".txt", ".json", ".log", ".jsonl", ".csv", ".yaml", ".yml")
 
 
-ACTING_TOOLS = {"bash", "write_file", "make_dir", "edit_file", "http_request", "graphql", "probe_matrix", "race",
+ACTING_TOOLS = {"bash", "write_file", "make_dir", "file_op", "edit_file", "http_request", "graphql",
+                "probe_matrix", "race",
                 "burp_panels", "browser",
                 "recon", "js_mine", "scan", "touch", "desktop", "lint",  # desktop: look / release exempted in _needs_approval
                 "git", "run_tests", "claude_worker", "fan_out", "delegate", "team", "identities", "gnoc", "change_dir",
@@ -1208,7 +1209,7 @@ from gnoc_tools.fs import (  # noqa: E402,F401
     _inner_ws_match, _closest_hint, _git, t_git, _changed_paths, t_run_tests, t_apply_patch,
     t_lint, _tasks_rows, _tasks_write, tasks_add, tasks_find, tasks_mark, t_tasks,
     t_typecheck, GIT_ACTIONS, _mark_seen, _stale, _edit_many, _edit_notebook, _read_notebook, _read_image,
-    _gate_owned_real, _protected_under, t_make_dir
+    _gate_owned_real, _protected_under, t_make_dir, t_file_op
 )
 from gnoc_tools.hunt import (  # noqa: E402,F401
     t_http_request, t_graphql, _graphql_query_of, _soft200_note, _ghost_key, _count_ghost, _ghost_strict, _ghost_gate,
@@ -1308,6 +1309,14 @@ TOOLS = {
                     "one call. A folder elsewhere is refused on purpose: change_dir to the existing parent first "
                     "(e.g. change_dir path='~/Desktop'), then call make_dir with a relative name.",
         {"path": S}, ["path"]), "unless_auto"),
+    "file_op": (t_file_op, _fn(
+        "file_op", "Copy or move ONE file or folder inside the working repo, the workspace or ~/Downloads: "
+                   "action=copy|move, src=, dst=. overwrite=true replaces an existing FILE; folders are never "
+                   "overwritten. It refuses secrets, captures/harness-owned files and protected destinations, "
+                   "refuses a destination inside the source, and bounds a folder copy (20k files / 2 GiB). For "
+                   "another folder, change_dir there first; for delete or bulk work, use bash deliberately.",
+        {"action": {"type": "string", "enum": ["copy", "move"]}, "src": S, "dst": S, "overwrite": B},
+        ["src", "dst"]), "unless_auto"),
     "edit_file": (t_edit_file, _fn("edit_file", "Change an existing file: old -> new (one exact, unique snippet "
                                    "from read_file), or start_line + end_line -> new (those whole lines, numbered as "
                                    "read_file shows; best for long or tricky lines). replace_all=true: every match; "
@@ -1589,15 +1598,17 @@ TOOLS = {
         "desktop", "See and drive this computer's real desktop (Windows or Linux), or a machine linked with gnoc "
         "link (target=<name>). OFF until the user approves: first action=request with a reason (the user is asked "
         "every time); it switches off by itself when you give your answer. Then: look (screenshot + what a vision "
-        "model sees), click_target text='the OK button', click_text text=..., do "
+        "model sees), open path=<a file/folder> or app=<a program name> to launch it (argv only, no command "
+        "line), click_target text='the OK button', click_text text=..., do "
         "ops=[{op:move|click|drag|scroll|type|key|sleep,...}] (click needs x,y; key combo like 'ctrl+shift+p'; type "
         "is US-layout ASCII), focus window=<title part>, release. A fresh look is REQUIRED before clicking, typing "
         "or pressing keys, and every action clears it: look, act, look again. A password, login, payment or admin "
         "prompt refuses input; tell the user to do that step. Use bash for files and commands; this is for GUI apps.",
-        {"action": {"type": "string", "enum": ["request", "look", "do", "click_text", "click_target", "focus",
-                                               "release"]},
+        {"action": {"type": "string", "enum": ["request", "look", "open", "do", "click_text", "click_target",
+                                               "focus", "release"]},
          "target": S, "reason": S, "ops": {"type": "array", "items": {"type": "object"}}, "text": S,
-         "occurrence": I, "window": S}, ("action",)), lambda a: a.get("action") == "request"),
+         "occurrence": I, "window": S, "path": S, "app": S}, ("action",)),
+        lambda a: a.get("action") == "request"),
     "browser": (t_browser, _fn(
         "browser", "Open ONE in-scope URL in a real headless Chromium for what curl cannot see: DOM-XSS (a payload "
         "calling alert('gnoc-<tag>') shows up under DIALOGS), postMessage handlers, client-side redirects, SPA-only "
@@ -2249,7 +2260,8 @@ HUNT_TOOLS = {
 # tools only; set_program / change_dir lead back to the hunt workspace, where everything is offered again.
 # GNOC_CODE_TOOLS_ALL=1 restores the full list.
 CODE_TOOLS = {
-    "read_file", "write_file", "make_dir", "edit_file", "apply_patch", "list_dir", "grep", "find_symbol",
+    "read_file", "write_file", "make_dir", "file_op", "edit_file", "apply_patch", "list_dir", "grep",
+    "find_symbol",
     "repo_map", "bash",
     "find_file", "bg", "typecheck",  # 2026-11-19: find_file was never in the code set; bg / typecheck are new
     "run_tests", "lint", "git", "code_review", "sast", "decode", "delegate", "fan_out", "second_opinion",

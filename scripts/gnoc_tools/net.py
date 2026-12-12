@@ -1480,7 +1480,8 @@ def _screen_log(ctx, action, detail, shot=None):
         return
 
 
-def t_desktop(ctx, action="look", target="local", reason="", ops=None, text=None, occurrence=1, window=None):
+def t_desktop(ctx, action="look", target="local", reason="", ops=None, text=None, occurrence=1, window=None,
+              path=None, app=None):
     (
         desktop_grants, gnoc_secrets, json, subprocess,
     ) = bind(
@@ -1529,6 +1530,14 @@ def t_desktop(ctx, action="look", target="local", reason="", ops=None, text=None
             _screen_looked(ctx, target, sensitive, png)
             _screen_log(ctx, "look", f"{target} {size[0]}x{size[1]}", png)
             return out
+        if action == "open":
+            shot = _screen_shot(ctx)
+            ok, detail = gnoc_desktop.open_target(target, path=path or "", app=app or "")
+            _screen_used(ctx)   # whatever opened changes what the next look will see
+            _screen_log(ctx, "open", f"{target}: {detail}", shot)
+            if ok:
+                return f"{detail}. Look again before the next click."
+            return detail if str(detail).startswith("refused") else f"open failed: {detail}"
         if action == "click_target":
             # click what is DESCRIBED ("the OK button", "the address bar"): a vision model points at it
             import gnoc_computer
@@ -1540,6 +1549,11 @@ def t_desktop(ctx, action="look", target="local", reason="", ops=None, text=None
                 _screen_stale(ctx)
                 return why
             png, size = gnoc_desktop.shot(target)
+            lines = gnoc_desktop.read(png) if gnoc_desktop.ocr_available() else []
+            if lines and gnoc_computer.sensitive("\n".join(line.get("text", "") for line in lines)):
+                _screen_stale(ctx)
+                return ("refused: the screen now shows a password, login, payment or admin prompt; the user "
+                        "handles that themselves. Look again once it is gone.")
             hit = gnoc_computer.locate(png, want)
             if not hit:
                 return f"{want!r} is not on {target}'s screen (action=look shows what is)"
@@ -1586,7 +1600,13 @@ def t_desktop(ctx, action="look", target="local", reason="", ops=None, text=None
                 _screen_stale(ctx)
                 return why
             png, size = gnoc_desktop.shot(target)
-            hit = gnoc_desktop.find_text(gnoc_desktop.read(png), text, int(occurrence or 1))
+            import gnoc_computer
+            lines = gnoc_desktop.read(png)
+            if lines and gnoc_computer.sensitive("\n".join(line.get("text", "") for line in lines)):
+                _screen_stale(ctx)
+                return ("refused: the screen now shows a password, login, payment or admin prompt; the user "
+                        "handles that themselves. Look again once it is gone.")
+            hit = gnoc_desktop.find_text(lines, text, int(occurrence or 1))
             if not hit:
                 return f"'{text}' is not on {target}'s screen (action=look shows what is)"
             shot = _screen_shot(ctx)

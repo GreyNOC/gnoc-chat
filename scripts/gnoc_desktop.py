@@ -4,6 +4,7 @@
     read(png)               OCR -> [{"text", "x", "y", "w", "h"}] per text line (tesseract), x/y = centre
     act(target, ops)        mouse/keyboard ops (gnoc_input.py: move/click/drag/scroll/type/key/sleep)
     find_text(lines, text)  the OCR line that holds the text, for click_text
+    open_target(target, path, app)  open a document/folder or launch a PATH program, argv only -> (ok, detail)
 
 Gating lives in gnoc_agent (the bot must ask the user, the grant ends with the task); this module only does the
 work. The model is text-only, so "seeing" the screen means OCR text with coordinates; the PNG is kept on disk for
@@ -279,6 +280,102 @@ def _computer_ops(ops):
 def _q(s):
     import shlex
     return shlex.quote(s)
+
+
+# A file manager or xdg-open may execute these; the desktop tool opens DOCUMENTS and folders, and a program
+# is launched by NAME with app= (so the user sees exactly what will run). This is not a shell.
+_OPEN_EXEC_EXT = (".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1", ".exe", ".com", ".msi", ".scr", ".desktop",
+                  ".app", ".jar", ".py", ".pyw", ".vbs", ".js", ".jse", ".hta", ".lnk")
+
+
+def open_target(target="local", path="", app=""):
+    """Open one existing file/folder, or launch one program from PATH, on this machine. -> (ok, detail).
+
+    No shell and no command line: argv only. The caller has already taken the user's desktop grant; this
+    function adds the checks that are wrong to put in the model's hands: a secret path never opens, an app is a
+    program NAME (never `firefox --some-flag`), and a missing launcher fails with a message instead of a
+    half-open file dialog.
+    """
+    if target != "local":
+        return False, "open runs on this machine only; on a linked machine use action=do with its launcher"
+    path = os.path.expanduser(str(path or "").strip())
+    app = str(app or "").strip()
+    if bool(path) == bool(app):
+        return False, "give exactly one of path= (a file or folder) or app= (a program name)"
+    if app:
+        if any(c.isspace() for c in app) or "/" in app or "\\" in app \
+                or not all(c.isalnum() or c in "._+-" for c in app):
+            return False, "app is a program name, not a command line or a path"
+        exe = shutil.which(app)
+        if not exe:
+            return False, f"no program named {app!r} on PATH"
+        if os.name == "nt":
+            try:
+                # os.startfile exists on Windows only; this branch is that platform.
+                os.startfile(exe)   # type: ignore[attr-defined]
+            except OSError as e:
+                return False, f"could not launch {app!r}: {e}"
+            return True, f"launched {app} ({exe})"
+        try:
+            subprocess.Popen([exe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as e:
+            return False, f"could not launch {app!r}: {e}"
+        return True, f"launched {app} ({exe})"
+    real = os.path.realpath(path)
+    if not os.path.exists(real):
+        return False, f"no such file or folder: {path}"
+    if os.path.splitext(real)[1].lower() in _OPEN_EXEC_EXT:
+        return False, "refused: that is a script/executable; launch a program by name with app= or use bash"
+    if os.name != "nt" and not os.path.isdir(real) and os.access(real, os.X_OK):
+        return False, "refused: that file is executable; launch a program by name with app= or use bash"
+    try:
+        import gnoc_secrets
+        if gnoc_secrets.is_secret_path(real):
+            return False, "refused: that is a credential store or key; the desktop tool will not open it"
+    except ImportError:
+        pass
+    try:
+        import gnoc_computer
+        plat = gnoc_computer.platform()
+    except Exception:  # noqa: BLE001 - platform detection is a hint; the launcher below still decides
+        plat = "linux"
+    if os.name == "nt":
+        try:
+            # os.startfile exists on Windows only; this branch is that platform.
+            os.startfile(real)   # type: ignore[attr-defined]
+        except OSError as e:
+            return False, f"could not open {path}: {e}"
+        return True, f"opened {path}"
+    if plat == "wsl":
+        if shutil.which("wslview"):
+            argv = [shutil.which("wslview"), real]
+        elif shutil.which("explorer.exe"):
+            try:
+                win = subprocess.run(["wslpath", "-w", real], capture_output=True, text=True, timeout=10).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                win = ""
+            if not win:
+                return False, f"could not translate {path} to a Windows path"
+            argv = [shutil.which("explorer.exe"), win]
+        else:
+            return False, "no launcher on this WSL install (wslview or explorer.exe)"
+    elif sys.platform == "darwin":
+        argv = ["open", real]
+    else:
+        xdg = shutil.which("xdg-open")
+        if xdg:
+            argv = [xdg, real]
+        elif shutil.which("gio"):
+            argv = [shutil.which("gio"), "open", real]
+        else:
+            return False, "no launcher on this machine (xdg-open or gio)"
+    try:
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError as e:
+        return False, f"could not open {path}: {e}"
+    return True, f"opened {path}"
 
 
 def windows(target="local"):
