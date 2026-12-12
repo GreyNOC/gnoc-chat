@@ -20,35 +20,36 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gnoc_agent as G  # noqa: E402
 import gnoc_hunt as H  # noqa: E402
+import gnoc_hunt_watch as W  # noqa: E402
 
 TOOLS = ("hunt_brief", "hypothesize", "http_request", "hunt_hypothesis", "js_mine")
 
 
 class StuckNext(unittest.TestCase):
-    """gnoc_hunt.stuck_next: a repeat is the same NEXT line in a turn that did not do it."""
+    """gnoc_hunt_watch.stuck_next: a repeat is the same NEXT line in a turn that did not do it."""
 
     def test_the_same_line_undone_counts_up(self):
-        nxt, reps, tool = H.stuck_next("did nothing\nNEXT: Call hypothesize to get crown-aimed hypotheses.",
+        nxt, reps, tool = W.stuck_next("did nothing\nNEXT: Call hypothesize to get crown-aimed hypotheses.",
                                        "call hypothesize to get crown-aimed hypotheses.", 3, called=(), tools=TOOLS)
         self.assertEqual((reps, tool), (4, "hypothesize"))
         self.assertEqual(nxt, "call hypothesize to get crown-aimed hypotheses.")
 
     def test_a_turn_that_called_the_named_tool_is_not_a_repeat(self):
-        _, reps, tool = H.stuck_next("NEXT: Call hunt_brief to get the current state.",
+        _, reps, tool = W.stuck_next("NEXT: Call hunt_brief to get the current state.",
                                      "call hunt_brief to get the current state.", 4, called=["hunt_brief"], tools=TOOLS)
         self.assertEqual((reps, tool), (0, "hunt_brief"))
 
     def test_calling_some_other_tool_does_not_clear_it(self):
-        _, reps, _ = H.stuck_next("NEXT: call hypothesize", "call hypothesize", 1, called=["read_file"], tools=TOOLS)
+        _, reps, _ = W.stuck_next("NEXT: call hypothesize", "call hypothesize", 1, called=["read_file"], tools=TOOLS)
         self.assertEqual(reps, 2)
 
     def test_a_different_line_or_no_line_resets(self):
-        self.assertEqual(H.stuck_next("NEXT: fire GET /api/x", "call hypothesize", 5, tools=TOOLS)[1], 0)
-        self.assertEqual(H.stuck_next("no next line here", "call hypothesize", 5, tools=TOOLS), ("", 0, ""))
-        self.assertEqual(H.stuck_next(None, "", 0), ("", 0, ""))
+        self.assertEqual(W.stuck_next("NEXT: fire GET /api/x", "call hypothesize", 5, tools=TOOLS)[1], 0)
+        self.assertEqual(W.stuck_next("no next line here", "call hypothesize", 5, tools=TOOLS), ("", 0, ""))
+        self.assertEqual(W.stuck_next(None, "", 0), ("", 0, ""))
 
     def test_a_line_that_names_no_tool_still_counts_but_names_none(self):
-        _, reps, tool = H.stuck_next("NEXT: probe the /exchange-pro redirect", "probe the /exchange-pro redirect", 0,
+        _, reps, tool = W.stuck_next("NEXT: probe the /exchange-pro redirect", "probe the /exchange-pro redirect", 0,
                                      tools=TOOLS)
         self.assertEqual((reps, tool), (1, ""))
 
@@ -144,8 +145,8 @@ class DryTournaments(unittest.TestCase):
         self.assertNotIn("PHASE HYPOTHESIZE", d)
 
 
-class TheHuntLoopStops(unittest.TestCase):
-    """The real Agent.hunt loop with a scripted turn(): it hands control back instead of spinning."""
+class _HuntLoop(unittest.TestCase):
+    """The real Agent.hunt loop with a scripted turn(), a temp workspace, and the ledger's nudge captured."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="gnoc-huntloop-")
@@ -190,12 +191,16 @@ class TheHuntLoopStops(unittest.TestCase):
         self.agent.hunt("")
         return turns
 
+
+class TheHuntLoopStops(_HuntLoop):
+    """It hands control back instead of spinning."""
+
     def test_the_same_undone_next_line_pauses_the_hunt(self):
         turns = self._run(["NEXT: Call hypothesize to get crown-aimed hypotheses."] * 30)
-        self.assertEqual(len(turns), H.NEXT_REPEAT_STOP)
+        self.assertEqual(len(turns), W.NEXT_REPEAT_STOP)
         self.assertTrue(any("never done; hunt paused" in s for s in self.said), self.said[-4:])
         self.assertFalse(any("hunt paused; talk to it" in s for s in self.said))   # not the Ctrl-C path
-        self.assertEqual(self.agent.s.get("_next_repeats"), 0)   # a /hunt resume starts counting afresh
+        self.assertEqual(self.agent.s["_hunt_watch"]["next_reps"], 0)   # a /hunt resume starts counting afresh
 
     def test_the_nudge_names_the_tool_the_line_names(self):
         self._run(["NEXT: Call hypothesize to get crown-aimed hypotheses."] * 30)
@@ -224,6 +229,25 @@ class TheHuntLoopStops(unittest.TestCase):
         self.assertFalse(any("three turns in a row" in s for s in self.said))
 
 
+class TheHuntLoopWritesOneNudge(_HuntLoop):
+    """Two detectors in one turn used to overwrite each other's ledger nudge; now both reach the directive."""
+
+    def test_thin_and_stuck_next_in_one_turn_both_reach_the_nudge(self):
+        self.patches.append(mock.patch.object(H, "directive", lambda *a, **k: "[HUNT zz] PHASE PROBE H1."))
+        self.patches[-1].start()
+        self.agent._probe_round = lambda prog, prompt: prompt
+        self._run(["NEXT: Call hypothesize"] * 3)
+        both = [n for n in self.nudges if "fired NO request" in n and "never called hypothesize" in n]
+        self.assertTrue(both, self.nudges)
+
+    def test_the_watch_state_is_fresh_for_every_hunt(self):
+        self.agent.s["_hunt_watch"] = {"thin": 0, "noprove": 0, "next": "call hypothesize", "next_reps": 4,
+                                       "empty": 2}
+        turns = self._run(["NEXT: Call hypothesize"] * 3)
+        self.assertEqual(len(turns), 4)   # a stale count of 4 would have paused it on the first or second turn
+        self.assertFalse(any("hunt paused" in s and "NEXT" in s for s in self.said))
+
+
 class TheTurnRecordsItsToolNames(unittest.TestCase):
     def test_dispatch_and_turn_end_carry_the_names(self):
         import inspect
@@ -232,7 +256,8 @@ class TheTurnRecordsItsToolNames(unittest.TestCase):
         from gnoc_core import session as S
         self.assertIn('ctx.s["_turn_tool_names"]', inspect.getsource(D))
         self.assertIn('self.s["_turn_tool_names_last"]', inspect.getsource(A))
-        self.assertIn("_turn_tool_names", S.PER_CHAT)   # never saved into the next chat
+        for k in ("_turn_tool_names", "_hunt_watch", "_next_repeats", "_last_next", "_thin_turns", "_noprove_turns"):
+            self.assertIn(k, S.PER_CHAT)   # never saved as a setting the next chat inherits
         json.dumps({"_turn_tool_names": sorted({"a", "b"})})   # the session file must be able to hold it
 
 

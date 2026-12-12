@@ -2589,25 +2589,6 @@ def dry_tournaments(program, d=None):
     return dry
 
 
-NEXT_REPEAT_STOP = 6   # identical NEXT lines, the named tool never called, before the hunt loop hands control back
-
-
-def stuck_next(ans, last, repeats, called=(), tools=()):
-    """Read a hunt turn's NEXT: line against the previous one. Returns (nxt, repeats, tool): the normalised NEXT
-    text, how many turns in a row before this one ended on that same line without doing it, and the tool the line
-    names (or "").
-
-    A repeat counts only when the turn did NOT call the tool its NEXT line names: on 2026-12-12 a 4B lead wrote
-    "NEXT: Call hunt_brief" after a turn that did call hunt_brief, and the old count (text equality alone) nudged
-    it for doing what it said."""
-    m = re.search(r"(?m)^\W*NEXT:\s*(.+)$", ans or "")
-    nxt = re.sub(r"\s+", " ", m.group(1)).strip().lower()[:160] if m else ""
-    tool = next((w for w in re.findall(r"[a-z][a-z0-9_]{2,}", nxt) if w in set(tools)), "")
-    if not nxt or nxt != last or (tool and tool in set(called)):
-        return nxt, 0, tool
-    return nxt, int(repeats or 0) + 1, tool
-
-
 # ---------------------------------------------------------------- program intel pack
 
 

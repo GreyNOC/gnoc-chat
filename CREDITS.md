@@ -79,6 +79,8 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
   `docs/plans/model-fit.md`.
 - Hunt stuck loops (`main`, 2026-12-12): the hunt pauses on a NEXT line it keeps not doing, and a dry
   `hypothesize` tournament no longer leaves the phase asking for another. See `docs/plans/hunt-stuck-loops.md`.
+- Hunt watch refactor (`main`, 2026-12-12): the hunt loop's per-turn checks moved into `gnoc_hunt_watch`,
+  fixing overwritten nudges and counts that leaked into later chats. See `docs/plans/hunt-watch.md`.
 - Identity exposure audit (`main`, 2026-12-11): written in a deepcode session; Claude reviewed it, added the
   missing `/privacy` hold on its three lookups, and ported it.
 - LAN device inventory (`main`, 2026-12-10): written in a deepcode session; Claude reviewed it against the safety

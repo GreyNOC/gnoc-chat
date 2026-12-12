@@ -5878,9 +5878,16 @@ class GhostPathsAndIdentityGuard(unittest.TestCase):
         self.assertIn("refused", G._repeat_note(ctx, "http_request", args))
 
     def test_busy_turn_without_a_request_is_thin_too(self):
-        src = __import__("inspect").getsource(G.Agent.hunt)
-        self.assertIn("t_tools >= 15", src)
-        self.assertIn("t_probes == 0", src)
+        import gnoc_hunt_watch as W
+        st = W.fresh()
+        for _ in range(2):   # 55 tools, 0 probes: the whole turn spent reading ledger.json by hand (launch #15)
+            out = W.after_turn(st, W.Turn(ans="read the ledger\nNEXT: x", phase="ESCALATE", tools=55, probes=0),
+                               G._NOPROVE)
+        self.assertIn("fired NO request", out.nudge_text())
+        st = W.fresh()
+        for _ in range(2):   # busy WITH a request is hunting
+            out = W.after_turn(st, W.Turn(ans="fired\nNEXT: y", phase="ESCALATE", tools=55, probes=3), G._NOPROVE)
+        self.assertEqual(out.nudges, [])
 
     def test_a_file_shown_in_full_is_not_re_read_and_long_listings_are_capped(self):
         f = os.path.join(self.d, "small.txt")
@@ -6286,11 +6293,12 @@ class EscalationBudgetAndLedgerHygiene(unittest.TestCase):
         self.assertFalse(H.directive(self.prog, "ato", briefed=True).startswith("STUCK:"))
 
     def test_hunt_loop_nudges_after_three_identical_next_lines(self):
-        import re as _re
-        src = __import__("inspect").getsource(G.Agent.hunt)
-        self.assertIn("_next_repeats", src)
-        self.assertIn("gnoc_hunt.nudge(", src)
-        self.assertTrue(_re.search(r"_next_repeats.*>= 2", src))
+        import gnoc_hunt_watch as W
+        st = W.fresh()
+        outs = [W.after_turn(st, W.Turn(ans="NEXT: fire GET /api/orders as B", phase="HYPOTHESIZE"), G._NOPROVE)
+                for _ in range(3)]
+        self.assertEqual([bool(o.nudges) for o in outs], [False, False, True])
+        self.assertIn("gnoc_hunt.nudge(prog, seen.nudge_text())", __import__("inspect").getsource(G.Agent.hunt))
 
 
 class ProvisionRunner(unittest.TestCase):

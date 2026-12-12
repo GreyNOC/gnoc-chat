@@ -5,6 +5,17 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Hunt loop watchers in one place
+
+- The checks the hunt runs after each turn (thin turn, stuck NEXT line, no progress, READY without a draft, no
+  answer) moved out of the hunt loop into `scripts/gnoc_hunt_watch.py`. They behave as before, with three fixes:
+- When two checks fired in the same turn, the second one's note to the model replaced the first. Both now reach the
+  next turn's instructions.
+- The checks' counts were saved as settings, so a new chat started where the last hunt left off. A stale count
+  could pause a fresh `/hunt` after two turns. Every `/hunt` now starts from zero, and old saved counts are dropped
+  on the next start.
+- The "re-concluding 'still a lead'" line reported one turn more than had happened.
+
 ### A hunt that kept writing the same NEXT line
 
 - A hunt now pauses and hands control back when the model ends six turns in a row on the same NEXT line without

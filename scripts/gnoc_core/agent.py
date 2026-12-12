@@ -3630,6 +3630,7 @@ class Agent:
             "goal_before_stop", "green", "normalize_answer", "os", "re", "ready_with_draft",
             "red", "run_tools", "say", "t_set_program", "time", "yellow",
         )
+        import gnoc_hunt_watch
         if not goal:
             g = gnoc_goal.load()
             if g.get("status") == "active":
@@ -3665,7 +3666,9 @@ class Agent:
             pass
         say(dim(f"  hunting {self.ctx.program} continuously; Ctrl-C hands control back to you"))
         self.s.setdefault("briefed", {})[self.ctx.program] = False  # every /hunt starts from the brief
-        rounds, last_phase, empty = 0, None, 0
+        rounds, last_phase = 0, None
+        # the watchers' counts belong to THIS hunt: saved as settings they followed the user into every later chat
+        watch = self.s["_hunt_watch"] = gnoc_hunt_watch.fresh()
         hunt_prog = self.ctx.program   # the program this /hunt started on; a mid-hunt pick_target changes it
         self.s["_hunting"] = True   # _HUNT_DEV_CAP reads this; cleared in the finally below
         self.s["stance"] = "hunt"   # a /hunt is an order: the chat stays a hunt chat until he leaves it
@@ -3718,108 +3721,41 @@ class Agent:
                     prompt = self._probe_round(prog, prompt)
                 ans = self.turn(prompt)
                 rounds += 1
-                # STUCK DETECTOR (2026-10-23): the same NEXT: line 19 turns in a row on program-104. Three identical NEXT
-                # lines = the plan is not being executed; the next directive carries that fact so the model either
-                # fires the request it keeps promising or changes hypothesis.
-                # THIN-TURN detector (2026-10-23): 17 of 25 ESCALATE turns on program-104 ran ONE tool (a hunt_edge add) and
-                # ended; each cost a full prompt for zero probes. A hunting turn that fires fewer than two tools and
-                # no probe gets the next directive prefixed with the fact and the order to probe.
-                t_tools = int(self.s.get("_turn_tools_last") or 0)
-                t_probes = int(self.s.get("_turn_probes_last") or 0)
-                # ... and the opposite shape too (launch #15, 2026-10-23): 55 tools, 0 probes, the whole turn spent
-                # reading ledger.json by hand and re-adding one edge. Busy without a request is as thin as idle.
-                if phase in ("PROBE", "ESCALATE", "CHAIN", "CONTROL") and (t_tools < 2 or t_tools >= 15) \
-                        and t_probes == 0 and not re.search(r"(?m)^\s*(NEEDS|READY):", ans or ""):
-                    self.s["_thin_turns"] = int(self.s.get("_thin_turns") or 0) + 1
-                    if self.s["_thin_turns"] >= 2:
-                        say(yellow(f"  {self.s['_thin_turns']} thin turns in a row ({t_tools} tool, 0 probes); nudging"))
-                        gnoc_hunt.nudge(prog, f"Your last {self.s['_thin_turns']} turns ran {t_tools} tool call and "
-                                              "fired NO request. Recording an edge or a note is not hunting. This "
-                                              "turn: fire the request that tests the hop (http_request / "
-                                              "probe_matrix / race with a negative control) and record the bytes.")
-                else:
-                    self.s["_thin_turns"] = 0
-                nxt, reps, nxt_tool = gnoc_hunt.stuck_next(
-                    ans, self.s.get("_last_next"), self.s.get("_next_repeats"),
-                    called=self.s.get("_turn_tool_names_last") or (), tools=__import__("gnoc_agent").TOOLS)
-                self.s["_next_repeats"], self.s["_last_next"] = reps, nxt
-                if reps + 1 >= gnoc_hunt.NEXT_REPEAT_STOP:
-                    # 2026-12-12: "the same NEXT line 25 turns in a row; nudging", one ~50-token answer per turn.
-                    # A nudge the model has ignored this many times will be ignored again; every further turn is
-                    # a full prompt for nothing. Hand control back; the goal stays open for /hunt to resume.
-                    say(red(f"  the same NEXT line {reps + 1} turns in a row and it was never done; hunt paused"))
-                    say(dim(f"  NEXT: {nxt[:100]}  - this model is not acting on its own plan: /model for another "
-                            "lead, or /hunt to try again"))
-                    self.s["_next_repeats"], self.s["_last_next"] = 0, ""
+                # The turn watchers (thin turn, stuck NEXT, no progress, READY without a draft, no answer) live in
+                # gnoc_hunt_watch with their receipts; this loop only applies what they conclude. All of a turn's
+                # nudges go into ONE ledger nudge: it holds one string, and two detectors used to overwrite each other.
+                ready_real = ready_with_draft(ans)
+                seen = gnoc_hunt_watch.after_turn(
+                    watch, gnoc_hunt_watch.Turn(
+                        ans=ans or "", phase=phase, tools=int(self.s.get("_turn_tools_last") or 0),
+                        probes=int(self.s.get("_turn_probes_last") or 0),
+                        called=tuple(self.s.get("_turn_tool_names_last") or ()),
+                        known_tools=tuple(__import__("gnoc_agent").TOOLS), ready_draft=bool(ready_real)),
+                    _NOPROVE)
+                for level, text in seen.notes:
+                    say((red if level == "stop" else dim if level == "hint" else yellow)("  " + text))
+                if seen.nudges:
+                    gnoc_hunt.nudge(prog, seen.nudge_text())
+                if seen.stop == "next":
                     with contextlib.suppress(Exception):
                         line = goal_before_stop("hunt stuck on one NEXT line")
                         if line:
                             say(line)
                     break
-                if self.s["_next_repeats"] >= 2:
-                    say(yellow(f"  the same NEXT line {reps + 1} turns in a row; nudging"))
-                    if nxt_tool:
-                        # the old text always said "fire that exact request with http_request"; for "NEXT: Call
-                        # hunt_brief" that is an order the model cannot map onto its own line
-                        gnoc_hunt.nudge(prog, f"You ended the last {reps + 1} turns with the same NEXT line "
-                                              f"({nxt[:100]!r}) and never called {nxt_tool}. Writing a NEXT line does "
-                                              f"not run anything. This turn: make the {nxt_tool} tool call itself, "
-                                              "or do something else and end on a different NEXT line.")
-                    else:
-                        gnoc_hunt.nudge(prog, f"You ended the last {reps + 1} turns with the same NEXT line "
-                                              f"({nxt[:100]!r}) and did not do it. This turn: fire that exact "
-                                              "request now with http_request and record the result, or mark the "
-                                              "hypothesis dead/exhausted with its negatives and pick another.")
-                # NO-PROGRESS BREAKER (2026-10-24): a 3-5-tool, 0-probe turn that just re-concludes "still a
-                # lead / not proven" and re-tries the refused promotion slips past thin-turn AND NEXT-repeat.
-                # Count those turns; after two, force a decision so the hunt pivots instead of spinning.
-                if phase in ("PROBE", "ESCALATE", "CHAIN") and t_probes == 0 \
-                        and bool(_NOPROVE.search(ans or "")) and not re.search(r"(?m)^\s*(NEEDS|READY):", ans or ""):
-                    self.s["_noprove_turns"] = int(self.s.get("_noprove_turns") or 0) + 1
-                    if self.s["_noprove_turns"] >= 2:
-                        say(yellow(f"  {self.s['_noprove_turns'] + 1} turns re-concluding 'still a lead' with no new "
-                                   "probe; forcing a decision"))
-                        gnoc_hunt.nudge(prog, "You have spent several turns re-concluding the same thing is still a "
-                                              "LEAD / not proven WITHOUT firing a new probe to capture the missing "
-                                              "terminal. Stop re-analysing and re-marking that edge. This turn do "
-                                              "exactly ONE: (a) fire the single request that would capture the "
-                                              "terminal bytes - name it and run http_request / probe_matrix / race "
-                                              "with a negative control - or (b) record this hypothesis as a LEAD with "
-                                              "its captured negatives and switch to a DIFFERENT hypothesis or surface. "
-                                              "Do not update the same edge again.")
-                        self.s["_noprove_turns"] = 0
-                else:
-                    self.s["_noprove_turns"] = 0
                 if TYPED.pending():
                     say(yellow("  you typed while it hunted; handing control back"))
                     break
                 if self.interrupted:
                     say(yellow("  hunt paused; talk to it, or /hunt to resume"))
                     break
-                if not (ans or "").strip() or (ans or "").lstrip().startswith("(gnoc: the model "):
-                    # turn() returns "" on a lead model error: without this the loop restarted at once, forever.
-                    # gnoc's own "(gnoc: the model repeated itself twice and gave no answer ...)" is no answer
-                    # either (2026-12-12: the loop ran straight into another repeating turn after it).
-                    empty += 1
-                    if empty >= 3:
-                        say(red("  three turns in a row with no answer (lead model down?); hunt paused"))
-                        say(dim("  check: gnoc chat /gpus   then /hunt to resume"))
-                        break
-                    time.sleep(5 * empty)
-                else:
-                    empty = 0
-                m = re.search(r"reports/drafts/[\w.-]+/[\w.-]+", ans or "")
-                ready_real = ready_with_draft(ans)
+                if seen.stop == "empty":
+                    break
+                if seen.backoff:
+                    time.sleep(seen.backoff)
                 if ready_real:
+                    m = re.search(r"reports/drafts/[\w.-]+/[\w.-]+", ans or "")
                     run_tools([{"function": {"name": "ship_chain", "arguments": {"draft_dir": m.group(0)}}}],
                               self.ctx, self.interactive)
-                elif re.search(r"(?m)^\s*\**READY:", ans or ""):
-                    # drive cycle 8 (2026-10-26): "READY: The hunt is live on the ... seam" with no draft. A READY
-                    # line is a draft on disk, nothing else; without one it is a thin turn, not a stop.
-                    say(yellow("  READY: without a draft on disk; ignored (build_report writes one)"))
-                    gnoc_hunt.nudge(prog, "You said READY: but no reports/drafts/<program>/<slug>/report.md exists. "
-                                          "READY means build_report has written a draft from proven edges with "
-                                          "controls. Keep hunting; do not say READY again until it has.")
                 if re.search(r"(?m)^\s*NEEDS:", ans or "") or ready_real:
                     say(yellow("  the hunt is waiting on you (see NEEDS:/READY: above)"))
                     with contextlib.suppress(Exception):
