@@ -695,6 +695,14 @@ GREP_LINES = 300
 GREP_LINE_MAX = 300
 
 
+def _strip_root(line, r):
+    """A grep line with the repo's own prefix taken off. grep is run on the resolved path, so the resolved root is
+    taken off too: through a linked folder (macOS's /var, a linked project) every hit kept its full path."""
+    for prefix in (r, _os.path.realpath(r)):
+        line = line.replace(prefix.rstrip(_os.sep) + "/", "")
+    return line
+
+
 def t_grep(ctx, pattern, path=".", glob=None, around=0, max_hits=5, ignore_case=False, files_only=False,
            context=0):
     (
@@ -793,7 +801,7 @@ def t_grep(ctx, pattern, path=".", glob=None, around=0, max_hits=5, ignore_case=
         capped = ([path] if len(lines) >= per_file else []) if one_file else [f for f, n in per.items() if n >= per_file]
         if capped:
             cuts.append(f"{len(capped)} file(s) stopped at {per_file} matches each ("
-                        + ", ".join(c.replace(root() + "/", "") for c in capped[:4])
+                        + ", ".join(_strip_root(c, root()) for c in capped[:4])
                         + (" ..." if len(capped) > 4 else "") + "): grep that file alone (path=<file>) for up to "
                         f"{GREP_ONE_FILE}, or narrow the pattern")
     if len(lines) > GREP_LINES:
@@ -814,7 +822,7 @@ def t_grep(ctx, pattern, path=".", glob=None, around=0, max_hits=5, ignore_case=
 
     def cut(l):
         nonlocal wide
-        l = l.replace(root() + "/", "")
+        l = _strip_root(l, root())
         if len(l) <= GREP_LINE_MAX:
             return l
         wide += 1

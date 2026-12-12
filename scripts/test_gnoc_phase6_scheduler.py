@@ -58,7 +58,8 @@ class Home(unittest.TestCase):
     """A throwaway HOME, GNOC_HOME and XDG_CONFIG_HOME for every test."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="gnoc-p6-")
+        # resolved: the code under test returns resolved paths, and macOS's temp folder is a link
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="gnoc-p6-"))
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(os.path.join(self.home, ".config", "gnoc"))
         self.env = mock.patch.dict(os.environ, {"HOME": self.home, "GNOC_HOME": os.path.join(self.home, ".gnoc"),

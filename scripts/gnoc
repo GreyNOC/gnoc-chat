@@ -263,7 +263,11 @@ Nothing here fires a probe. Only `gnoc submit --send` (three confirmations) and 
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-if os.name == "nt" and not sys.flags.utf8_mode and os.environ.get("GNOC_UTF8_REEXEC") != "1":
+if (os.name == "nt" and __name__ == "__main__" and not sys.flags.utf8_mode
+        and os.environ.get("GNOC_UTF8_REEXEC") != "1"):
+    # Only when run as the command. Loaded as a module (the test suite does), it ran a copy of the importing
+    # program with that program's arguments, ignored Ctrl-C, and exited it: pytest stopped at collection on
+    # Windows with SystemExit before any test ran (CI, 2026-12-12).
     # Windows without UTF-8 mode opens every text file as cp1252, and gnoc writes UTF-8 (arrows, dashes) all over:
     # web_fetch failed on any page with a "\u2192" in it (2026-12-11). The mode can only be chosen when the
     # interpreter starts, so a start without it (python scripts\gnoc, an old gnoc.cmd) runs again with it.
