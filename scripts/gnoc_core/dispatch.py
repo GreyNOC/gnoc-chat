@@ -1278,6 +1278,9 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
             SPIN.stop()  # a Ctrl-C mid-tools used to leave "Running ..." drawing over the next prompt
     try:
         ctx.s["_turn_tools"] = int(ctx.s.get("_turn_tools") or 0) + len(run_idx)
+        # which tools ran, not only how many: the hunt loop's stuck-NEXT check must not count "NEXT: call X" as
+        # undone in a turn that called X (gnoc_hunt.stuck_next)
+        ctx.s["_turn_tool_names"] = sorted(set(ctx.s.get("_turn_tool_names") or ()) | {plan[i][0] for i in run_idx})
         ctx.s["_turn_probes"] = int(ctx.s.get("_turn_probes") or 0) + sum(
             1 for i in run_idx if plan[i][0] in ("http_request", "graphql", "probe_matrix", "race", "sweep", "browser", "js_mine"))
     except Exception:  # noqa: BLE001

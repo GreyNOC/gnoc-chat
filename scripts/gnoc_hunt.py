@@ -2544,7 +2544,49 @@ def tournament(program, proposals, n=3):
             added.append(hid)
     table = "\n".join(f"  {'KEEP' if sc >= 0 and t in [str(h['title']) for _, h, _ in scored[:n]] else 'drop'} "
                       f"{sc:>5}  {src:<7} {t[:90]}  ({w})" for sc, src, t, w in sorted(rows, key=lambda r: -r[0]))
-    return added, f"{len(proposals)} proposals, added {', '.join(added) or 'none'}:\n{table}"
+    dry = _note_tournament(program, bool(added))
+    if added:
+        return added, f"{len(proposals)} proposals, added {', '.join(added)}:\n{table}"
+    # 2026-12-12 (crypto, a 4B lead): "5 proposals, added none" came back and the lead's answer was "NEXT: Call
+    # hypothesize", 25 turns running. A table of drops is not a next step; say what to do instead of asking again.
+    ex = accepted_example(program)
+    instead = (f"add ONE yourself with hunt_hypothesis(action=add) on a route that exists, e.g. violation='{ex}'"
+               if ex else "there is no mined route a proposal could aim at yet: mine one first (js_mine on an "
+               "in-scope app page, or hunt_search), then add ONE hypothesis on what it finds")
+    return added, (f"{len(proposals)} proposals, added none:\n{table}\nNOTHING WAS ADDED ({dry} dry run(s) in a row): "
+                   "every proposal failed a gate (the reason is in brackets on each row). Calling hypothesize again "
+                   f"proposes from the same routes and fails the same way. Instead: {instead}.")
+
+
+DRY_TOURNAMENTS = 2   # dry tournaments in a row, with no new routes since, before the directive stops asking for one
+
+
+def _note_tournament(program, kept):
+    """Record a tournament on the ledger; returns how many dry runs (nothing kept) are now in a row. The known-route
+    count is stored with a dry run so dry_tournaments() can tell when new ground has appeared since."""
+    paths = len(existing_paths(program))
+
+    def _upd(dd):
+        if kept:
+            dd.pop("dry_tournaments", None)
+            dd.pop("dry_paths", None)
+        else:
+            dd["dry_tournaments"] = int(dd.get("dry_tournaments") or 0) + 1
+            dd["dry_paths"] = paths
+    modify(program, _upd)
+    return 0 if kept else int(load(program).get("dry_tournaments") or 0)
+
+
+def dry_tournaments(program, d=None):
+    """Dry tournaments in a row when they have reached DRY_TOURNAMENTS and no route has been learned since the last
+    one, else 0. New routes (a js_mine, a probe that answered) make a fresh tournament worth running again."""
+    d = d if d is not None else load(program)
+    dry = int(d.get("dry_tournaments") or 0)
+    if dry < DRY_TOURNAMENTS:
+        return 0
+    if len(existing_paths(program)) > int(d.get("dry_paths") or 0):
+        return 0
+    return dry
 
 
 # ---------------------------------------------------------------- program intel pack
@@ -3250,7 +3292,24 @@ def _directive(program, goal="", briefed=False, peek=False):
                            "has been fired or walled unauth, the tournament's proposals are refused as routes that do not "
                            "exist, and no hypothesis is live. Do not add a hypothesis on a guessed or walled route; the "
                            "moves, in order: " + "; ".join(moves) + "." + tail)
-    if len(live) < 3:
+    dry = dry_tournaments(program, d)
+    if dry and not live:
+        # 2026-12-12: every tournament on a fresh program came back "added none" (invented routes, self-reads) and
+        # this branch said "Call hypothesize" again each turn; a small lead echoed it as its NEXT line 25 times.
+        unmined = surface_exhausted(program)[2]
+        ex = accepted_example(program)
+        moves = []
+        if unmined:
+            moves.append("MINE a host js_mine has not walked, then hypothesize from what it adds: "
+                         + ", ".join(f"js_mine(url='https://{h}/')" for h in unmined[:4]))
+        moves.append("ADD ONE hypothesis yourself with hunt_hypothesis(action=add) whose violation names a route that "
+                     "exists" + (f", e.g. violation='{ex}'" if ex else " (known-paths, a capture, or one http_request "
+                     "that answered)") + ", with a prediction about ANOTHER account's data, not your own")
+        return head + (f"PHASE HYPOTHESIZE BY HAND. The last {dry} hypothesize calls added nothing (every proposal "
+                       "failed a gate) and no route has been learned since. Do NOT call hypothesize this turn: it "
+                       "would fail the same way. Do one of: " + "; ".join(f"({i}) {mv}" for i, mv in enumerate(moves, 1))
+                       + ".\n" + admissible_routes_block(program) + tail)
+    if len(live) < 3 and not (dry and live):   # with live hypotheses and a dry tournament, PROBE them instead
         mdl = d["model"]
         need = "" if mdl.get("boundaries") else ("The model has no boundaries yet: write them first with hunt_model "
                                                  "(each names the asset it protects and the actor it excludes). ")

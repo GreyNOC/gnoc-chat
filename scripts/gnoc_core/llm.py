@@ -100,17 +100,25 @@ def model_rows():
             if not llm_endpoints.allow_stock() and llm_endpoints.stock(name, host, tags=tags):
                 continue   # uncensored only: a stock or cloud model is not offered
             rows.append((host, name, m.get("size") or 0))
-            broke = (m.get("details") or {}).get("broken") if isinstance(m.get("details"), dict) else None
-            if broke:
-                BROKEN_ROWS[(host, name)] = str(broke)
-            else:
-                BROKEN_ROWS.pop((host, name), None)
+            details = m.get("details") if isinstance(m.get("details"), dict) else {}
+            for table, key in ((BROKEN_ROWS, "broken"), (TOO_BIG_ROWS, "too_big"), (FIT_ROWS, "gpu_fit")):
+                if details.get(key):
+                    table[(host, name)] = str(details[key])
+                else:
+                    table.pop((host, name), None)
     return rows
 
 
 # (host, model) -> what gnoc's engine says is wrong with its files (details.broken in /api/tags). The picker shows
 # it on the row instead of "fits GPU": a model whose weights were deleted was listed at its old size (2026-12-12).
 BROKEN_ROWS: dict = {}
+# (host, model) -> gnoc's engine's reason the model can never load on that computer (details.too_big: more than its
+# GPU memory and RAM together). The picker shows WON'T FIT and _role_set refuses it: a 114 GB lead picked on a 31 GB
+# computer failed every message (2026-12-12).
+TOO_BIG_ROWS: dict = {}
+# (host, model) -> the engine's fit word from the real card (details.gpu_fit), used instead of _fit_note's guess
+FIT_ROWS: dict = {}
+TOO_BIG_MARK = "too big for this computer"   # gnoc_engine.TOO_BIG_MARK: the engine's words, matched here
 
 
 def _read_key(fd):
@@ -220,8 +228,11 @@ def pick_model(current_lead=None, current_worker=None):
                                         else "cloud " + host))[:cols - 1]))
             spec = spec_of(i)
             mark = " ←lead" if spec == current_lead else (" ←worker" if spec == current_worker else "")
-            tail = (f" {size / 1e9:5.1f} GB  {_fit_note(size, host)}" if host in ("local", "desktop")
+            tail = (f" {size / 1e9:5.1f} GB  {FIT_ROWS.get((host, name)) or _fit_note(size, host)}"
+                    if host in ("local", "desktop")
                     else f" {'cloud':>9}  {_cloud_state(host)}")   # a cloud provider row: the key state matters
+            if (host, name) in TOO_BIG_ROWS:   # more than this computer holds: picking it is refused with the sizes
+                tail = f" {size / 1e9:5.1f} GB  WON'T FIT"
             if (host, name) in BROKEN_ROWS:   # its files are gone: picking it offers the download again
                 tail = f" {size / 1e9:5.1f} GB  " + ("FILES MISSING" if "missing" in BROKEN_ROWS[(host, name)]
                                                      else "DAMAGED")
@@ -423,6 +434,8 @@ def resolve(role, quiet=False):
                if "stock (censored)" in _BROKEN_MODEL.get(f"{want[0]}@{want[1]}", "")
                else f"its model files are missing or damaged (/model repair {want[0]} downloads it again)"
                if "model files are missing or damaged" in _BROKEN_MODEL.get(f"{want[0]}@{want[1]}", "")
+               else "it is too big for this computer's memory (/model picks a smaller one)"
+               if TOO_BIG_MARK in _BROKEN_MODEL.get(f"{want[0]}@{want[1]}", "")
                else f"{want[0]} cannot start on {want[1]}" if is_broken(*want)
                else f"no {want[1]} machine is set up" if want[1] in llm_endpoints.HOSTS
                and not llm_endpoints.HOSTS[want[1]]
@@ -507,7 +520,10 @@ _PERMANENT_FAIL = re.compile(r"llama-server process has terminated|CUDA error|sh
                              r"exit status 0xc|"
                              # gnoc's engine refusing a model whose files were deleted (2026-12-12): no retry
                              # brings them back; gnoc_repair offers the download
-                             r"model files are missing or damaged", re.I)
+                             r"model files are missing or damaged|"
+                             # ...or one bigger than the computer's GPU memory and RAM together: closing programs
+                             # cannot make room, so the next turn answers from another model
+                             r"too big for this computer", re.I)
 
 
 SPLIT_GRACE_S = 1200  # a split still not serving after 20 min is not loading any more, it is broken
@@ -681,7 +697,8 @@ def is_broken(model, host):
     key = f"{model}@{host}"
     if key not in _BROKEN_MODEL:
         return False
-    if time.time() - _BROKEN_AT.get(key, 0) > BROKEN_TTL:
+    if time.time() - _BROKEN_AT.get(key, 0) > BROKEN_TTL and TOO_BIG_MARK not in _BROKEN_MODEL[key]:
+        # a model too big for the computer stays marked: retried every ten minutes, it failed a message each time
         _BROKEN_MODEL.pop(key, None); _BROKEN_AT.pop(key, None)
         return False
     return True
@@ -754,6 +771,16 @@ def _role_set(role, spec):
         say(red(f"  {name} is not installed on {__import__('llm_endpoints').host_label(host)}'s Ollama: "
                 f"{role} unchanged") + dim("  (/model lists them; gnoc models pull <owner/repo>)"))
         return False
+    big = TOO_BIG_ROWS.get((host, name)) or TOO_BIG_ROWS.get((host, name + ":latest"))
+    if big:
+        # made the role, it failed every message until another was picked (2026-12-12): refused now, with the sizes
+        say(red(f"  {role} unchanged: ") + yellow(big))
+        return False
+    from gnoc_core.state import STATE
+    for n in {name, name + ":latest"}:   # a too-big mark never expires; the engine now says this one fits
+        if TOO_BIG_MARK in STATE.broken_model.get(f"{n}@{host}", ""):
+            STATE.broken_model.pop(f"{n}@{host}", None)
+            STATE.broken_at.pop(f"{n}@{host}", None)
     err = set_role(role, spec)
     if err:
         say(red("  " + err))
@@ -819,6 +846,12 @@ def lead_gpu_note(model):
         if row.get("name") == model or row.get("model") == model:
             if row.get("gpu_note"):
                 return f"{model.split('/')[-1]} is {row['gpu_note']}"
+            if row.get("runner") == "llamacpp":
+                # gnoc's engine reads llama.cpp's own log and says gpu_note when a model is really off the GPU. Its
+                # size_vram leaves out the token-embedding table, which llama.cpp keeps in RAM even with every
+                # layer on the GPU (546 MiB beside 4812 for a Qwen3.5 9B: 89.8%), so the share below flagged every
+                # Qwen3.5 model as "partly on the CPU" (a 4B on a 16 GB card, 2026-12-12)
+                return ""
             size, vram = int(row.get("size") or 0), int(row.get("size_vram") or 0)
             if size and "size_vram" in row and vram < size * 0.9:
                 from . import cpumode

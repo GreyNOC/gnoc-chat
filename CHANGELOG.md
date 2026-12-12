@@ -16,6 +16,49 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   milestones, and hands back after 16. Before, it could run with no limit.
 - A new goal with no milestones is asked to break itself into 3 to 7 before its first step, so its progress shows.
 
+### Hunt loop watchers in one place
+
+- The checks the hunt runs after each turn (thin turn, stuck NEXT line, no progress, READY without a draft, no
+  answer) moved out of the hunt loop into `scripts/gnoc_hunt_watch.py`. They behave as before, with three fixes:
+- When two checks fired in the same turn, the second one's note to the model replaced the first. Both now reach the
+  next turn's instructions.
+- The checks' counts were saved as settings, so a new chat started where the last hunt left off. A stale count
+  could pause a fresh `/hunt` after two turns. Every `/hunt` now starts from zero, and old saved counts are dropped
+  on the next start.
+- The "re-concluding 'still a lead'" line reported one turn more than had happened.
+
+### A hunt that kept writing the same NEXT line
+
+- A hunt now pauses and hands control back when the model ends six turns in a row on the same NEXT line without
+  doing it. The goal stays open, and `/hunt` resumes. Before, a small lead wrote "NEXT: Call hypothesize" for 25
+  turns, about 50 tokens each, and the nudge fired every turn without effect.
+- A NEXT line counts as repeated only when the turn did not call the tool it names. When it names a tool, the nudge
+  says to make that tool call. It used to tell the model to fire an http_request even when the NEXT line was
+  "Call hunt_brief".
+- When a `hypothesize` tournament keeps nothing, its result says what to do instead: add one hypothesis by hand on
+  a route that exists (with an example that passes the gates), or mine routes first. After two such tournaments
+  with no new routes since, the HYPOTHESIZE phase stops telling the model to call `hypothesize`. With live
+  hypotheses the hunt goes on to PROBE; without any, it asks for `js_mine` on an unmined host or one hand-written
+  hypothesis. A newly learned route makes a tournament worth running again.
+- A turn that ends with "(gnoc: the model repeated itself twice and gave no answer ...)" counts as a turn with no
+  answer, so three in a row pause the hunt.
+
+### A model too big for the computer, and a false "partly on the CPU" note
+
+- gnoc's engine (1.5.1) compares a model with the computer's GPU memory and RAM together. A model bigger than both
+  can never load, whatever is closed, and the engine says so first: "X is too big for this computer: it needs about
+  106 GB, and this computer has 14 GB of GPU memory and 17 GB of RAM in all." Before, it gave the refusal meant for
+  a full computer ("close other programs"), and the chat retried it on every message without moving on.
+- gnoc chat treats that as a model that cannot start. The next message answers from the worker model and says why,
+  and the mark does not expire after ten minutes as other marks do. The `/model` picker shows WON'T FIT on such a
+  model and refuses to make it the lead or worker, giving both sizes.
+- The picker's fit word ("fits GPU", "partly offloaded") now comes from the engine's reading of the real card. It
+  had guessed an 8 GB card, and called a 14 GB model "too big" on a 16 GB card that ran it.
+- Fix: a model with every layer on the GPU was called "partly on the CPU (slow)" after each answer. llama.cpp
+  keeps the token-embedding table in RAM, about 0.5 GB for Qwen3.5's 248k-word vocabulary, which put a 4B model
+  under the chat's 90% line. With gnoc's engine, the chat now repeats only the engine's own note, which reads
+  llama.cpp's log.
+
 ### Deleted or damaged model files
 
 - gnoc's engine (1.5.0) checks each stored model against what its manifest recorded: a missing file, a missing

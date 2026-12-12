@@ -77,6 +77,13 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
 - Model repair (`feat/model-repair`, 2026-12-12): the engine names a model whose files were deleted or damaged
   and repairs it (`gnoc engine check|repair`), and gnoc chat offers that repair at start, after `/model` and
   after a failed turn, or on `/model repair`. See `docs/plans/model-repair.md`.
+- Model fit (`fix/model-fit`, 2026-12-12): a model too big for the computer is named and refused instead of
+  failing every message, and the false "partly on the CPU" note for a model wholly on the GPU is gone. See
+  `docs/plans/model-fit.md`.
+- Hunt stuck loops (`main`, 2026-12-12): the hunt pauses on a NEXT line it keeps not doing, and a dry
+  `hypothesize` tournament no longer leaves the phase asking for another. See `docs/plans/hunt-stuck-loops.md`.
+- Hunt watch refactor (`main`, 2026-12-12): the hunt loop's per-turn checks moved into `gnoc_hunt_watch`,
+  fixing overwritten nudges and counts that leaked into later chats. See `docs/plans/hunt-watch.md`.
 - Identity exposure audit (`main`, 2026-12-11): written in a deepcode session; Claude reviewed it, added the
   missing `/privacy` hold on its three lookups, and ported it.
 - LAN device inventory (`main`, 2026-12-10): written in a deepcode session; Claude reviewed it against the safety

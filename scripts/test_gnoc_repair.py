@@ -319,7 +319,9 @@ class FakeEngine:
 
 
 class Endpoints:
-    HOSTS = {"local": "127.0.0.1:11435", "desktop": ""}
+    # a fake address: the release sanitizer rewrites this laptop's own engine port wherever it appears in a HOSTS
+    # line, so a test that copied it could never build back to itself
+    HOSTS = {"local": "127.0.0.1:65001", "desktop": ""}
 
     @staticmethod
     def split(spec):
