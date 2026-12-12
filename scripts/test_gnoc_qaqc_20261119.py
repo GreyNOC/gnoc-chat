@@ -242,6 +242,31 @@ class ProtectedFilesStayProtected(Repo):
         G._exec("apply_patch", {"patch": p}, self.ctx)
         self.assertEqual(self.read(".claude/hooks/h.sh"), "h\n")
 
+    def _with_dry_run_saying(self, said, patch):
+        real_run = subprocess.run
+
+        def run(argv, *a, **k):
+            if argv[:1] == ["patch"] and "--dry-run" in argv:
+                return subprocess.CompletedProcess(argv, 0, said, "")
+            return real_run(argv, *a, **k)
+        with mock.patch("subprocess.run", run):
+            return G._exec("apply_patch", {"patch": patch}, self.ctx)
+
+    def test_bsd_patch_naming_a_hook_is_refused(self):
+        # macOS's patch says "Patching file X using Plan A..." where GNU says "checking file X": the hook check
+        # read only GNU's words, so on macOS it saw no files and a prefixed header patched the hook
+        p = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+        out = self._with_dry_run_saying("Hmm...  Looks like a unified diff to me...\n"
+                                        "Patching file x using Plan A...\nHunk #1 succeeded at 1.\n"
+                                        "Patching file .claude/hooks/h.sh using Plan A...\ndone\n", p)
+        self.assertIn("protected", out)
+        self.assertEqual((self.read(".claude/hooks/h.sh"), self.read("x")), ("h\n", "a\n"))
+
+    def test_a_dry_run_that_names_no_file_changes_nothing(self):
+        out = self._with_dry_run_saying("done\n", "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n")
+        self.assertIn("did not name the files", out)
+        self.assertEqual(self.read("x"), "a\n")
+
     def test_restore_of_a_folder_holding_protected_files_is_refused(self):
         # salvage/ is one of the protected folders (WRITE_DENY); the release leak scan reads a filed-report path
         # in any shipped file as a receipt, so the test uses this one

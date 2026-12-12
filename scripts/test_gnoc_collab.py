@@ -47,8 +47,9 @@ Use the accounts we mint.
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.ws = tempfile.mkdtemp(prefix="gnoc-collab-ws-")
-        self.project = tempfile.mkdtemp(prefix="partner-acme-")
+        # resolved: the code under test returns resolved paths, and macOS's temp folder is a link
+        self.ws = os.path.realpath(tempfile.mkdtemp(prefix="gnoc-collab-ws-"))
+        self.project = os.path.realpath(tempfile.mkdtemp(prefix="partner-acme-"))
         os.makedirs(os.path.join(self.ws, "targets"))
         self.saved = (G.WS, list(G._ACTIVE_ROOT), C.WS)
         G.WS = self.ws

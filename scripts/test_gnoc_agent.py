@@ -545,7 +545,8 @@ class PromptLine(unittest.TestCase):
         ])
         path, err = G.export_transcript(a)
         self.assertIsNone(err)
-        self.assertTrue(path.startswith(os.path.join(self.tmp, "out") + os.sep))
+        # the export path is resolved; the temp folder may be reached through a link (macOS: /var -> /private/var)
+        self.assertTrue(path.startswith(os.path.join(os.path.realpath(self.tmp), "out") + os.sep))
         body = open(path).read()
         self.assertIn("## You", body) and self.assertIn("do the thing", body)
         self.assertIn("### tool: bash", body)
@@ -1835,6 +1836,11 @@ class Media(unittest.TestCase):
         self.assertIn("no mark named", why)
 
 
+# macOS has no mouse/keyboard backend, so the desktop tool is not offered there at all (gnoc_agent drops it)
+_NO_DESKTOP = unittest.skipUnless("desktop" in G.TOOLS, "the desktop tool is not offered on this platform")
+
+
+@_NO_DESKTOP
 class DesktopGate(unittest.TestCase):
     def setUp(self):
         self.ctx = G.Ctx({})
@@ -2767,6 +2773,14 @@ class LaunchDir(unittest.TestCase):
         self.assertEqual(G.launch_dir("/home")[0], home)
         self.assertNotEqual(G.launch_dir(home)[0], ws)
         self.assertEqual(G.launch_dir("/nonexistent-dir-xyz")[0], None)
+
+    def test_macos_system_dirs_are_system_roots_by_their_real_path(self):
+        # macOS resolves /etc to /private/etc before the check: launching there contained the chat to /private/etc
+        for d in ("/private/etc", "/private/etc/ssh", "/System/Library", "/Library/Preferences", "/Users"):
+            self.assertTrue(G._system_root(d), d)
+        # a real folder: macOS mounts /home under /System/Volumes/Data, so a made-up /home path is not one
+        for d in ("/Users/someone/project", "/private/var/folders/ab/T/gnoc-x", os.path.realpath(tempfile.mkdtemp())):
+            self.assertFalse(G._system_root(d), d)
 
     def test_launching_inside_a_target_selects_that_program(self):
         ws = G.WS
@@ -6341,7 +6355,8 @@ class HuntTurnToolset(unittest.TestCase):
             self.assertIn(must, hunt, must)
         for never in ("desktop", "email_inbox", "generate_image", "malware", "git", "code_review", "econ_bet"):
             self.assertNotIn(never, hunt, never)
-            self.assertIn(never, full, never)
+            if never in G.TOOLS:   # desktop is not offered at all where there is no backend (macOS)
+                self.assertIn(never, full, never)
         self.assertLess(G._tool_tokens(G.turn_tools(False, False, hunt=True)),
                         0.7 * G._tool_tokens(G.turn_tools(False, False)))
         self.assertTrue(G.is_hunt_directive("[HUNT program-104 / focus: ato] PHASE PROBE ..."))
@@ -7632,6 +7647,7 @@ class ApprovalSeesNormalizedArgs(unittest.TestCase):
         self.assertTrue(G._needs_approval("git", {"action": "COMMIT"}, ctx))
         self.assertTrue(G._needs_approval("git", {"action": " commit "}, ctx))
 
+    @_NO_DESKTOP
     def test_desktop_request_in_any_case_always_asks(self):
         ctx = G.Ctx({})
         for a in ("request", "Request", "REQUEST"):
@@ -8050,7 +8066,15 @@ class BottomBarTests(unittest.TestCase):
         size(slave, 40, 100)                   # restored, larger
         os.kill(pid, _sig.SIGWINCH)
         drain(0.8)
-        os.waitpid(pid, 0)
+        # keep reading until the child exits: macOS's pty buffer is small, so a child still drawing blocked in
+        # write() once nobody read, and a bare waitpid() waited for it forever (CI, 2026-12-12)
+        end = time.time() + 30
+        while not os.waitpid(pid, os.WNOHANG)[0]:
+            if time.time() > end:
+                os.kill(pid, _sig.SIGKILL)
+                os.waitpid(pid, 0)
+                break
+            drain(0.1)
         os.close(master)
         os.close(slave)
         on_min = out[0][a:b].decode("utf-8", "replace")
@@ -9027,6 +9051,20 @@ class DriveFixes20261024(unittest.TestCase):
         master, slave = os.openpty()
         saved = sys.stdin
         sys.stdin = os.fdopen(slave, "r", closefd=False)
+        import threading
+        stop = threading.Event()
+
+        def drain():
+            # macOS: restoring the mode (TCSADRAIN) waits until the terminal side has read the pty's output, and
+            # here nobody read the master, so the pause hung (CI, 2026-12-12). A terminal always reads it.
+            import select
+            while not stop.is_set():
+                try:
+                    if select.select([master], [], [], 0.05)[0]:
+                        os.read(master, 4096)
+                except OSError:
+                    return
+        threading.Thread(target=drain, daemon=True).start()
         try:
             ta = gnoc_typeahead.TypeAhead()
             self.assertTrue(ta.start())
@@ -9047,6 +9085,7 @@ class DriveFixes20261024(unittest.TestCase):
             self.assertEqual(ta.buf, "half", "the half-typed line survives the pause")
             ta.stop()
         finally:
+            stop.set()
             sys.stdin = saved
             os.close(master)
             os.close(slave)
