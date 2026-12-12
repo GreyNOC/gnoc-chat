@@ -181,8 +181,11 @@ def _run(argv, timeout=60):
             # pipe: stop reading rather than wait for it, or the "timeout" is however long that child lives
             with contextlib.suppress(OSError):
                 p.kill()
-            with contextlib.suppress(Exception):
-                p.stdout.close()
+            if os.name != "nt":
+                # Windows: communicate()'s reader thread is still blocked in read() holding the stream's lock, so
+                # close() would wait for that thread, i.e. for the escaped child: leave the daemon reader to it
+                with contextlib.suppress(Exception):
+                    p.stdout.close()
             out = ""
         return 124, out + f"\n(timed out after {timeout}s)"
     return p.returncode, out or ""
