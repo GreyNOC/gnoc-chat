@@ -1250,6 +1250,8 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                 agent.hunt(prog or agent.ctx.program, goal)
             elif agent.s.get("plan_mode"):
                 _plan_request(agent, line)   # plan mode: propose first, GreyNOC decides, then implement
+            elif __import__("gnoc_agent").continue_goal(agent, line) is not None:
+                pass   # "continue with the goal": the goal loop ran, not a turn that re-sets the goal
             else:
                 agent.s["_typed"] = line      # HIS words this turn (the question gate tells them from gnoc's prompts)
                 import gnoc_notify

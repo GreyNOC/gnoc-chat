@@ -5,6 +5,17 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Long goals keep working instead of looping
+
+- "continue", "keep going" or "resume" while your chat has a live goal now runs the goal straight away. Before, it
+  went to the model as a message, and a local model set the same goal again and asked what you thought.
+- The goal loop notices a reply that repeats the previous one, and a reply that only asks you a question. The
+  model is told to act. If it does it again, the goal hands back to you (for a question, as waiting on your
+  answer). Three turns with no tool call and no progress hand back; it used to be six.
+- A goal whose turns call tools but never record anything is asked every 8 turns to note what it found and close
+  milestones, and hands back after 16. Before, it could run with no limit.
+- A new goal with no milestones is asked to break itself into 3 to 7 before its first step, so its progress shows.
+
 ### macOS and Windows
 
 - On macOS, grep with context lines could show the body of a key file (BSD grep reads `-Z` as "decompress", so
