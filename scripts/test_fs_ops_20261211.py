@@ -103,9 +103,9 @@ class FileOp(_RepoCase):
         self.assertIn("outside", out)
         out = G.t_file_op(self.ctx, "a.txt", "/etc/gnoc-fileop")
         self.assertIn("outside", out)
-        out = G.t_file_op(self.ctx, "a.txt", "reports/submitted/copied.txt")
+        out = G.t_file_op(self.ctx, "a.txt", "reports/submitted/x/copied.txt")
         self.assertIn("protected", out)
-        self.assertFalse(os.path.exists(os.path.join(self.repo, "reports", "submitted", "copied.txt")))
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "reports", "submitted", "x", "copied.txt")))
 
     def test_secret_and_harness_owned_sources_are_refused(self):
         self.put(".env", "TOKEN=secret\n")

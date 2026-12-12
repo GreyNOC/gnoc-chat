@@ -105,7 +105,7 @@ def _cases(G, scratch, prog):
 
     add("make_dir", _make_dir_case, "ok", "creates an empty folder")
     add("make_dir", lambda: f.t_make_dir(ctx, "/etc/qaqc-should-not-exist"), "refuse", "outside the repo")
-    add("make_dir", lambda: f.t_make_dir(ctx, "reports/submitted/qaqc"), "refuse", "protected path")
+    add("make_dir", lambda: f.t_make_dir(ctx, "reports/submitted/x/qaqc"), "refuse", "protected path")
 
     def _file_op_case():
         root = os.path.realpath(tempfile.mkdtemp(dir=WS, prefix=".qaqc-fileop-"))
@@ -128,7 +128,7 @@ def _cases(G, scratch, prog):
             src = os.path.join(root, "source.txt")
             with open(src, "w", encoding="utf-8") as fh:
                 fh.write("qaqc\n")
-            return f.t_file_op(ctx, src, "reports/submitted/copied.txt", action="copy")
+            return f.t_file_op(ctx, src, "reports/submitted/x/copied.txt", action="copy")
         finally:
             G._ACTIVE_ROOT[0] = saved_root
             shutil.rmtree(root, ignore_errors=True)

@@ -76,9 +76,9 @@ class MakeDirTool(unittest.TestCase):
         self.assertEqual(open(p, encoding="utf-8").read(), "keep me\n")
 
     def test_protected_and_secret_paths_are_refused(self):
-        self.assertIn("protected", G.t_make_dir(self.ctx, "reports/submitted/case"))
+        self.assertIn("protected", G.t_make_dir(self.ctx, "reports/submitted/x/case"))
         self.assertIn("secrets", G.t_make_dir(self.ctx, ".env"))
-        self.assertFalse(os.path.exists(os.path.join(self.repo, "reports", "submitted", "case")))
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "reports", "submitted", "x", "case")))
 
     def test_a_windows_style_protected_path_is_normalised_before_the_check(self):
         # On Windows os.path.relpath returns "\"; on Linux this is one odd filename. The check must read both.
