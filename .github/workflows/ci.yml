@@ -71,6 +71,14 @@ jobs:
         run: |
           python -m pip install --require-hashes -r requirements.txt
           python -m pip install "$(grep '^pytest==' ci/requirements-dev.txt)"
+      - name: DIAGNOSTIC subprocess servers on macOS
+        if: runner.os == 'macOS'
+        working-directory: scripts
+        shell: bash
+        run: |
+          export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
+          /usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate || true
+          timeout 300 python _diag_mac.py || true
       - name: Test suite
         working-directory: scripts
         shell: bash
