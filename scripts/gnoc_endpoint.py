@@ -288,6 +288,31 @@ def is_promote_order(text: str) -> bool:
     return bool(_PROMOTE_ORDER.search(line))
 
 
+# a line that is ONLY a target (plus, at most, a short goal): point and shoot
+_BARE_TARGET = re.compile(r"(?i)^\s*(?P<target>https?://\S+)\s*(?P<goal>.*)$")
+
+
+def bare_target(text: str) -> bool:
+    """POINT AND SHOOT: the line is just the target - no verb at all.
+
+    "https://api.acme.test/v1/orders/7" is what a red team types when it means "go". A pasted raw
+    request counts too. A question ("...?") and a negation do not, and neither does a long sentence
+    that merely starts with a URL: the goal after the target is limited to a short phrase so a
+    paragraph of prose is not silently turned into an order.
+    """
+    line = str(text or "").strip()
+    if not line or line.startswith("/") or line.rstrip().endswith("?"):
+        return False
+    if _NEGATED.search(line):
+        return False
+    if raw_request_endpoint(line):
+        return True
+    m = _BARE_TARGET.match(line)
+    if not m:
+        return False
+    return len(m.group("goal").split()) <= 12
+
+
 def asks_auto(text: str, bare_token: bool = False) -> bool:
     """'hunt https://x on auto' / '... unattended': the user asked for the hunt WITHOUT approval prompts.
 

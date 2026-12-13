@@ -609,6 +609,29 @@ class ChatOrders(unittest.TestCase):
         self.assertTrue(os.path.isdir(os.path.join(self.ws, "targets", HOST, "recon")))
         self.assertFalse(os.path.isdir(os.path.join(self.ws, "targets", HANDLE)))
 
+    def test_a_bare_url_is_point_and_shoot(self):
+        from gnoc_core import cli
+        agent = _FakeAgent()
+        req = cli.endpoint_hunt_request(URL)
+        self.assertTrue(req and req["bare"] and req["loop"], "a bare target IS the order")
+        self.assertTrue(cli.endpoint_then_hunt(agent, req))
+        self.assertEqual([p for p, _ in agent.hunted], [HANDLE])
+        self.assertFalse(agent.s.get("auto"), "a bare URL does not hand out skip-permissions by itself")
+
+    def test_a_question_or_a_paragraph_starting_with_a_url_is_not_an_order(self):
+        from gnoc_core import cli
+        self.assertIsNone(cli.endpoint_hunt_request(URL + "?"))
+        prose = URL + " and then a great deal of prose about how the whole system ought to be "                        "reorganised one of these days, which is not an order at all"
+        self.assertIsNone(cli.endpoint_hunt_request(prose))
+
+    def test_slash_redteam_is_point_and_shoot(self):
+        agent = _FakeAgent()
+        G.handle_slash(agent, "/redteam " + URL + " test the id parameter", {})
+        self.assertEqual(agent.s.get("program"), HANDLE)
+        self.assertTrue(agent.s.get("auto"), "redteam means approvals off")
+        self.assertTrue(agent.s.get("redteam"))
+        self.assertEqual([p for p, _ in agent.hunted], [HANDLE])
+
     def test_program_and_hunt_in_one_breath_runs_the_loop(self):
         from gnoc_core import cli
         agent = _FakeAgent()

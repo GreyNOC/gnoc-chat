@@ -144,14 +144,15 @@ def _repair_kit(yellow):
     return ask, repaired
 
 
-def endpoint_cmd(agent, arg, loop=False):
+def endpoint_cmd(agent, arg, loop=False, redteam=False):
     """`/endpoint <url> [goal]` and `/hunt-endpoint <url> [goal]`: an endpoint THE USER names becomes the
     scope, with no program intake behind it.
 
-    Typing the command is the authorization (the same consent model as /collab import): the scope is
-    minted from these exact words, recorded in targets/endpoint-<host>/PROGRAM.md, and covers that
-    one exact host. `/endpoint` alone shows the active/last endpoint hunts; `/endpoint revoke <handle>`
-    takes one away.
+    /redteam <url> [goal] is the POINT-AND-SHOOT form: the same scope, then the loop with approvals
+    off (a red-team run never waits at a prompt). Typing the command is the authorization (the same
+    consent model as /collab import): the scope is minted from these exact words, recorded in
+    targets/endpoint-<host>/PROGRAM.md, and covers that one exact host. `/endpoint` alone shows the
+    active/last endpoint hunts; `/endpoint revoke <handle>` takes one away.
     """
     (
         WS, dim, green, red, say, white, yellow,
@@ -233,12 +234,15 @@ def endpoint_cmd(agent, arg, loop=False):
     else:
         # the host already belongs to an intaken program: work that program, exactly as before
         say(dim(f"  {got['host']} is already in scope for {got['program']} - using it"))
-    if gnoc_endpoint.asks_auto(text, bare_token=True):
-        # "/hunt-endpoint <url> auto" (or "... on auto"): the same switch /auto on flips, said out loud.
-        # A typed line only counts the explicit "on auto" forms - "auto hunt" there means the loop.
+    if redteam or gnoc_endpoint.asks_auto(text, bare_token=True):
+        # "/redteam <url>" is the point-and-shoot form, and it means approvals OFF; "/hunt-endpoint
+        # <url> auto" (or "... on auto") asks for the same switch. Said out loud either way.
         agent.s["auto"] = True
         say(dim("  auto-approve ON for this session (writes, shell and non-GET HTTP run without asking; "
                 "the scope gate and deny lists still apply) - /auto off turns it back off"))
+    if redteam:
+        agent.s["redteam"] = True
+        say(white("  point and shoot: ") + dim("the loop starts now and does not wait at a prompt"))
     agent.s["program"] = got["program"]
     agent.s["stance"] = "hunt"
     agent.s["program_src"] = {"program": got["program"], "how": f"/{('hunt-endpoint' if loop else 'endpoint')} "
@@ -320,11 +324,13 @@ def handle_slash(agent, line, legacy):
             say(green("● ") + change_dir(agent.ctx, d, goal or f"hunt {prog or ''}".strip()))
         warn_goal_excluded(prog, goal)   # T-303: the goal text gets the same exclusion check a hypothesis gets
         agent.hunt(prog, goal)
-    elif cmd in ("endpoint", "hunt-endpoint", "hunt-ep", "ep"):
+    elif cmd in ("endpoint", "hunt-endpoint", "hunt-ep", "ep", "redteam", "rt"):
         # ENDPOINT HUNT: ONE endpoint he names is the whole scope - no program intake, no platform export.
         # The model cannot reach this path (slash commands are typed only), which is what keeps "he named
-        # it" the authorization. /hunt-endpoint also runs the continuous loop.
-        endpoint_cmd(agent, rest, loop=cmd in ("hunt-endpoint", "hunt-ep"))
+        # it" the authorization. /hunt-endpoint runs the continuous loop; /redteam is POINT AND SHOOT:
+        # the loop with approvals off, because a red-team run does not stop at a prompt.
+        endpoint_cmd(agent, rest, loop=cmd in ("hunt-endpoint", "hunt-ep", "redteam", "rt"),
+                     redteam=cmd in ("redteam", "rt"))
     elif cmd == "bot":
         say(t_bot(agent.ctx, rest.strip() or "summary"))
     elif cmd == "goal":

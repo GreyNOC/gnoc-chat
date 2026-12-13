@@ -19,6 +19,10 @@ AGENT_HELP = """  just talk: ask questions, tell it to hunt a program, read a re
                            [handle] sets the endpoint up as a real PROGRAM (targets/<handle>/, pickers, pay,
                            recon dirs) when you want it to live beside the intaken ones; add "auto" to a
                            hunt line (or /hunt-endpoint ... auto) to hunt with approvals off.
+  /redteam <url> [goal]    POINT AND SHOOT: the same one-endpoint scope, then the hunt loop with approvals
+                           off (writes, shell and non-GET HTTP run without asking; the scope gate and deny
+                           lists still apply). /rt is the short form. A message that is ONLY a URL (or a raw
+                           request pasted out of a proxy) starts the same hunt with approvals left on.
   /bot [summary|inbox|log|brain|leads]   what the background hunt bot is doing (it also shows up by itself
                            as BOT EVENTS in your next message)
   /offline [on|off]        nothing leaves this computer this run: no web, picture lookups, cloud models or update check
@@ -451,13 +455,16 @@ def endpoint_hunt_request(line):
     if not text or text.startswith("/"):
         return None
     promote = gnoc_endpoint.is_promote_order(text)
-    if not (gnoc_endpoint.is_hunt_order(text) or promote):
+    bare = gnoc_endpoint.bare_target(text)      # POINT AND SHOOT: the line IS the target
+    if not (gnoc_endpoint.is_hunt_order(text) or promote or bare):
         return None
     eps = gnoc_endpoint.endpoints(text)
     if not eps:
         return None
-    return {"line": text, "endpoints": eps, "loop": gnoc_endpoint.wants_loop(text),
-            "promote": promote, "auto": gnoc_endpoint.asks_auto(text)}
+    # a bare target (or a pasted raw request) means "go": it starts the loop, not a single turn
+    loop = gnoc_endpoint.wants_loop(text) or bare
+    return {"line": text, "endpoints": eps, "loop": loop, "promote": promote,
+            "auto": gnoc_endpoint.asks_auto(text), "bare": bare}
 
 
 def endpoint_then_hunt(agent, req):
