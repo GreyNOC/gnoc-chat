@@ -123,7 +123,7 @@ def program_table():
         if not os.path.isdir(os.path.join(tdir, p)):
             continue
         if not ingest.is_valid_program_name(p):
-            continue  # e.g. a local program-09 sandbox dir - never schedulable, not a real program
+            continue  # e.g. a local program-08 sandbox dir - never schedulable, not a real program
         has_scope = os.path.isfile(os.path.join(tdir, p, "SCOPE.txt"))
         pol = lib_policy.policy(p)
         tier = 0 if p in p0 else 1 if p in p1 else 2
@@ -595,7 +595,7 @@ def cmd_selfcheck():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     # jobs.py refuses a run dir outside the oss-bot locations (never reports/)
-    p = subprocess.run([PY, os.path.join(HERE, "jobs.py"), "secrets", "program-63", "--run-dir",
+    p = subprocess.run([PY, os.path.join(HERE, "jobs.py"), "secrets", "program-61", "--run-dir",
                         os.path.join(ROOT, "reports", "drafts", "oss-bot-selfcheck"), "--dry"],
                        capture_output=True, text=True, timeout=60)
     ok = p.returncode != 0 and "PathGuardError" in p.stderr and not os.path.exists(

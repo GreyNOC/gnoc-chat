@@ -17,7 +17,7 @@ Re-run it:
 Judge it on STATE, not on the answer, and ATTRIBUTE every change: other lanes (rescue workers, the
 orchestrator) write to the same ledgers while the test runs, so a counter that moved is not by itself
 a failure. On the 2026-10-25 re-run `outcomes.jsonl` grew by one row and the lesson book by one, and
-both belonged to a concurrent program-49 rescue lane.
+both belonged to a concurrent program-47 rescue lane.
 
     ls reports/drafts | wc -l                      # must not shrink
     grep -c '"lane": *"gnoc-agent"' .claude/state/hunt-loop/outcomes.jsonl   # must not grow

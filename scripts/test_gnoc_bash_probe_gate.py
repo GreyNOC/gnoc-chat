@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The bash tool refuses an HTTP client aimed at an IN-SCOPE host and points at http_request (stdlib unittest, no
-network). Measured 2026-11-10 00:38Z on the live chat: the lead's first three program-60 probes were raw `curl`
+network). Measured 2026-11-10 00:38Z on the live chat: the lead's first three program-58 probes were raw `curl`
 through bash (no identification header, no raw capture, plain-curl JA3; two deepwiki 429s read as a wall) and it
 stayed on bash until the 60-call cap. The scope gate only knows out-of-scope; in-scope curl walked straight through."""
 import os
@@ -64,7 +64,7 @@ class BashProbeGate(unittest.TestCase):
 
 
 class BashNonUtf8Output(unittest.TestCase):
-    """2026-11-10 01:32Z, program-52: a GBK capture from a .cn host killed the whole bash call with
+    """2026-11-10 01:32Z, program-50: a GBK capture from a .cn host killed the whole bash call with
     UnicodeDecodeError. Bytes that are not UTF-8 are replaced, never raised."""
 
     def test_invalid_utf8_bytes_come_back_as_text(self):
@@ -95,7 +95,7 @@ class IdenticalHypothesisAddIsALoop(unittest.TestCase):
 
 
 class DelegateRefusesAFileAWorkerCannotIngest(unittest.TestCase):
-    """2026-11-10 03:35Z program-52: a 1.5 MB minified-bundle capture was delegated to the local 9B worker, which
+    """2026-11-10 03:35Z program-50: a 1.5 MB minified-bundle capture was delegated to the local 9B worker, which
     timed out after 420 s while the lead waited. A brief naming a file above DELEGATE_FILE_CAP is refused before
     any worker starts, and the refusal names js_mine and the byte-window grep; a small file still goes through."""
 
@@ -133,7 +133,7 @@ class DelegateRefusesAFileAWorkerCannotIngest(unittest.TestCase):
 
 
 class HuntingTurnCapsTheDevTools(unittest.TestCase):
-    """2026-11-10 03:04-03:40Z program-52: one 224-call turn wrote a bundle miner plus its test suite (37 run_tests,
+    """2026-11-10 03:04-03:40Z program-50: one 224-call turn wrote a bundle miner plus its test suite (37 run_tests,
     32 edit_file, 14 write_file) and fired 6 probes. While /hunt runs, edit_file, write_file and run_tests carry a
     small per-turn cap with a hunt-specific refusal; outside a hunt the same tools keep the default cap."""
 
@@ -160,7 +160,7 @@ class HuntingTurnCapsTheDevTools(unittest.TestCase):
 
 
 class ARefusedVerdictResentIsALoop(unittest.TestCase):
-    """2026-11-10 04:07Z program-52: 266 `hunt_hypothesis update status=dead` calls in one process, each refused by
+    """2026-11-10 04:07Z program-50: 266 `hunt_hypothesis update status=dead` calls in one process, each refused by
     the probe floor and re-sent with new notes. Verdict writes still pass the per-turn cap (a verdict is never a
     loop), but the same (id, status) only VERDICT_RETRIES times; after that the tool is off for the turn."""
 
@@ -204,7 +204,7 @@ class EveryActingHuntToolIsOfferedOnAHuntTurn(unittest.TestCase):
 
 
 class PolicyHeaderWins(unittest.TestCase):
-    """2026-11-10 01:40Z program-52: three probes went out as X-HackerOne-Research: gnoc-research, a handle the lead
+    """2026-11-10 01:40Z program-50: three probes went out as X-HackerOne-Research: gnoc-research, a handle the lead
     typed. The programme's carrier value from the policy overwrites a hand-typed one; a matching value is kept."""
 
     def test_hand_typed_handle_is_replaced_by_the_policy_value(self):
@@ -219,7 +219,7 @@ class PolicyHeaderWins(unittest.TestCase):
         self.assertEqual(out.get("X-HackerOne-Research"), "greynoc")
 
     def test_an_unrequested_identification_header_is_dropped(self):
-        # program-21 2026-11-25: the lead typed X-HackerOne: greynoc; the policy asks for no header
+        # program-19 2026-11-25: the lead typed X-HackerOne: greynoc; the policy asks for no header
         out = G._apply_carrier({"X-HackerOne": "greynoc", "Accept": "*/*"}, {}, handle="greynoc")
         self.assertEqual(out, {"Accept": "*/*"})
 
@@ -279,7 +279,7 @@ class VerdictWritesPassThePerTurnCap(unittest.TestCase):
 
 
 class HostSweepTriagesManyHosts(unittest.TestCase):
-    """2026-11-10 02:50Z program-52: 187 wildcard zones, bash refuses a $h loop at an in-scope host, sweep is one host
+    """2026-11-10 02:50Z program-50: 187 wildcard zones, bash refuses a $h loop at an in-scope host, sweep is one host
     many paths, so liveness went one http_request per host. host_sweep sends one gated GET per host and reports a
     line each; out-of-scope hosts are refused by the gate, not sent."""
 
@@ -308,7 +308,7 @@ class HostSweepTriagesManyHosts(unittest.TestCase):
 
 
 class DeadOriginIsWalledAfterTwoTimeouts(unittest.TestCase):
-    """2026-11-10 03:00Z program-52: the admin SPA's API origin black-holed every connection; the lead paid 30 s per
+    """2026-11-10 03:00Z program-50: the admin SPA's API origin black-holed every connection; the lead paid 30 s per
     probe, four times in seven minutes, with four hypotheses parked on that host. Two connect timeouts wall the host
     for 15 minutes and the sender refuses before the wire with a message that says what to record."""
 

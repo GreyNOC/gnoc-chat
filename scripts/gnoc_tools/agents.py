@@ -842,7 +842,7 @@ def _ultra_plan(model, host, msgs):
 def _oversized_file_in(tasks):
     """(path, size) of the first file a brief names that a worker cannot ingest, else None.
 
-    2026-11-10 03:35Z program-52: the lead delegated "read raw/022350524378-get.json and extract the routes"
+    2026-11-10 03:35Z program-50: the lead delegated "read raw/022350524378-get.json and extract the routes"
     to the local 9B worker. The file is a 1.5 MB minified-bundle capture; the worker timed out after 420 s
     and the lead sat blocked the whole time (T-255: a small local worker is an executor, not a reader). A
     brief naming a file above DELEGATE_FILE_CAP is refused up front with the two tools that do the job."""
@@ -897,7 +897,7 @@ def _lead_tool_in(tasks):
     """A brief that names a LEAD-only tool sends the worker hunting the DISK for it: it grepped for fan_out and
     read invented paths like ./model/fan_out.py until its budget ran out (the user's meta session 2026-10-22)."""
     # Only names that cannot be ordinary words or path segments, and never one INSIDE a path: the brief
-    # "read targets/program-67/hunts/gnoc/ledger.json" is legitimate and must not be refused.
+    # "read targets/program-65/hunts/gnoc/ledger.json" is legitimate and must not be refused.
     (
         TOOLS, WORKER_TOOLS, re,
     ) = bind(
@@ -1316,7 +1316,7 @@ def t_second_opinion(ctx, question, context=""):
 def t_econ_status(ctx, bot=None):  # ECON: read-only view of the proof market
     import gnoc_economy as ECON
     if bot and bot not in ECON.participants():
-        # launch #19 asked econ_status(bot='program-106') and read "program-106: 0 RC" as the hunt's wallet
+        # launch #19 asked econ_status(bot='program-104') and read "program-104: 0 RC" as the hunt's wallet
         return (f"no bot named {bot!r}; bots are {', '.join(ECON.participants())}. The acting bot is "
                 f"{ECON.current_bot('lead')} ({ECON.balance(ECON.current_bot('lead'))} RC).")
     return ECON.status_text() if not bot else f"{bot}: {ECON.balance(bot)} RC, brier {ECON.brier(bot)}"

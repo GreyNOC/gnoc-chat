@@ -181,8 +181,8 @@ def _program_gate(program, url, leg=None, method="GET"):
 
 def _destructive_gate(program, method, url):
     """RULE 4 in code: an irreversibly destructive method is never a probe. touch() is the tool for a state change
-    (BEFORE, WRITE, AFTER, REVERT, four captures). Measured 2026-11-04: 8 DELETE captures already on disk (program-67
-    /v1/admin/users/unimpersonate, program-105 /public/pos/split-payment/estimate), each fired through the ordinary probe
+    (BEFORE, WRITE, AFTER, REVERT, four captures). Measured 2026-11-04: 8 DELETE captures already on disk (program-65
+    /v1/admin/users/unimpersonate, program-103 /public/pos/split-payment/estimate), each fired through the ordinary probe
     path with no revert and no before/after pair, i.e. the gate that was supposed to stop it did not exist."""
     (
         DESTRUCTIVE_METHODS,
@@ -216,16 +216,16 @@ def _apply_carrier(hdrs, pol, handle=None):
             handle = _lp.handle()
         except Exception:                            # noqa: BLE001 - a missing handle must not block a probe
             handle = ""
-    # An identification header the policy did not ask for is dropped, whatever the model typed. On program-21
+    # An identification header the policy did not ask for is dropped, whatever the model typed. On program-19
     # 2026-11-25 the lead sent `X-HackerOne: greynoc` on its own; the policy asks for none, and an unrequested
-    # header is the WAF fingerprint that 403ed the whole program-100 estate (T-294, T-302).
+    # header is the WAF fingerprint that 403ed the whole program-98 estate (T-294, T-302).
     want = pol["header"][0].lower() if pol.get("header") else ""
     for k in [k for k in hdrs if _IDENT_HDR.match(k) and k.lower() != want]:
         del hdrs[k]
     if pol.get("header"):
         hname, hval = pol["header"][0], pol["header"][1]
         # The POLICY value wins over a hand-typed one. setdefault kept whatever the model wrote, and on
-        # program-52 2026-11-10 01:40Z three probes went to the wire as `X-HackerOne-Research: gnoc-research`,
+        # program-50 2026-11-10 01:40Z three probes went to the wire as `X-HackerOne-Research: gnoc-research`,
         # a handle that is nobody's; the programme asks for the H1 username, and an unattributable probe is
         # the T-302 failure in miniature.
         for k in [k for k in hdrs if k.lower() == hname.lower() and hdrs[k] != hval]:
@@ -358,7 +358,7 @@ def _url_host(url):
 
 def _egress_print():
     """Which tunnels this machine has up (wg*, tun*, mullvad*, proton*, ppp*): the route a request leaves by. A
-    host-down mark made on one route says nothing about another. program-83 2026-11-26: a worker connected Mullvad,
+    host-down mark made on one route says nothing about another. program-81 2026-11-26: a worker connected Mullvad,
     two QA hosts timed out for gnoc chat, and the mark kept refusing them after the tunnel dropped."""
     try:
         names = os.listdir("/sys/class/net")
@@ -389,7 +389,7 @@ def _mark_host_down(url, e):
 
 
 def _host_down_note(url):
-    """The refusal for a walled host, or None. program-52 2026-11-10 03:00Z: the admin SPA's API origin
+    """The refusal for a walled host, or None. program-50 2026-11-10 03:00Z: the admin SPA's API origin
     (scrm-sreadmin-api) black-holed every connection and the lead paid 30 s per probe, three times in six minutes,
     with four hypotheses parked on that one host. An origin that never completes a handshake is not a 'retry once'
     case after the second time: it is UNFIRED ground until the wall expires."""
@@ -1063,7 +1063,7 @@ def t_sweep(ctx, url, program=None, method="GET", slots=None, payload_set="encod
 
 def t_host_sweep(ctx, hosts, program=None, path="/", headers=None, hypothesis=None, cap=40):
     """ONE liveness pass over MANY in-scope hosts: GET <path> on each, through the gated sender (scope + policy +
-    identification header + raw capture), one line per host. Born 2026-11-10 02:50Z on program-52: 187 wildcard
+    identification header + raw capture), one line per host. Born 2026-11-10 02:50Z on program-50: 187 wildcard
     zones to triage, `bash` refuses a `$h` loop variable at an in-scope host (scope gate, by design), `sweep` takes
     one host and many paths, so the lead fired one http_request per host and spent a turn on liveness alone."""
     (

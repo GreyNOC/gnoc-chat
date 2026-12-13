@@ -5543,7 +5543,7 @@ DEFAULT_SOAK = [
     "what changed in this repo in the last three commits? use git and summarise each",
     "search the hunt index for gatewayco and summarise in five lines what we already know",
     "run the test suite file scripts/test_gnoc_oast.py and tell me how many passed",
-    "read targets/program-34/TARGET-MODEL.md and tell me which trust boundary is weakest and why",
+    "read targets/program-32/TARGET-MODEL.md and tell me which trust boundary is weakest and why",
 ]
 
 

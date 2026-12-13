@@ -648,7 +648,7 @@ def _bash_target_probe(cmd, program):
     http_request / probe_matrix / sweep: those add the programme's identification header, honour its rate, save
     the raw exchange beside a signature, consult the dedup and the route walls, and count toward the floor. A
     raw `curl` carries none of that: plain curl's TLS fingerprint fakes 403/429 negatives (T-153), nothing is
-    captured, and nothing is counted. Measured 2026-11-10 00:38Z on program-60: the lead's first three probes were
+    captured, and nothing is counted. Measured 2026-11-10 00:38Z on program-58: the lead's first three probes were
     bash curl (no X-HackerOne-Research header, deepwiki 429 x2 read as a wall, app.example.com fetched with no
     capture) and it stayed on bash until the 60-call cap. Loopback and out-of-scope hosts are not this gate's
     business (the scope gate owns the latter), and a command with no HTTP client (grep, cat, python parsing) is
@@ -663,7 +663,7 @@ def _bash_target_probe(cmd, program):
         return None
     try:
         # the same parser the http_request gate uses, so the exact rows AND the wildcard zones count
-        # (gnoc_hunt.scope_hosts returns URL rows only: 50 of program-52's 234 usable rows, measured 2026-11-10)
+        # (gnoc_hunt.scope_hosts returns URL rows only: 50 of program-50's 234 usable rows, measured 2026-11-10)
         from bbtools import lib_scope
         hosts = [h.lower() for h in lib_scope.exact_hosts(program, WS)]
         wild = [a.lower() for a in lib_scope.wildcard_apexes(program, WS)]

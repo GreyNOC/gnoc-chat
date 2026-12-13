@@ -598,7 +598,7 @@ def authorize(url_or_line: str, line: str = "", source: str = "chat", ws: str | 
 def _program_handle(host: str, chosen: str = "") -> str:
     """The handle for a PROGRAM made from this endpoint: his name for it, else the host itself.
 
-    A program handle may contain dots (`program-14` is legal and unambiguous), so there is no
+    A program handle may contain dots (`api.endpoint-hunt-demo.net` is legal and unambiguous), so there is no
     clever abbreviation to collide by accident. A name in the `endpoint-` namespace is refused: that
     prefix is the engagement namespace, and mixing them would let a program hide from the pickers.
     """

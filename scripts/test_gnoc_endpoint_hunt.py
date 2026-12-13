@@ -28,7 +28,7 @@ import gnoc_endpoint as E  # noqa: E402
 import gnoc_tools.net as N  # noqa: E402
 from bbtools import lib_scope  # noqa: E402
 
-HOST = "program-14"
+HOST = "api.endpoint-hunt-demo.net"
 URL = "https://" + HOST + "/v1/users/42"
 HANDLE = "endpoint-" + HOST
 
@@ -127,8 +127,8 @@ class Mint(unittest.TestCase):
 
     def test_two_hosts_that_share_a_handle_do_not_re_point_an_engagement(self):
         """`a_b.x` and `a-b.x` normalise to one handle: the second must refuse, never overwrite the first."""
-        first = "https://a_b.acme-labs.net/x"
-        second = "https://a-b.acme-labs.net/y"
+        first = "https://a_b.endpoint-hunt-demo.net/x"
+        second = "https://a-b.endpoint-hunt-demo.net/y"
         got = E.authorize(first, line="hunt " + first, ws=self.ws)
         self.assertTrue(got["ok"], got)
         handle = got["program"]
@@ -306,7 +306,7 @@ class ProgramFromEndpoint(unittest.TestCase):
         self.assertTrue(got["ok"], got)
         self.assertEqual(got["program"], "acme-api")
         self.assertTrue(os.path.isdir(os.path.join(self.ws, "targets", "acme-api", "recon")))
-        bad = E.promote("https://other.acme-labs.net/x", handle="endpoint-sneaky", ws=self.ws)
+        bad = E.promote("https://other.endpoint-hunt-demo.net/x", handle="endpoint-sneaky", ws=self.ws)
         self.assertFalse(bad["ok"])
         self.assertIn("namespace", bad["reason"])
         self.assertFalse(os.path.isdir(os.path.join(self.ws, "targets", "endpoint-sneaky")))
@@ -580,12 +580,29 @@ class ChatOrders(unittest.TestCase):
         self.saved_say = {n: G.__dict__.get(n) for n in _SAY_NAMES}
         for n in _SAY_NAMES:
             G.__dict__[n] = _Say()
+        # A LOOP ORDER FIRES A REAL GET (fire_baseline_shot). In a test that must never leave the
+        # sandbox, so the sender is stubbed; a test that wants to see the shot installs its own.
+        self.saved_shot = G.t_http_request
+        G.t_http_request = lambda ctx, url, **kw: "HTTP 200 | stub capture (tests never touch the wire)"
+        # gnoc_hunt keeps its own WS constant (it does not read the facade): point it at the temp tree
+        # so load()/directive() cannot scribble ledger directories into the operator's targets/
+        import gnoc_hunt
+        self.saved_hunt_ws = gnoc_hunt.WS
+        gnoc_hunt.WS = self.ws
 
     def tearDown(self):
+        import gnoc_hunt
+        gnoc_hunt.WS = self.saved_hunt_ws
+        G.t_http_request = self.saved_shot
         for n, v in self.saved_say.items():
             G.__dict__[n] = v
         G.WS = self.saved_ws
         shutil.rmtree(os.path.dirname(self.ws), ignore_errors=True)
+        # the fixture host is NOT a real target: a test that mints it into the live workspace would be
+        # a leak the release scan refuses (measured 2026-12-13: targets/api.endpoint-hunt-demo.net survived a run)
+        for stray in (HANDLE, HOST):
+            self.assertFalse(os.path.exists(os.path.join(E.WS, "targets", stray)),
+                             f"{stray} was minted into the REAL workspace by a test")
 
     def test_hunt_url_starts_the_loop(self):
         from gnoc_core import cli

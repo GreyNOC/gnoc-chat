@@ -56,7 +56,7 @@ usage: intake.sh <platform> <handle> [platform-script args...]
 
 platform: hackerone|h1   yeswehack|ywh   immunefi   bugcrowd   intigriti   hackenproof
 
-  intake.sh bugcrowd  program-27
+  intake.sh bugcrowd  program-25
   intake.sh intigriti digitalocean/digitalocean     (or just: intigriti digitalocean)
   intake.sh hackenproof zmo-exchange
 EOF

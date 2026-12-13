@@ -213,7 +213,7 @@ def req(
 
     # Burp answers for the target when it cannot reach it: its OWN error page, status 200, saying
     # "Unknown host" / "timed out" / "connection refused". Recorded as-is that is a live 200 from a host that
-    # does not resolve - 7 of 36 hosts in one program-52 sweep read "200, title Burp Suite Community
+    # does not resolve - 7 of 36 hosts in one program-50 sweep read "200, title Burp Suite Community
     # Edition" and the lead called one of them a clear app candidate (2026-12-01). The proxy's failure is
     # not the target's response: go direct, and let a real transport error surface as one.
     if use_burp:
