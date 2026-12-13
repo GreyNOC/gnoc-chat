@@ -55,11 +55,11 @@ def phase_of(directive):
 
 
 # ------------------------------------------------------------------ workspace helpers
-def _targets(program):
-    """targets/<program>/ - taken from gnoc_hunt's WS, so a test that points gnoc_hunt at a temp tree
-    keeps the mission (and its report) inside it."""
+def _targets(program, ws=None):
+    """targets/<program>/ - taken from gnoc_hunt's WS (or an explicit ws), so a test that points
+    gnoc_hunt at a temp tree keeps the mission (and its report) inside it."""
     import gnoc_hunt
-    return os.path.join(gnoc_hunt.WS, "targets", program)
+    return os.path.join(ws or gnoc_hunt.WS, "targets", program)
 
 
 def _scope_hosts(program):
@@ -71,9 +71,9 @@ def _scope_hosts(program):
         return []
 
 
-def _inventory_lines(program):
+def _inventory_lines(program, ws=None):
     """The INVENTORY.md the inventory step writes, as the lines worth carrying into the report."""
-    p = os.path.join(_targets(program), "recon", "INVENTORY.md")
+    p = os.path.join(_targets(program, ws), "recon", "INVENTORY.md")
     try:
         with open(p, encoding="utf-8", errors="replace") as fh:
             return [ln.rstrip() for ln in fh if ln.strip()][:60]
@@ -81,7 +81,7 @@ def _inventory_lines(program):
         return []
 
 
-def _capture_files(program, limit=None):
+def _capture_files(program, limit=None, ws=None):
     """Every capture JSON on disk (targets/<p>/hunts/*/raw, nested dirs included), oldest first.
 
     NOT gnoc_hunt.captured_paths(): that returns the ROUTES the captures show answering, not files.
@@ -89,7 +89,7 @@ def _capture_files(program, limit=None):
     untested - measured 2026-12-13 against a two-capture fixture.
     """
     import gnoc_hunt
-    base = os.path.join(gnoc_hunt.WS, "targets", program, "hunts")
+    base = os.path.join(ws or gnoc_hunt.WS, "targets", program, "hunts")
     out = []
     try:
         lanes = sorted(os.listdir(base))
@@ -296,6 +296,212 @@ def inventory(program, seed="", say=None, sweep=None, mine=None, ctx=None):
     return {"hosts": hosts, "routes": routes, "sweep": sweep_text, "inventory": p}
 
 
+def route_coverage(program, ws=None):
+    """ROUTE-LEVEL coverage: mined (the inventory names it) vs probed (a capture answers it) vs verdict.
+
+    Asset coverage says "we touched the host". This says which of the routes the target's own bundles
+    name were actually probed and which got a verdict - the number a bounty program cares about.
+    """
+    import gnoc_hunt
+    from urllib.parse import urlsplit
+    mined = []
+    for ln in _inventory_lines(program, ws):
+        ln = ln.strip()
+        if ln.startswith("- /"):
+            r = gnoc_hunt.norm_path(ln[2:].strip().split(" ", 1)[0])
+            if r != "/" and r not in mined:
+                mined.append(r)
+    probed = set()
+    for path in _capture_files(program, ws=ws):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                row = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        url = str(((row or {}).get("request") or {}).get("url") or "")
+        if url:
+            r = gnoc_hunt.norm_path(urlsplit(url).path or "/")
+            if r != "/":
+                probed.add(r)
+    verdicts = {}
+    for h in (gnoc_hunt.load(program) or {}).get("hypotheses") or []:
+        st = str(h.get("status"))
+        if st not in ("proven", "dead"):
+            continue
+        for route in _violation_routes(h):
+            verdicts.setdefault(route, st)
+    hit = [r for r in mined if r in probed]
+    return {"mined": mined, "probed": sorted(probed), "hit": hit, "verdicts": verdicts,
+            "pct": (100.0 * len(hit) / len(mined)) if mined else 0.0}
+
+
+def _violation_routes(h):
+    import gnoc_hunt
+    text = str(h.get("violation") or "")
+    out = []
+    for m in re.finditer(r"/[\w./{}:-]+", text):
+        out.append(gnoc_hunt.norm_path(m.group(0)))
+    return out
+
+
+def coverage_text(program, ws=None):
+    c = route_coverage(program, ws=ws)
+    if not c["mined"]:
+        return "mined routes: none on disk yet (no inventory), asset coverage only"
+    return (f"mined {len(c['mined'])} · probed {len(c['hit'])} ({c['pct']:.0f}%) · "
+            f"verdicts {len(c['verdicts'])}")
+
+
+def options_pass(program, seed="", say=None, http=None, limit=3):
+    """SAFE method discovery on untested routes: OPTIONS only, which changes no state.
+
+    The answer (the Allow header) is what a mutation plan needs; buying it with OPTIONS means the
+    engine never sends a state-changing request to learn what is possible.
+    """
+    from urllib.parse import urlsplit
+    if not http:
+        return []
+    hosts = _scope_hosts(program)
+    if not hosts:
+        return []
+    host = hosts[0]
+    scheme = urlsplit(seed).scheme if seed and "://" in seed else "https"
+    out = []
+    for route in untested_routes(program, limit=limit):
+        url = f"{scheme}://{host}{route}"
+        try:
+            ans = str(http(url, "OPTIONS") or "")
+        except Exception as e:  # noqa: BLE001
+            out.append((route, f"(failed: {type(e).__name__}: {e})"))
+            continue
+        allow = ""
+        m = re.search(r"(?im)^allow:\s*(.+)$", ans)
+        if m:
+            allow = m.group(1).strip()
+        first = (ans.strip().splitlines() or [""])[0][:120]
+        out.append((route, (f"allow: {allow}" if allow else first) or "(no answer)"))
+        if say:
+            say(f"    OPTIONS {route}  {out[-1][1][:90]}")
+        if re.match(r"\s*(refused|not run|blocked)\b", first, re.I):
+            break
+    return out
+
+
+# rule -> hypothesis, in code. Each rule is a doctrine shape that a route can be tested against; the
+# model's job is to keep, edit or kill them, not to invent the first batch from nothing.
+RULES = (
+    {"id": "R-SIBLING-AUTHZ", "crown": "cross-user-read",
+     "title": "the sibling route answers without the owner check its twin enforces",
+     "violation": "GET {route} with no credential and with an id that is not ours",
+     "prediction": "a 200 carrying another account's object, while the twin route 401/403s",
+     "kill": "401 or 403, or only our own object ever comes back"},
+    {"id": "R-ID-SWAP", "crown": "cross-user-read",
+     "title": "the object id in the path is honoured without an ownership check",
+     "violation": "GET {route} with the id replaced by a second account's id",
+     "prediction": "a 200 whose body belongs to the other account",
+     "kill": "404/403 for the foreign id, or the body stays ours"},
+    {"id": "R-PARAM-MASSASSIGN", "crown": "cross-user-write",
+     "title": "a JSON key the UI never sends is written by the API (mass assignment)",
+     "violation": "POST {route} with an extra admin/owner key in the body",
+     "prediction": "the response echoes the key, or a later GET shows it stored",
+     "kill": "the key is dropped and the object is unchanged"},
+    {"id": "R-METHOD-OVERRIDE", "crown": "cross-user-write",
+     "title": "the route's authz is bound to GET while the same path accepts a write method",
+     "violation": "X-HTTP-Method-Override: DELETE on {route} (or the real PUT)",
+     "prediction": "the object is deleted/changed although the read path is what was authorised",
+     "kill": "405/403 for the write method, or no state change"},
+    {"id": "R-SORT-INJECT", "crown": "cross-user-read",
+     "title": "a sort/filter parameter reaches the query language unsanitised",
+     "violation": "GET {route}?sort=(select 1/0)  (and the order= / filter[] twins)",
+     "prediction": "a database error or timing shift that only a parsed expression produces",
+     "kill": "the value is rejected or escaped; no error and no timing shift"},
+    {"id": "R-SSRF-URL-PARAM", "crown": "secret",
+     "title": "a URL/target parameter fetches a destination the caller chooses",
+     "violation": "GET {route}?url=<a host we control>  (and the callback/webhook twin)",
+     "prediction": "our host is contacted (a hit in its log), or the response carries its body",
+     "kill": "the value is allow-listed before any fetch, or no request leaves the target"},
+)
+
+
+def mutation_plan(program, limit=6):
+    """THE SAFE MENU OF MUTATIONS, in code: what to send, why, and what would make it a finding.
+
+    Nothing is fired here on purpose. A state-changing request goes through the approval path, so the
+    engine hands the model a concrete, per-route plan (with the parameters it actually saw) and the
+    model's probe still runs through http_request. This is what makes the pass more than GETs without
+    turning a one-shot into an unauthorised write.
+    """
+    rows = capture_rows(program)
+    params, keys = [], []
+    for r in rows:
+        for name in r["query"] + r["req_keys"]:
+            if name not in params:
+                params.append(name)
+        for name in r["resp_keys"]:
+            if name not in keys:
+                keys.append(name)
+    routes = [r for r in (route_coverage(program)["mined"] or route_coverage(program)["probed"])][:max(1, limit)]
+    if not routes:
+        return []
+    p0 = params[0] if params else "id"
+    out = []
+    for route in routes:
+        out.append(f"- {route}: id swap on {p0!r}; "
+                   + (f"mass-assign the response keys ({', '.join(keys[:3])}); " if keys else "")
+                   + "X-HTTP-Method-Override: DELETE; sort/filter expression if the route takes one")
+    return out
+
+
+def synthesize(program, seed="", say=None, add=None, limit=3):
+    """RULE -> HYPOTHESIS IN CODE. The model keeps, edits or kills these; it does not start from zero.
+
+    Only routes the inventory named (or a capture answers) are used, only rules whose shape is not
+    already pre-rejected by the doctrine are proposed, and the ledger's own add path validates each
+    one - a refusal is counted, not argued with. Returns the hypotheses the ledger accepted.
+    """
+    import gnoc_hunt
+    if not add:
+        return []
+    d = gnoc_hunt.load(program) or {}
+    if d.get("hypotheses"):
+        return []          # a ledger that already has hypotheses is the model's to run, not ours
+    mined = route_coverage(program)["mined"]
+    if not mined:
+        mined = sorted(route_coverage(program)["probed"])
+    if not mined:
+        return []
+    try:
+        import gnoc_doctrine
+        kills = gnoc_doctrine.kill_match(" ".join(r["title"] + " " + r["violation"] for r in RULES))
+    except Exception:  # noqa: BLE001
+        kills = []
+    dead_shapes = " ".join(k for k, _ in kills).lower()
+    added = []
+    for route in mined:
+        for rule in RULES:
+            if len(added) >= max(1, int(limit or 3)):
+                return added
+            if rule["id"].lower() in dead_shapes or rule["title"].lower() in dead_shapes:
+                continue
+            kw = {"title": f"{rule['title']} ({route})"[:120],
+                  "assumption": f"the route {route} is reachable and speaks the shape the UI uses",
+                  "violation": rule["violation"].format(route=route),
+                  "prediction": rule["prediction"],
+                  "kill_byte": rule["kill"],
+                  "crown": rule["crown"],
+                  "boundary": "the endpoint's own authz boundary"}
+            try:
+                ans = str(add(kw) or "")
+            except Exception as e:  # noqa: BLE001
+                ans = f"refused: {type(e).__name__}: {e}"
+            if re.match(r"\s*(refused|not added|duplicate)\b", ans, re.I) or "Not added" in ans:
+                continue
+            added.append({"route": route, "rule": rule["id"], "answer": ans.strip().splitlines()[0][:160] if ans.strip() else ""})
+            if say:
+                say(f"    + {rule['id']} on {route}")
+    return added
+
+
 def doctrine_moves(program, seed="", k=3):
     """The doctrine rules that match this target, deterministically. [] when the doctrine is absent."""
     try:
@@ -367,7 +573,7 @@ def attack_pass(program, seed="", say=None, http=None, limit=6):
 
 # ------------------------------------------------------------------ the bounded run
 def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=time.sleep,
-        resume=False, sweep=None, mine=None, seed="", deep=False, build=None, http=None):
+        resume=False, sweep=None, mine=None, seed="", deep=False, build=None, http=None, add=None):
     """Drive the bounded mission. Returns a dict; the only files it writes are report, state, draft.
 
     ctx     - the agent context (ctx.s["briefed"] is remembered, as /hunt does)
@@ -378,7 +584,8 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
     sweep/mine - the deterministic inventory steps (see inventory())
     deep    - the one-shot that means it: bigger attack/hypothesis budgets (BUDGET_DEEP)
     build   - the report-draft builder (t_build_report); called when a hypothesis is PROVEN
-    http    - one request through http_request (url) -> answer text; drives the engine's attack pass
+    http    - one request through http_request (url, method) -> answer text; drives attack/OPTIONS
+    add     - the ledger's own hypothesis add (t_hunt_hypothesis action=add); used by synthesize()
     """
     import gnoc_hunt
     bud, top = budgets(deep), cap(deep)
@@ -406,6 +613,11 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
         if todo and say:
             say(f"  attack pass: {len(todo)} untested route(s) the inventory named")
         attack = attack_pass(program, seed=seed, say=say, http=http, limit=6 if deep else 3)
+    # SAFE method discovery: OPTIONS changes nothing and tells the mutation plan what is possible
+    options = []
+    if http and (not resume or not prior):
+        options = options_pass(program, seed=seed, say=say, http=http, limit=3)
+    plan = mutation_plan(program) if http else []
     briefed = bool((state.get("briefed") or {}).get(program))
     stopped = "budget"
     while rounds < max(1, int(max_turns or top)):
@@ -429,11 +641,19 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
             # a concrete mandate instead of an empty "think of something" turn
             prompt += ("\nENGINE-SEEDED DOCTRINE (use these, do not invent a parallel set):\n"
                        + "\n".join("- " + m for m in moves) + "\n")
-        if phase == "PROBE" and attack and not used.get("_sweep_shown"):
+        if phase == "PROBE" and (attack or options or plan) and not used.get("_sweep_shown"):
             used["_sweep_shown"] = 1
-            prompt += ("\nENGINE SWEEP - the engine already fired these GETs (the answers are in the"
-                       " captures); read them, do not re-fire them:\n"
-                       + "\n".join(f"- {r}  {ans}" for r, ans in attack[:8]) + "\n")
+            if attack:
+                prompt += ("\nENGINE SWEEP - the engine already fired these GETs (the answers are in the"
+                           " captures); read them, do not re-fire them:\n"
+                           + "\n".join(f"- {r}  {ans}" for r, ans in attack[:8]) + "\n")
+            if options:
+                prompt += ("ENGINE OPTIONS - safe method discovery, already answered:\n"
+                           + "\n".join(f"- {r}  {ans}" for r, ans in options[:6]) + "\n")
+            if plan:
+                prompt += ("MUTATION PLAN (engine-built; these are the writes worth trying, each one a"
+                           " probe through http_request so the approval path applies):\n"
+                           + "\n".join(plan[:6]) + "\n")
         # ANALYSIS IN CODE, every turn: what the wire and the ledger actually contain (parameters,
         # response keys, routes, hypothesis states), so the model reasons over facts, not memory
         digest = evidence_digest(program, seed=seed)
@@ -461,14 +681,17 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
     state.setdefault("briefed", {})[program] = True
     res = {"phases": order, "turns": used, "rounds": rounds, "stopped": stopped, "deep": deep,
            "started": started, "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-           "goal": goal[:300], "inventory": inv, "moves": moves, "draft": "", "attack": attack}
+           "goal": goal[:300], "inventory": inv, "moves": moves, "draft": "", "attack": attack,
+           "options": options, "plan": plan, "synth": synthesize(program, seed, say=say, add=add,
+                                                                  limit=3 if deep else 2)}
     # FINDINGS: a proven hypothesis is the only reason to spend the draft builder here. It is the
     # same tool /report uses, so what it writes is a real draft (report.md + GATES.md + evidence),
     # and a refusal is reported as a refusal, never dressed up as a finding.
     if build:
         res["draft"] = auto_draft(program, say=say, build=build)
     res["report"] = write_report(program, order, used, rounds, stopped, goal, inv=inv, moves=moves,
-                                 draft=res["draft"], attack=attack)
+                                 draft=res["draft"], attack=attack, options=options, plan=plan,
+                                 synth=res["synth"])
     res["state"] = _state_path(program)
     save_state(program, {k: res[k] for k in ("phases", "turns", "rounds", "stopped", "started",
                                              "finished", "goal", "deep")})
@@ -533,7 +756,7 @@ def _not_tested(program, hosts):
 
 
 def write_report(program, order, used, rounds, stopped, goal="", inv=None, moves=None, draft="",
-                 attack=None):
+                 attack=None, options=None, plan=None, synth=None):
     """targets/<program>/HUNT-REPORT.md: what was run, what was found, what is NOT tested.
 
     A file, because "did it find anything" must survive the terminal. It is a HUNT report, not a
@@ -562,6 +785,7 @@ def write_report(program, order, used, rounds, stopped, goal="", inv=None, moves
         f"- in scope ({len(hosts)} host(s)): " + (", ".join(hosts) if hosts else "none on disk"),
         f"- captures on disk: {_captures(program)}",
         f"- coverage: {cov_text}",
+        f"- route coverage: {coverage_text(program)}",
         "",
         "## what was found",
     ]
@@ -589,9 +813,19 @@ def write_report(program, order, used, rounds, stopped, goal="", inv=None, moves
     if untested:
         lines += ["", f"## NOT tested ({len(untested)} in-scope host(s) with no capture)"]
         lines += [f"- {h}" for h in untested[:40]]
+    if synth:
+        lines += ["", f"## hypotheses the engine synthesised ({len(synth)})"]
+        lines += [f"- {s['rule']} on {s['route']}" + (f"  {s['answer']}" if s.get("answer") else "")
+                  for s in synth]
+    if plan:
+        lines += ["", "## mutation plan (safe to prepare, fired through the approval path)"]
+        lines += list(plan[:10])
     if attack:
         lines += ["", f"## attack pass ({len(attack)} route(s) the engine probed itself)"]
         lines += [f"- {r}  {ans}" for r, ans in attack[:20]]
+    if options:
+        lines += ["", "## method discovery (OPTIONS, no state changed)"]
+        lines += [f"- {r}  {ans}" for r, ans in options[:10]]
     if moves:
         lines += ["", "## doctrine the engine seeded"] + [f"- {m}" for m in moves]
     if openish:

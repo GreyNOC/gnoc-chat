@@ -290,6 +290,7 @@ if os.name == "nt" and not sys.flags.utf8_mode and os.environ.get("GNOC_UTF8_REE
     _signal.signal(_signal.SIGINT, _signal.SIG_IGN)   # Ctrl-C belongs to the child, which stops the current step
     sys.exit(_subprocess.call([sys.executable, "-X", "utf8", os.path.abspath(__file__)] + sys.argv[1:]))
 import gnoc_compat  # noqa: E402  (native Windows: fcntl / signals / console before anything else imports)
+import gnoc_re  # noqa: E402  (static reverse engineering: `gnoc re <path>`)
 import gnoc_edition  # noqa: E402  (this machine's settings, .claude/state/orch/machine.json, before any env read)
 gnoc_compat.install()
 import contextlib  # noqa: E402
@@ -5518,7 +5519,7 @@ def menu():
 
 
 COMMANDS = ["setup", "privacy", "engine", "pair", "gateway", "split", "chair", "dash", "leads", "lab", "sandbox", "droid", "models", "chat", "collab", "graph", "mcp", "dchat", "code", "gui", "prune", "inbox", "pivot", "zip", "bundle", "orch", "ship", "mine", "dupcheck", "status", "watch", "menu", "stop", "resume", "lock", "unlock", "lane", "lanes", "kill-lane",
-            "outcomes", "reports", "needs", "handoff", "fleet", "hq", "svc", "submit", "qaqc", "endpoint", "redteam", "mission",
+            "outcomes", "reports", "needs", "handoff", "fleet", "hq", "svc", "submit", "qaqc", "endpoint", "redteam", "mission", "re", "malware",
             # kept in sync with main()'s dispatch table by hand (there is no single source for both) -
             # these four were real, working commands that tab-completion in watch()/chair's box
             # silently never suggested until now:
@@ -5819,6 +5820,9 @@ def main(argv):
         "endpoint": lambda: sys.exit(__import__("gnoc_endpoint")._main(args)),
         # POINT AND SHOOT: gnoc redteam <url> [goal] - scope, loop, approvals off, one command
         "redteam": lambda: sys.exit(do_chat(["--redteam"] + args) or 0),
+        # STATIC RE: gnoc re <path> - triage a local sample; it is never executed
+        "re": lambda: sys.exit(gnoc_re.main(["triage"] + args)),
+        "malware": lambda: sys.exit(gnoc_re.main(["triage"] + args)),
         # BOUNDED: gnoc mission <url> [goal] - the same scope, then recon..report, and it stops
         "mission": lambda: sys.exit(do_chat(["-x", "/mission " + " ".join(args)]) or 0),
         # gnoc chat in a desktop window (Edge/Chrome app window over the same agent)

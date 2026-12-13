@@ -969,6 +969,106 @@ class Mission(unittest.TestCase):
             text = fh.read()
         self.assertIn("## attack pass (2 route(s) the engine probed itself)", text)
 
+    def _inventory(self, routes):
+        inv = os.path.join(self.ws, "targets", HOST, "recon")
+        os.makedirs(inv, exist_ok=True)
+        with open(os.path.join(inv, "INVENTORY.md"), "w", encoding="utf-8") as fh:
+            fh.write("# inventory\n\n## routes\n" + "".join(f"- {r}\n" for r in routes))
+
+    def test_route_coverage_counts_mined_probed_and_verdicts(self):
+        from gnoc_core import mission
+        self._inventory(["/v1/orders", "/v1/users/{id}", "/health"])
+        raw = os.path.join(self.ws, "targets", HOST, "hunts", "gnoc-agent-test", "raw")
+        os.makedirs(raw)
+        import json as _json
+        with open(os.path.join(raw, "a.json"), "w", encoding="utf-8") as fh:
+            _json.dump({"request": {"method": "GET", "url": "https://" + HOST + "/v1/orders"},
+                        "response": {"status": 200, "headers": {}, "body": "{}"}}, fh)
+        self.hunt.modify(HOST, lambda d: d.setdefault("hypotheses", []).append(
+            {"id": "H1", "title": "t", "status": "proven", "crown": "cross-user-read",
+             "violation": "GET /v1/orders/{id} with another id"}))
+        cov = mission.route_coverage(HOST)
+        self.assertEqual(cov["mined"], ["/v1/orders", "/v1/users/{id}", "/health"])
+        self.assertEqual(cov["hit"], ["/v1/orders"], "a capture at /v1/orders covers the mined route")
+        self.assertAlmostEqual(cov["pct"], 33.3, places=0)
+        self.assertEqual(cov["verdicts"].get("/v1/orders/{id}"), "proven")
+        self.assertIn("mined 3 · probed 1 (33%) · verdicts 1", mission.coverage_text(HOST))
+
+    def test_the_options_pass_asks_before_any_write_is_planned(self):
+        from gnoc_core import mission
+        self._inventory(["/v1/orders", "/v1/users/{id}"])
+        calls = []
+
+        def http(url, method="GET"):
+            calls.append((method, url))
+            return "HTTP 204\nallow: GET, POST, DELETE, OPTIONS"
+
+        got = mission.options_pass(HOST, seed=URL, http=http, limit=3)
+        self.assertEqual([m for m, _ in calls], ["OPTIONS", "OPTIONS"], "OPTIONS only: no state change")
+        self.assertIn("GET, POST, DELETE", got[0][1])
+        self.assertEqual(mission.mutation_plan(HOST)[0][:20].startswith("- /v1/orders"), True)
+        self.assertIn("X-HTTP-Method-Override: DELETE", mission.mutation_plan(HOST)[0])
+
+    def test_synthesis_proposes_rule_hypotheses_into_the_ledger(self):
+        from gnoc_core import mission
+        self._inventory(["/v1/orders"])
+        added = []
+
+        def add(kw):
+            added.append(kw)
+            return f"added H{len(added)} {kw['title'][:40]}"
+
+        got = mission.synthesize(HOST, seed=URL, add=add, limit=2)
+        self.assertEqual(len(got), 2)
+        self.assertTrue(all(a["route"] == "/v1/orders" for a in got))
+        self.assertTrue(all(k in ("title", "crown", "violation", "prediction", "kill_byte", "boundary",
+                                  "assumption") for k in added[0]))
+        self.assertIn("crown", added[0])
+        # a refusal from the ledger is counted, not argued with
+        added.clear()
+        mission.synthesize(HOST, seed=URL, add=lambda kw: "refused: not a crown class", limit=2)
+        self.assertEqual(mission.synthesize(HOST, seed=URL, add=lambda kw: "Not added. duplicate", limit=2), [])
+
+    def test_the_ledger_with_hypotheses_is_not_reseeded(self):
+        from gnoc_core import mission
+        self._inventory(["/v1/orders"])
+        self.hunt.modify(HOST, lambda d: d.setdefault("hypotheses", []).append(
+            {"id": "H1", "title": "the model's own", "status": "open"}))
+        calls = []
+        self.assertEqual(mission.synthesize(HOST, add=lambda kw: calls.append(kw) or "added", limit=2), [])
+        self.assertEqual(calls, [], "a model-authored ledger is the model's to run")
+
+    def test_the_benchmark_scores_hits_false_positives_and_requests(self):
+        import gnoc_redteam_bench as B
+        self._inventory(["/v1/orders", "/health"])
+        raw = os.path.join(self.ws, "targets", HOST, "hunts", "gnoc-agent-test", "raw")
+        os.makedirs(raw)
+        import json as _json
+        for name, path in (("a.json", "/v1/orders"), ("b.json", "/health")):
+            with open(os.path.join(raw, name), "w", encoding="utf-8") as fh:
+                _json.dump({"request": {"method": "GET", "url": "https://" + HOST + path},
+                            "response": {"status": 200, "headers": {}, "body": "{}"}}, fh)
+        self.hunt.modify(HOST, lambda d: d.setdefault("hypotheses", []).extend([
+            {"id": "H1", "title": "idor", "status": "proven", "crown": "cross-user-read"},
+            {"id": "H2", "title": "rce", "status": "proven", "crown": "rce"},
+            {"id": "H3", "title": "dead end", "status": "dead", "crown": "money"}]))
+        row = B.score_target({"name": HOST, "bugs": ["cross-user-read"], "url": URL},
+                             os.path.join(self.ws, "targets", HOST), seconds=12.5)
+        self.assertEqual(row["proven"], 2)
+        self.assertEqual(row["hits"], 1)
+        self.assertEqual(row["fp"], 1)
+        self.assertEqual(row["recall"], 1.0)
+        self.assertEqual(row["precision"], 0.5)
+        self.assertEqual(row["requests"], 2)
+        self.assertEqual(row["routes_mined"], 2)
+        self.assertEqual(row["routes_probed"], 2)
+        self.assertEqual(row["seconds"], 12.5)
+
+    def test_a_target_without_consent_is_refused_by_the_bench(self):
+        import gnoc_redteam_bench as B
+        rows = B.run([{"name": "x", "url": URL, "consent": "", "bugs": [], "goal": ""}])
+        self.assertEqual(rows, [], "no consent line, no run")
+
     def test_slash_deep_is_a_flag_not_a_program_named_deep(self):
         agent = _FakeAgent()
         G.handle_slash(agent, "/mission deep", {})

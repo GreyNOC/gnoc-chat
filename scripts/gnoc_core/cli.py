@@ -23,6 +23,12 @@ AGENT_HELP = """  just talk: ask questions, tell it to hunt a program, read a re
                            off (writes, shell and non-GET HTTP run without asking; the scope gate and deny
                            lists still apply). /rt is the short form. A message that is ONLY a URL (or a raw
                            request pasted out of a proxy) starts the same hunt with approvals left on.
+  /re <path> [question]    (/rev, /reverse, /malware) STATIC reverse engineering and malware triage of a
+                           local sample: hashes, PE/ELF/
+                           Mach-O facts, sections and packing, imports, strings (ASCII + UTF-16), IOCs, the
+                           classic script obfuscation layers decoded, behaviour mapped to evidence, entry-point
+                           disassembly, optional YARA. The sample is DATA - it is never executed - and the
+                           report under .claude/state/re/<sha>/ says so. /malware is an alias.
   /mission <url|program> [goal]   BOUNDED red-team run, ending with a document: recon → inventory →
                            hypotheses → attack → STOP → report. With a URL it is point and shoot (scope
                            minted, first GET fired, approvals off); the mission stops by itself after its
