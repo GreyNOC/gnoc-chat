@@ -80,10 +80,8 @@ check("the agent is non-interactive (approvals refuse)", ask._agent.interactive 
 real = os.path.join(WS, ".claude")
 for label, p in (("AGENT_DIR", G.AGENT_DIR), ("SESSION", G.SESSION), ("SESSIONS_DIR", G.SESSIONS_DIR),
                  ("OUT_DIR", G.OUT_DIR), ("JOBS_DIR", G.JOBS_DIR), ("goal", gnoc_goal.PATH)):
-    # the system's temp folder, not a literal /tmp: macOS's is under /var/folders (and /private/var resolved)
-    check(f"{label} is isolated from the real state",
-          any(os.path.realpath(str(p)).startswith(os.path.realpath(t) + os.sep)
-              for t in ("/tmp", __import__("tempfile").gettempdir())) and not str(p).startswith(real))
+    check(f"{label} is isolated from the real state", str(p).startswith("/tmp") and
+          not str(p).startswith(real))
 check("a second question is refused, not queued", ask.busy() is False)
 
 # ---------- 4. scrubbing: no program name may leave

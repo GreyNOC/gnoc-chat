@@ -196,31 +196,6 @@ class Everywhere(unittest.TestCase):
             self.assertEqual(argv, ["bash", "-c", "echo hi"])
             self.assertEqual(gnoc_compat.shell_argv("x", login=True), ["bash", "-lc", "x"])
 
-    def test_pid_alive_on_this_platform(self):
-        self.assertTrue(gnoc_compat.pid_alive(os.getpid()))
-        p = subprocess.Popen([sys.executable, "-c", "pass"])
-        p.wait()
-        self.assertFalse(gnoc_compat.pid_alive(p.pid))
-        for junk in (None, "x", 0, -5):
-            self.assertFalse(gnoc_compat.pid_alive(junk))
-
-    def test_pid_alive_without_proc_asks_the_process(self):
-        # macOS has no /proc: job health read every job as finished there (a live worker was never RUNNING)
-        if WIN:
-            self.skipTest("Windows reads the process handle")
-        from unittest import mock
-        real_open = open
-
-        def no_proc(path, *a, **k):
-            if str(path).startswith("/proc/"):
-                raise FileNotFoundError(path)
-            return real_open(path, *a, **k)
-        with mock.patch("builtins.open", no_proc), mock.patch.object(gnoc_compat.os.path, "isdir", return_value=False):
-            self.assertTrue(gnoc_compat.pid_alive(os.getpid()))
-            p = subprocess.Popen([sys.executable, "-c", "pass"])
-            p.wait()
-            self.assertFalse(gnoc_compat.pid_alive(p.pid))
-
     def test_install_changes_nothing_off_windows(self):
         if WIN:
             self.skipTest("Windows has its own checks")

@@ -78,12 +78,7 @@ class H(BaseHTTPRequestHandler):
             ev({"content": "hel"}); ev({"content": "lo"}); ev({}, "stop")
         self.wfile.write(b"data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 3},
                          "timings": {"prompt_ms": 5.0, "predicted_ms": 7.0}}).encode() + b"\n\ndata: [DONE]\n\n")
-class S(HTTPServer):
-    def server_bind(self):   # no reverse-DNS lookup of 127.0.0.1 before listening (~30 s on the macOS runner)
-        import socketserver
-        socketserver.TCPServer.server_bind(self)
-        self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
-S(("127.0.0.1", port), H).serve_forever()
+HTTPServer(("127.0.0.1", port), H).serve_forever()
 '''
 
 
@@ -594,22 +589,6 @@ class Translating(unittest.TestCase):
     def test_keep_alive(self):
         self.assertEqual([E.keep_alive_secs(v) for v in ("30m", "1h30m", 0, "0", -1, "45s", 12.5)],
                          [1800, 5400, 0, 0, -1, 45, 12.5])
-
-
-class ListensWithoutAskingDns(unittest.TestCase):
-    def test_the_engine_and_the_gui_listen_without_a_reverse_lookup(self):
-        # HTTPServer looks up its own address with getfqdn() before listen(): on a Mac whose resolver does not
-        # answer for 127.0.0.1 the port stayed shut ~30 s
-        import socket
-        import gnoc_gui
-        with mock.patch.object(socket, "getfqdn", side_effect=AssertionError("reverse DNS asked")):
-            for cls, handler in ((E._Server, E.Handler), (gnoc_gui._Server, None)):
-                srv = cls(("127.0.0.1", 0), handler)
-                try:
-                    self.assertEqual(srv.server_name, "127.0.0.1")
-                    socket.create_connection(srv.server_address, timeout=2).close()
-                finally:
-                    srv.server_close()
 
 
 class ApiCase(Store):

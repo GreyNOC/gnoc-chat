@@ -31,11 +31,18 @@
   gnoc dchat ["question"] [--model <name>]   chat directly with whatever model is loaded on the linked
                             desktop (no hunt-bot system prompt - raw, for testing a model). Bare `dchat`
                             in gnoc watch opens an interactive REPL; `dchat reset` clears its history.
-  gnoc code [bugbounty|website|<path>] [--on desktop] [--model <name>]   an agentic coding session
+  gnoc code [bugbounty|website|<path>] [--on desktop] [--model <name>] [--endpoint <url> [--goal <text>]]
+                            an agentic coding session
                             (like this CLI) in the workspace or the your-site.example website repo: real
                             file read/write/edit and bash via OpenCode's default agent, backed by a
                             local model, with its normal approval prompts (never --auto). Defaults to
                             the workspace and whatever model+host the hunter role points at.
+                            --endpoint <url> is an ENDPOINT HUNT: that one endpoint becomes the scope
+                            (targets/endpoint-<host>/, exact host only) and opencode runs one hunt task
+                            against it. --goal adds the focus.
+  gnoc endpoint [status|list|add <url>|revoke <handle>]   endpoint hunts: one endpoint YOU name is the
+                            whole scope (no program intake). Inside a chat: /endpoint <url> [goal],
+                            /hunt-endpoint <url> [goal], or simply type an order that names the endpoint.
   gnoc gui                  gnoc chat in a desktop window (Edge/Chrome app window, same agent and approvals)
   gnoc gpus                 which model each role resolves to, which llm hosts answer and what they
                             have loaded, and the local GPUs with busy percent and VRAM
@@ -125,6 +132,8 @@
                             worker on the laptop GPU. It reads/edits files, runs scope-gated shell and HTTP probes,
                             searches past hunts, drives gnoc and the background bot, launches Claude workers, and
                             hunts continuously. Writes, non-read-only shell, non-GET HTTP and Claude workers ask first.
+                            --endpoint <url> makes ONE endpoint you name its own scope (no program intake): the
+                            host goes in targets/endpoint-<host>/ and is pinned for the session.
                             deepcode-style flags (the colorful REPL and banner stay):
                             -p|--prompt <text> (submit on launch, stay in the REPL), -x|--exec (one prompt,
                             non-interactive), -r|--resume [id] (bare -r = session picker), -f|--fork [id]
@@ -263,11 +272,7 @@ Nothing here fires a probe. Only `gnoc submit --send` (three confirmations) and 
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-if (os.name == "nt" and __name__ == "__main__" and not sys.flags.utf8_mode
-        and os.environ.get("GNOC_UTF8_REEXEC") != "1"):
-    # Only when run as the command. Loaded as a module (the test suite does), it ran a copy of the importing
-    # program with that program's arguments, ignored Ctrl-C, and exited it: pytest stopped at collection on
-    # Windows with SystemExit before any test ran (CI, 2026-12-12).
+if os.name == "nt" and not sys.flags.utf8_mode and os.environ.get("GNOC_UTF8_REEXEC") != "1":
     # Windows without UTF-8 mode opens every text file as cp1252, and gnoc writes UTF-8 (arrows, dashes) all over:
     # web_fetch failed on any page with a "\u2192" in it (2026-12-11). The mode can only be chosen when the
     # interpreter starts, so a start without it (python scripts\gnoc, an old gnoc.cmd) runs again with it.
@@ -2146,9 +2151,9 @@ def _chat_version():
 
 def _parse_chat_flags(args):
     """Parse the `gnoc chat` command line, deepcode-style. Returns a dict (message, exec, prompt,
-    resume, fork, skip, offline, plain, repo); exits with a usage line on a bad combination."""
+    resume, fork, skip, offline, plain, repo, endpoint); exits with a usage line on a bad combination."""
     flags = {"message": None, "exec": False, "prompt": None, "resume": None, "fork": None,
-             "skip": False, "offline": False, "plain": False, "repo": None}
+             "skip": False, "offline": False, "plain": False, "repo": None, "endpoint": None}
     rest = []
     i = 0
     while i < len(args):
@@ -2194,6 +2199,11 @@ def _parse_chat_flags(args):
             if i + 1 >= len(args):
                 sys.exit(red("usage: gnoc chat --repo <path|url|owner/repo> [\"message\"]"))
             flags["repo"], i = args[i + 1], i + 2
+            continue
+        elif a in ("--endpoint", "--hunt-endpoint"):
+            if i + 1 >= len(args) or args[i + 1].startswith("-"):
+                sys.exit(red(f"usage: gnoc chat {a} <url>   (one endpoint THE USER names: it becomes the scope)"))
+            flags["endpoint"], i = args[i + 1], i + 2
             continue
         else:
             rest.append(a)
@@ -2260,6 +2270,12 @@ def do_chat(args):
       -v, --version         print the version and exit
       cat log | gnoc chat -x -p "explain this"   piped stdin is attached as context
     gnoc flags: -s-p  --repo <path|url|owner/repo>  --offline  -c/--continue  --plain  --simple
+      --endpoint <url>      ENDPOINT HUNT: the ONE endpoint you name becomes the scope itself
+                            (targets/endpoint-<host>/, that exact host only) and is pinned as this
+                            session's program, so no program intake is needed. /hunt-endpoint <url>
+                            runs the continuous loop on it, /endpoint lists and revokes them, and any
+                            line you type that orders work on an endpoint ("hunt https://host/path",
+                            a raw request pasted out of a proxy) does the same.
     Collaborator project: launched in a folder with the partner's initial HANDOFF*.md (or kickoff /
     onboarding / SCOPE / AUTHORIZATION / ROE / SOW paperwork), that document IS the scope: gnoc chat
     imports it automatically, enters no hunt stance, and needs no bug-bounty program. /collab shows
@@ -2274,6 +2290,23 @@ def do_chat(args):
         print(_chat_version())
         return 0
     parsed = _parse_chat_flags(args)
+    if parsed["endpoint"]:
+        # ENDPOINT HUNT from the command line: the URL he typed becomes targets/endpoint-<host>/ (one
+        # exact host) and HUNT_TARGET pins this process to it, which repl adopts as the program+stance.
+        # Nothing is widened: the same floor (internal IP, third-party, placeholder, NOSCOPE) refuses.
+        sys.path.insert(0, os.path.join(WS, "scripts"))
+        import gnoc_endpoint
+        got = gnoc_endpoint.authorize(parsed["endpoint"],
+                                      line="gnoc chat --endpoint " + parsed["endpoint"], source="chat", ws=WS)
+        if not got.get("ok"):
+            sys.exit(red("  endpoint: " + str(got.get("reason") or "refused")))
+        os.environ["HUNT_TARGET"] = got["program"]
+        if gnoc_endpoint.is_profile(got["program"], WS):
+            print(green("● ") + f"endpoint hunt scope: {got['host']}  ->  program={got['program']}")
+            for ln in gnoc_endpoint.summary(got["program"], WS).splitlines()[1:]:
+                print(dim(ln))
+        else:
+            print(dim(f"  {got['host']} is already in scope for {got['program']} - using it"))
     import gnoc_agent
     if parsed["resume"] == "":  # bare -r: the picker picks, then the chat resumes it
         parsed["resume"] = _pick_session()
@@ -3983,10 +4016,17 @@ def _ensure_opencode_model(pname, model):
 
 def do_code(args):
     """gnoc code [bugbounty|website|<path>] [--on desktop] [--model <name>]
+                [--endpoint <url> [--goal <text>]]
     An agentic coding session in one of the two repos, like this CLI: OpenCode's default agent with
     real file read/write/edit and bash, backed by a local model, with its normal approval prompts
     before risky actions (never --auto). Defaults to the workspace and whatever model+host the hunter
-    role points at; neither flag touches the hunter role itself. Ctrl-D or /exit to leave."""
+    role points at; neither flag touches the hunter role itself. Ctrl-D or /exit to leave.
+
+    --endpoint <url>  ENDPOINT HUNT: the ONE endpoint you name becomes its own scope
+    (targets/endpoint-<host>/, that exact host only - see gnoc endpoint), HUNT_TARGET is pinned to it
+    for the session, and opencode runs one hunt task against it (`opencode run`, then exits).
+    --goal <text> adds the focus for that task. No program intake is needed, and nothing outside
+    that host is in scope."""
     on = None
     if "--on" in args:
         i = args.index("--on")
@@ -3997,6 +4037,16 @@ def do_code(args):
         i = args.index("--model")
         model = args[i + 1] if i + 1 < len(args) else None
         args = args[:i] + args[i + 2:]
+    endpoint, goal = None, ""
+    for flag in ("--endpoint", "--hunt-endpoint"):
+        if flag in args:
+            i = args.index(flag)
+            endpoint = args[i + 1] if i + 1 < len(args) else None
+            args = args[:i] + args[i + 2:]
+    if "--goal" in args:
+        i = args.index("--goal")
+        goal = " ".join(args[i + 1:])
+        args = args[:i]
     hv = _roles().get("hunter", "qwen3:8b")
     def_model, def_host = (hv.rsplit("@", 1) if "@" in hv else (hv, "local"))
     on = on or def_host
@@ -4025,6 +4075,42 @@ def do_code(args):
     if not oc:
         print(red("gnoc code needs OpenCode: install it with  npm install -g opencode-ai  (or see opencode.ai), "
                   "then run gnoc code again"))
+        return
+    if endpoint:
+        # ENDPOINT HUNT in gnoc code: the URL he typed is the whole scope (one exact host, minted by
+        # gnoc_endpoint from this instruction), HUNT_TARGET pins the child process, and opencode runs
+        # one hunt task against it. Refusals are the same floor as everywhere else (internal IP,
+        # third-party platform, placeholder, NOSCOPE), so an off-limits endpoint never becomes scope.
+        sys.path.insert(0, os.path.join(WS, "scripts"))
+        import gnoc_endpoint
+        got = gnoc_endpoint.authorize(endpoint, line=f"gnoc code --endpoint {endpoint} --goal {goal}".strip(),
+                                      source="code", ws=WS)
+        if not got.get("ok"):
+            print(red("  endpoint: " + str(got.get("reason") or "refused")))
+            return
+        os.environ["HUNT_TARGET"] = got["program"]
+        if gnoc_endpoint.is_profile(got["program"], WS):
+            print(green("● ") + f"endpoint hunt scope: {got['host']}  ->  program={got['program']}")
+            print(dim(f"  {got.get('seed')}  (that exact host only; nothing else in scope)"))
+        else:
+            print(dim(f"  {got['host']} is already in scope for {got['program']} - using it"))
+        brief = (
+            "ENDPOINT HUNT - one operator-authorized endpoint.\n\n"
+            f"ENDPOINT: {got.get('seed')}\n"
+            f"SCOPE HANDLE: {got['program']}  (HUNT_TARGET is set to it)\n"
+            f"IN SCOPE: {got['host']} - this EXACT host. Subdomains and every other host are OUT of scope.\n\n"
+            "There is no bug bounty program behind this: no platform export, no policy page, no filing.\n"
+            "Work this one endpoint: read the workspace rules that apply to it (scripts/SPINE.md,\n"
+            "scripts/CLAUDE.md, AGENTS.md), send a baseline request, then test the parameters, authz\n"
+            "boundaries, state and replay shapes that fit it. Use the workspace's own tooling for probes\n"
+            "(scripts/gnoc_tools/http_request via `gnoc chat`, scripts/bbtools) rather than raw curl where\n"
+            "those are the rule; every request goes only to that host. Write a confirmed bug up with its\n"
+            "evidence under targets/" + str(got["program"]) + "/; do not submit anything anywhere.\n"
+            f"FOCUS: {goal or 'the endpoint\'s own attack surface'}."
+        )
+        rc = subprocess.call([oc, "run", brief, "-m", f"{pname}/{model}", "--dir", repo], cwd=WS)
+        if rc != 0:
+            print(red(f"opencode exited {rc}"))
         return
     rc = subprocess.call([oc, repo, "-m", f"{pname}/{model}"], cwd=WS)
     if rc != 0:
@@ -5397,7 +5483,7 @@ def menu():
 
 
 COMMANDS = ["setup", "privacy", "engine", "pair", "gateway", "split", "chair", "dash", "leads", "lab", "sandbox", "droid", "models", "chat", "collab", "graph", "mcp", "dchat", "code", "gui", "prune", "inbox", "pivot", "zip", "bundle", "orch", "ship", "mine", "dupcheck", "status", "watch", "menu", "stop", "resume", "lock", "unlock", "lane", "lanes", "kill-lane",
-            "outcomes", "reports", "needs", "handoff", "fleet", "hq", "svc", "submit", "qaqc",
+            "outcomes", "reports", "needs", "handoff", "fleet", "hq", "svc", "submit", "qaqc", "endpoint",
             # kept in sync with main()'s dispatch table by hand (there is no single source for both) -
             # these four were real, working commands that tab-completion in watch()/chair's box
             # silently never suggested until now:
@@ -5693,6 +5779,9 @@ def main(argv):
         "phone": lambda: do_phone(args),
         "dchat": lambda: do_dchat(args),
         "code": lambda: do_code(args),
+        # ENDPOINT HUNT from a shell: status|list|add <url>|revoke <handle>. Inside a chat the same thing
+        # is /endpoint, /hunt-endpoint or simply an order that names the endpoint.
+        "endpoint": lambda: sys.exit(__import__("gnoc_endpoint")._main(args)),
         # gnoc chat in a desktop window (Edge/Chrome app window over the same agent)
         "gui": lambda: sys.exit(passthrough([sys.executable, os.path.join(os.path.dirname(os.path.realpath(__file__)),
                                                                           "gnoc_gui.py")] + args)),

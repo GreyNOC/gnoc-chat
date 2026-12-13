@@ -206,52 +206,15 @@ def upstream(v):
 
 
 @functools.lru_cache(maxsize=8192)
-def _vorder(c):
-    """dpkg's weight of one character of a non-digit run: '~' sorts before the end, letters before symbols."""
-    if not c or c in "0123456789":
-        return 0
-    if ("a" <= c <= "z") or ("A" <= c <= "Z"):
-        return ord(c)
-    return -1 if c == "~" else ord(c) + 256
-
-
-def _verrevcmp(a, b):
-    """dpkg's verrevcmp(): alternate non-digit runs (by _vorder) and digit runs (by value)."""
-    i = j = 0
-    while i < len(a) or j < len(b):
-        while (i < len(a) and a[i] not in "0123456789") or (j < len(b) and b[j] not in "0123456789"):
-            ac, bc = _vorder(a[i] if i < len(a) else ""), _vorder(b[j] if j < len(b) else "")
-            if ac != bc:
-                return ac - bc
-            i, j = i + 1, j + 1
-        i0, j0 = i, j
-        while i < len(a) and a[i] in "0123456789":
-            i += 1
-        while j < len(b) and b[j] in "0123456789":
-            j += 1
-        da, db = int(a[i0:i] or 0), int(b[j0:j] or 0)
-        if da != db:
-            return -1 if da < db else 1
-    return 0
-
-
-def _vsplit(v):
-    """(epoch, upstream, revision) as dpkg reads a version string."""
-    v = str(v).strip()
-    epoch, _, rest = v.partition(":") if ":" in v else ("0", "", v)
-    up, _, rev = rest.rpartition("-") if "-" in rest else (rest, "", "")
-    return (int(epoch) if epoch.isdigit() else 0), up, rev
-
-
 def vcmp(a, op, b):
-    """dpkg version comparison (lt, le, eq, ge, gt), local and pure. False when either side is empty.
-    dpkg's own algorithm in Python: it used to shell out to dpkg, so on a machine without it (macOS, Fedora,
-    Windows) every comparison was False and an outdated browser or engine was never reported."""
-    if not a or not b or op not in ("lt", "le", "eq", "ge", "gt"):
+    """dpkg version comparison (lt, le, eq, ge, gt), local and pure. False when either side is empty."""
+    if not a or not b or not shutil.which("dpkg"):
         return False
-    (ea, ua, ra), (eb, ub, rb) = _vsplit(a), _vsplit(b)
-    c = (ea > eb) - (ea < eb) or _verrevcmp(ua, ub) or _verrevcmp(ra, rb)
-    return {"lt": c < 0, "le": c <= 0, "eq": c == 0, "ge": c >= 0, "gt": c > 0}[op]
+    try:
+        return subprocess.run(["dpkg", "--compare-versions", str(a), op, str(b)], timeout=5,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def norm(s):

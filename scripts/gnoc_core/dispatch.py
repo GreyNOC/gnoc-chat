@@ -280,6 +280,12 @@ def _only_asked(s):
     # what is left once the words that are NOT a request for a change are taken out: code (`remove()`, backticks,
     # a pasted traceback's lines), negations ("dont fix it", "without changing"), nouns ("the change you made"),
     # and HIS own actions ("how would I add", "should we refactor"; "can YOU fix it" is a request, so it stays)
+    # "Build a small Python package ... Do not stop until the tests pass.": a sentence that opens by asking for
+    # something new to be made is a request, whatever the last line looks like (gnoc code long-horizon drive,
+    # 2026-12-12: every write of an 8-part job was refused as an answer to a question)
+    if re.search(r"(?:^|[\n.!;]\s*)(?:please\s+)?(?:build|create|scaffold|generate|set up|make)\s+"
+                 r"(?:a|an|the|me|us|my|our|new|this|that)\b", text, re.I):
+        return False
     t = re.sub(r"`[^`]*`", " ", text)
     t = re.sub(r"(?m)^\s*(?:File \"|Traceback|\w+Error\b|\s{2,}\S).*$", " ", t)
     t = re.sub(r"[\w.]+\s*\([^)]*\)?", " ", t)

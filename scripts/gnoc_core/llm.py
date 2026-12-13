@@ -1504,8 +1504,9 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
     content, calls, thinking, thought = [], [], False, []
     degenerate = False
     cut_short = False   # the server stopped it at the output-token limit (done_reason "length")
-    think_tail, think_n, think_loop = "", 0, False
-    _think_loop = __import__("gnoc_core.llmwire", fromlist=["_think_loop"])._think_loop
+    think_tail, think_n, think_loop, think_long, think_chars = "", 0, False, False, 0
+    _wire = __import__("gnoc_core.llmwire", fromlist=["_think_loop"])
+    _think_loop, think_budget = _wire._think_loop, _wire._think_budget()
     t0, tin, tout = time.time(), 0, 0
     with resp:
         for line in resp:
@@ -1546,10 +1547,16 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
                     on_think(msg["thinking"])
                 think_tail = (think_tail + msg["thinking"])[-2000:]
                 think_n += 1
+                think_chars += len(msg["thinking"])
                 if think_n % 24 == 0 and not content and not calls and _think_loop(think_tail):
                     # Its reasoning is one sentence on repeat and will run to the token limit with no answer
                     # behind it: stop reading. The caller sees an empty answer and asks again with thinking off.
                     think_loop = True
+                    break
+                if think_n % 24 == 0 and not content and not calls and think_chars > think_budget:
+                    # Not one sentence on repeat, but past the budget with nothing said or called: the same way
+                    # out (llmwire.THINK_BUDGET_CHARS says why).
+                    think_loop = think_long = True
                     break
             if msg.get("content"):
                 content.append(msg["content"])
@@ -1600,6 +1607,8 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
     out = {"role": "assistant", "content": text}
     if think_loop:
         out["_think_loop"] = True
+    if think_long:
+        out["_think_long"] = True   # why it was cut, for what the agent says; popped with _think_loop
     if degenerate:
         out["_degenerate"] = True   # the agent asks once more (a call it narrated, else the answer alone); popped
     if leaked:

@@ -572,8 +572,12 @@ def _worker_script(first, retry, outf):
 
 def _pid_running(pid):
     """True for a live process; a zombie (finished, not yet reaped by the chat) is not running."""
-    import gnoc_compat
-    return gnoc_compat.pid_alive(pid)
+    try:
+        with open(f"/proc/{int(pid)}/stat") as fh:
+            state = fh.read().rsplit(")", 1)[1].split()[0]
+        return state not in ("Z", "X")
+    except (OSError, ValueError, IndexError, TypeError):
+        return False
 
 
 def _job_attempt(text):
@@ -655,8 +659,7 @@ def _record_failed_job(outf, meta, label):
         minutes = round(max(0.0, (_now() - started).total_seconds()) / 60, 1)
     except (TypeError, ValueError):
         minutes = 0
-    rel = (os.path.relpath(os.path.realpath(outf), os.path.realpath(WS))
-           if os.path.realpath(outf).startswith(os.path.realpath(WS) + os.sep) else outf)
+    rel = os.path.relpath(outf, WS) if os.path.realpath(outf).startswith(WS + os.sep) else outf
     row = {"ts": _now().isoformat(timespec="seconds"), "lane": f"claude-worker:{meta.get('agent')}",
            "target": meta.get("program"), "vector": f"claude_worker {meta.get('agent')} ({meta.get('model')}) job",
            "verdict": "UNFIRED", "capability": "none", "probes": 0, "burst": False, "minutes": minutes,

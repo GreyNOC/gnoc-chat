@@ -695,17 +695,6 @@ GREP_LINES = 300
 GREP_LINE_MAX = 300
 
 
-def _strip_root(line, r):
-    """A grep line with the repo's own prefix taken off. grep is run on the resolved path, so the resolved root is
-    taken off too: through a linked folder (macOS's /var, a linked project) every hit kept its full path."""
-    # longest first, and only at the start: macOS's /var/x is also the tail of its real /private/var/x, so a plain
-    # replace of the shorter one left "/private" glued to the name and the secret-path check missed the file
-    for prefix in sorted({r.rstrip(_os.sep) + "/", _os.path.realpath(r).rstrip(_os.sep) + "/"}, key=len, reverse=True):
-        if line.startswith(prefix):
-            return line[len(prefix):]
-    return line
-
-
 def t_grep(ctx, pattern, path=".", glob=None, around=0, max_hits=5, ignore_case=False, files_only=False,
            context=0):
     (
@@ -762,10 +751,9 @@ def t_grep(ctx, pattern, path=".", glob=None, around=0, max_hits=5, ignore_case=
     except (TypeError, ValueError):
         context = 0
     # -Z: the file name ends in a NUL on match AND context lines (`file-12-text` context lines carried a dash, so
-    # the secrets-file filter never matched them and a key body leaked with context=2, QAQC r2). Spelled --null:
-    # BSD grep (macOS) reads -Z as --decompress, so there the names came back bare and the key body leaked again
-    flags = "-rIE" + ("" if files_only else "n") + ("i" if ignore_case else "") + ("l" if files_only else "")
-    cmd = ["grep", flags, "--null", "--exclude-dir=.git", "--exclude-dir=node_modules", "--exclude-dir=salvage",
+    # the secrets-file filter never matched them and a key body leaked with context=2, QAQC r2)
+    flags = "-rIEZ" + ("" if files_only else "n") + ("i" if ignore_case else "") + ("l" if files_only else "")
+    cmd = ["grep", flags, "--exclude-dir=.git", "--exclude-dir=node_modules", "--exclude-dir=salvage",
            "--exclude-dir=build", "--exclude-dir=dist", "--exclude-dir=__pycache__", "--exclude-dir=.venv",
            "--exclude-dir=worktrees", "--exclude-dir=profile-*",  # browser profiles: megabytes, no content
            "--exclude=.env*", "--exclude=*.pem", "--exclude=*.key", "--exclude=*.bak*",
@@ -805,7 +793,7 @@ def t_grep(ctx, pattern, path=".", glob=None, around=0, max_hits=5, ignore_case=
         capped = ([path] if len(lines) >= per_file else []) if one_file else [f for f, n in per.items() if n >= per_file]
         if capped:
             cuts.append(f"{len(capped)} file(s) stopped at {per_file} matches each ("
-                        + ", ".join(_strip_root(c, root()) for c in capped[:4])
+                        + ", ".join(c.replace(root() + "/", "") for c in capped[:4])
                         + (" ..." if len(capped) > 4 else "") + "): grep that file alone (path=<file>) for up to "
                         f"{GREP_ONE_FILE}, or narrow the pattern")
     if len(lines) > GREP_LINES:
@@ -826,7 +814,7 @@ def t_grep(ctx, pattern, path=".", glob=None, around=0, max_hits=5, ignore_case=
 
     def cut(l):
         nonlocal wide
-        l = _strip_root(l, root())
+        l = l.replace(root() + "/", "")
         if len(l) <= GREP_LINE_MAX:
             return l
         wide += 1
@@ -1316,6 +1304,9 @@ def _t_edit_file_body(ctx, path, old=None, new=None, start_line=None, end_line=N
         return (f"NOTHING CHANGED: old and new are identical, so {_rel(p)} is as it was. Put the corrected text in "
                 "new.")
     after = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+    twice = _new_dup_def(p, text, after)
+    if twice:
+        return twice
     if replace_all and n > 1:
         note += f" ({n} occurrences replaced)"
     exact = _exact_out(after, nl)
@@ -1393,6 +1384,45 @@ def _dup_tests(text):
         if m:
             seen.setdefault((scope if m.group(1) else "", m.group(2)), []).append(i)
     return {k: v for k, v in seen.items() if len(v) > 1}
+
+
+_DEF_LINE = _re.compile(r"([ \t]*)(?:async\s+)?(def|class)\s+(\w+)\b")
+_REDEF_OK = _re.compile(r"^\s*@(?:\w+\.)*(?:overload|setter|deleter|getter|register)\b")
+
+
+def _defs_by_scope(text):
+    """{(enclosing class or "", name): [line numbers]} for every def and class in Python text. A def under a
+    decorator that exists to define the name again (@overload, @x.setter, @x.deleter, @f.register) is left out."""
+    seen, cls, prev = {}, "", ""
+    for i, ln in enumerate(str(text or "").splitlines(), 1):
+        m = _DEF_LINE.match(ln)
+        if m:
+            if not m.group(1):
+                cls = m.group(3) if m.group(2) == "class" else ""
+            if not _REDEF_OK.match(prev):
+                seen.setdefault((cls if m.group(1) else "", m.group(3)), []).append(i)
+        if ln.strip():
+            prev = ln
+    return seen
+
+
+def _new_dup_def(p, before, after):
+    """A refusal when an edit to Python code (not a test file: _dup_test_note speaks for those) defines a function
+    or class a second time in the same scope; "" otherwise. Python keeps only the last definition, so the first
+    silently stops existing. Long-horizon drive (gnoc code, 2026-12-12): qwen3:8b replaced balance(), then
+    entries(), then balance() again, each time with itself plus a `transfer` classmethod; every edit applied, and
+    ledger/book.py ended with seven copies of transfer. Duplicates that were already there are not this edit's."""
+    if not str(p).endswith(".py") or _is_test_path(p):
+        return ""
+    had = {k for k, v in _defs_by_scope(before).items() if len(v) > 1}
+    for (scope, name), lines in _defs_by_scope(after).items():
+        if len(lines) > 1 and (scope, name) not in had:
+            where = f"{scope}.{name}" if scope else name
+            return (f"refused: this edit would define {where} a second time in {_os.path.basename(p)} (it would be "
+                    f"at lines {', '.join(map(str, lines))}); Python keeps only the last one, so the first would "
+                    f"silently stop existing. Nothing was changed. read_file it, then change the {name} that is there "
+                    "(or give the new one its own name).")
+    return ""
 
 
 def _dup_test_note(p, before, after):
@@ -2068,16 +2098,10 @@ def t_apply_patch(ctx, patch=None, patch_file=None):
         return f"patch does not apply cleanly (nothing changed):\n{(chk.stdout + chk.stderr)[-1500:]}"
     # "checking file NEW (renamed from OLD)" / "(copied from OLD)": both names, each unquoted (patch quotes names
     # with special characters, in single OR double quotes)
-    # BSD patch (macOS) says "Patching file NAME using Plan A..." instead: read both, and refuse when neither shows,
-    # because then the check below would pass a patch whose real targets nobody saw (a hook was patched on macOS)
     real = []
-    for m in re.finditer(r"(?m)^(?:checking file (.+?)(?: \((?:renamed|copied) from (.+)\))?"
-                         r"|Patching file (.+?) using Plan \w+\.*)$", chk.stdout):
+    for m in re.finditer(r"(?m)^checking file (.+?)(?: \((?:renamed|copied) from (.+)\))?$", chk.stdout):
         real += [_unquote_name(x) for x in m.groups() if x]
     real = list(dict.fromkeys(real))
-    if not real:
-        return ("refused: patch(1) did not name the files it would change, so they cannot be checked; nothing "
-                "changed. Use edit_file or write_file for this change")
     for f in real:
         p = _inside_ws(f)
         why = ("refused: patch paths must be relative to the repo" if not p or os.path.isabs(f) or ".." in f.split("/")

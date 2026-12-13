@@ -290,7 +290,16 @@ case "$TOOL" in
       # genuinely out of scope, so a commit message or report body merely NAMING an address was
       # hard-blocked (measured 5x in one session, 2026-10-27, plus lane F independently). The
       # lookbehind drops a token with "@" immediately before it; a userinfo URL
-      # (http://user@host/) is handled by the scheme branch above, never here.
+      # (http://user@host/) is handled by the scheme branch above, never here. -P is GNU grep; if
+      # this build lacks it the || falls back to the original -E extraction, so the gate still fires.
+      # Capability-probe -P ONCE. It cannot be done with `grep -P ... || grep -E ...`: grep exits 1 on
+      # NO MATCH, which is exactly the success case here (the only candidate sat after an "@"), so the
+      # fallback fired and re-extracted without the lookbehind. Probe, then pick.
+      if printf 'a.bc' | grep -qoP 'a\.bc' 2>/dev/null; then
+        HOST_RE_MODE=P
+      else
+        HOST_RE_MODE=E
+      fi
       # FILE NAMES THAT LOOK LIKE HOSTS (2026-11-25). Two false blocks, both from text that names a file:
       # a commit message naming "link-desktop.ps1" was refused as "OOS host link-desktop.ps" - the TLD
       # class [a-z]{2,} stopped before the digit and kept a PREFIX of the word - and "main.rs" in a path
@@ -304,11 +313,13 @@ case "$TOOL" in
       # than hosts, and a scheme'd URL on a .md or .sh host never reaches this branch - it is always
       # extracted and checked by the scheme'd branch above.)
       CMD_HL=$(printf '%s' "$CMD" | sed -E 's#/[A-Za-z0-9_.-]+\.(rs|ps)([^A-Za-z0-9_.-]|$)#/\2#gI' 2>/dev/null || printf '%s' "$CMD")
-      # The part after an "@" is cut out first, then the plain -E extraction runs: the old lookbehind needed
-      # grep -P, which macOS's grep lacks, so there a commit message naming an address was blocked. One path
-      # on every grep and sed.
-      HOSTS=$(printf '%s' "$CMD_HL" | sed -E 's/@[A-Za-z0-9._-]+/@/g' \
-              | grep -oiE '([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}[a-z0-9_]*\(?' 2>/dev/null || true)
+      if [ "$HOST_RE_MODE" = P ]; then
+        HOSTS=$(printf '%s' "$CMD_HL" \
+                | grep -oiP '(?<![@A-Za-z0-9._-])([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}[a-z0-9_]*\(?' 2>/dev/null || true)
+      else
+        HOSTS=$(printf '%s' "$CMD_HL" \
+                | grep -oiE '([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}[a-z0-9_]*\(?' 2>/dev/null || true)
+      fi
       HOSTS=$(printf '%s\n' "$HOSTS" \
               | grep -v '($' \
               | grep -viE '\.[a-z]*[0-9_][a-z0-9_]*$' \

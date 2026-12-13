@@ -19,7 +19,6 @@ Run via pm2 (name: desktop-proxy) or directly: python3 traffic_proxy.py. Binds 1
 import http.server
 import json
 import os
-import socketserver
 import threading
 import time
 import urllib.error
@@ -344,17 +343,9 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         pass  # the JSONL line is the log
 
 
-class _Server(http.server.ThreadingHTTPServer):
-    def server_bind(self):
-        # HTTPServer.server_bind asks reverse DNS for its own address (socket.getfqdn) before it listens: where the
-        # resolver does not answer for 127.0.0.1 (the macOS CI runner, ~30 s) callers met a shut port that long
-        socketserver.TCPServer.server_bind(self)
-        self.server_name, self.server_port = str(self.server_address[0]), self.server_address[1]
-
-
 if __name__ == "__main__":
     _publish_open()  # a restart forgets every open call: clear what the previous process left behind
-    with _Server(LISTEN, Proxy) as httpd:
+    with http.server.ThreadingHTTPServer(LISTEN, Proxy) as httpd:
         httpd.daemon_threads = True
         print(f"desktop traffic proxy: {LISTEN[0]}:{LISTEN[1]} -> {UPSTREAM}, logging to {LOG}", flush=True)
         httpd.serve_forever()

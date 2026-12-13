@@ -181,11 +181,8 @@ def _run(argv, timeout=60):
             # pipe: stop reading rather than wait for it, or the "timeout" is however long that child lives
             with contextlib.suppress(OSError):
                 p.kill()
-            if os.name != "nt":
-                # Windows: communicate()'s reader thread is still blocked in read() holding the stream's lock, so
-                # close() would wait for that thread, i.e. for the escaped child: leave the daemon reader to it
-                with contextlib.suppress(Exception):
-                    p.stdout.close()
+            with contextlib.suppress(Exception):
+                p.stdout.close()
             out = ""
         return 124, out + f"\n(timed out after {timeout}s)"
     return p.returncode, out or ""
@@ -819,15 +816,6 @@ def _controlport_verdict(ctrl, lines):
             + f", so {where}: read every hidden service key, publish new services, change the exit path.")
 
 
-def _in_temp_dir(path):
-    """True for a file under this system's temp folder. macOS's is /var/folders/../T (reached as /private/var too)
-    and Windows' is under AppData\\Local\\Temp, neither of which has "/tmp/" in it (macOS CI, 2026-12-11)."""
-    import tempfile
-    p = os.path.normcase(os.path.realpath(path))
-    t = os.path.normcase(os.path.realpath(tempfile.gettempdir()))
-    return p.startswith(t + os.sep)
-
-
 def onion(rows=None):
     """Every tor hidden service on this host, and the four things that decide whether it is safe."""
     if target():
@@ -849,7 +837,7 @@ def onion(rows=None):
                 for v in [ln.partition(" ")[2].strip()] if v]
         ports = [ln.partition(" ")[2].strip() for ln in lines if ln.lower().startswith("hiddenserviceport")]
         age = _proc_age(pid)
-        orphan = "/scratchpad/" in path or "/tmp/" in path or _in_temp_dir(path)
+        orphan = "/scratchpad/" in path or "/tmp/" in path
         out.append(f"tor pid {pid}  config {path}" + (f"  (running {age})" if age else ""))
         if orphan:
             out.append("  ORPHAN: this config lives in a temp/scratch directory, so the session that "

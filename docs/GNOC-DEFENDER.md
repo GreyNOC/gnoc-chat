@@ -133,6 +133,11 @@ to that exact question, or set it with `/defender allow|deny ...`.
 | `sysctl` | `allow_sysctl` | set one allowlisted kernel setting at runtime | the previous value via undo |
 | `quarantine_lan` | `allow_quarantine` | drop one LAN address on THIS host for 30 min (ARP spoof, rogue DHCP) | expires, or undo |
 
+Evidence anyone on the path can forge always ASKS first, whatever the permissions: `block_ip` for a
+port scanner (a packet's source can be spoofed) and every `quarantine_lan` (an ARP reply or a DHCP
+offer can be faked to aim the block at a victim). Only a brute-force `block_ip`, read from your own
+auth logs, runs unasked.
+
 Turn any of them off with `/defender deny block|contain|sysctl|quarantine`, all of them with
 `/defender auto off`. `/defender journal` lists every action; `/defender undo [last|all|d3]`
 reverts. A failed undo stays in the list to retry.

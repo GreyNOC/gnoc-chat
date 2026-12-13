@@ -83,6 +83,40 @@ def _host_header_refusal(program, url, headers):
     return None if ok else f"OUT_OF_SCOPE Host header {hh!r} for {program}: {why}"
 
 
+def _endpoint_program(host, ws):
+    """The endpoint engagement whose exact host this is, or ''.
+
+    ENDPOINT HUNT, the loosened part of the scope gate: an endpoint the operator named in the chat
+    (`/endpoint`, "hunt https://host/path", `gnoc chat --endpoint`) is a real scope with no program
+    behind it, so a tool call that names no program can resolve it by host. Only a host with a live
+    `targets/endpoint-<host>/SCOPE.txt` minted from their own instruction matches; every other host
+    still refuses exactly as before, and nothing here widens an intaken program.
+    """
+    try:
+        import gnoc_endpoint
+        return gnoc_endpoint.for_host(host, ws) or ""
+    except Exception:  # noqa: BLE001 - no endpoint module (a public install): no loosening at all
+        return ""
+
+
+def _endpoint_subdomain_refusal(host, ws):
+    """The OUT_OF_SCOPE text when `host` is a SUBDOMAIN of a live endpoint engagement, else ''.
+
+    The engagement covers one EXACT host, so www.<it> is out of scope - but saying "no program
+    named" for it reads like the feature is broken. This names the engagement and what it covers.
+    A refusal only; it never lets anything through.
+    """
+    try:
+        import gnoc_endpoint
+        handle, eng = gnoc_endpoint.near_miss(host, ws)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not handle:
+        return ""
+    return (f"OUT_OF_SCOPE {host}: the endpoint hunt {handle} covers {eng} EXACTLY - not its subdomains. "
+            f"If {host} is authorized too, name it: /endpoint https://{host}/path")
+
+
 def _program_gate(program, url, leg=None, method="GET"):
     (
         WS, _LOOPBACK, gnoc_hunt, os, re, valid_handle,
@@ -97,7 +131,13 @@ def _program_gate(program, url, leg=None, method="GET"):
     if _LOOPBACK.match(str(url or "")):
         return {"network_ok": True, "status": "loopback", "rate": 0}, None
     if not program:
-        return None, "refused: no program named and none active: pass program=<handle> or call set_program first"
+        program = _endpoint_program(lib_scope.extract_host(url), WS)
+    if not program:
+        near = _endpoint_subdomain_refusal(lib_scope.extract_host(url), WS)
+        if near:
+            return None, near
+        return None, ("refused: no program named and none active: pass program=<handle>, call set_program first, "
+                      "or name the endpoint itself (/endpoint https://host/path makes that exact host the scope)")
     if not valid_handle(program) or not os.path.isfile(os.path.join(WS, "targets", program, "SCOPE.txt")):
         return None, f"refused: no targets/{program}/SCOPE.txt (pass a program handle that has been intaken)"
     if not re.match(r"^https?://[^/\s]+", str(url or ""), re.I):

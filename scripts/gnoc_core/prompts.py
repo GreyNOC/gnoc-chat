@@ -762,6 +762,42 @@ def _collab_block(ctx):
     return "\n".join(lines) + "\n"
 
 
+def _endpoint_block(ctx):
+    """The endpoint-hunt block: an endpoint THE USER named is the whole scope, and there is no program behind it.
+
+    Read from the engagement profile on disk (not from the session), so a resumed chat, a `gnoc code`
+    launch pinned with HUNT_TARGET and a worker bot all see the same one host. It never says "ask for
+    a program": the point of the engagement is that there is nothing to intake.
+    """
+    (
+        WS, gnoc_endpoint, os,
+    ) = bind(
+        "WS", "gnoc_endpoint", "os",
+    )
+    prog = getattr(ctx, "program", None)
+    data = gnoc_endpoint.profile(prog, WS) if prog else None
+    if not data or data.get("revoked"):
+        return ""
+    host = str(data.get("host") or "")
+    seed = str(data.get("seed") or "")
+    return "\n".join([
+        "",
+        "ENDPOINT HUNT - the endpoint below is the one THE USER named, and it is the whole scope. There is no bug",
+        "bounty program behind this engagement: no platform export, no SCOPE.txt from HackerOne/Bugcrowd,",
+        "no policy page and no filing. Do not ask for any of those; the authorization is their instruction,",
+        f"recorded verbatim in targets/{prog}/PROGRAM.md.",
+        f"Pass program={prog!r} on every tool that takes a program (it is already the active program).",
+        f"IN SCOPE: {host}  - this EXACT host. Subdomains of it are NOT in scope, and no other asset is.",
+        f"START HERE: {seed}",
+        "Work it like a hunt: a baseline request first, then the parameters, authz checks, state and",
+        "replay shapes that fit this endpoint and this host. Every probe still goes through http_request",
+        "(one request, raw capture, rate and approval) or probe_matrix/sweep on this host; anything else",
+        "stays refused, and a refusal is the gate working, not an obstacle to route around.",
+        "FILING: nothing is submitted from here. A confirmed bug is written up for them by hand "
+        "(/report, evidence from the captures), not sent to a platform.",
+    ]) + "\n"
+
+
 def _graph_block(ctx):
     """The dual-graph state + instructions, injected into a hunt turn.
 
@@ -853,14 +889,14 @@ def _skills_block(repo, query):
 
 def _system_core(ctx, query=""):
     (
-        CODE_SYSTEM, GCHAT, GENERAL_SYSTEM, MEDIA_RULE, PLAIN, PLAIN_SYSTEM, SYSTEM, WS, _collab_block, _git_state,
-        _graph_block, _harness_note, _mode_block, _now, _read, _repo_instructions, _short_state, gnoc_learn,
-        hunt_stance, is_conversation, os, resolve, root,
+        CODE_SYSTEM, GCHAT, GENERAL_SYSTEM, MEDIA_RULE, PLAIN, PLAIN_SYSTEM, SYSTEM, WS, _collab_block, _endpoint_block,
+        _git_state, _graph_block, _harness_note, _mode_block, _now, _read, _repo_instructions, _short_state,
+        gnoc_learn, hunt_stance, is_conversation, os, resolve, root,
     ) = bind(
         "CODE_SYSTEM", "GCHAT", "GENERAL_SYSTEM", "MEDIA_RULE", "PLAIN", "PLAIN_SYSTEM", "SYSTEM", "WS",
-        "_collab_block", "_git_state", "_graph_block", "_harness_note", "_mode_block", "_now", "_read",
-        "_repo_instructions", "_short_state", "gnoc_learn", "hunt_stance", "is_conversation", "os", "resolve",
-        "root",
+        "_collab_block", "_endpoint_block", "_git_state", "_graph_block", "_harness_note", "_mode_block", "_now",
+        "_read", "_repo_instructions", "_short_state", "gnoc_learn", "hunt_stance", "is_conversation", "os",
+        "resolve", "root",
     )
     lead, lh = resolve("lead")
     worker, wh = resolve("worker")
@@ -883,7 +919,7 @@ def _system_core(ctx, query=""):
         return GENERAL_SYSTEM.format(lead=f"{lead}@{lh}", worker=f"{worker}@{wh}", cwd=root(),
                                      notes=lessons, now=_prompt_day(_now())) \
             + MEDIA_RULE + ("" if convo else _mode_block(ctx, query)) \
-            + ("" if convo else _harness_note(ctx, query)) + _collab_block(ctx) \
+            + ("" if convo else _harness_note(ctx, query)) + _collab_block(ctx) + _endpoint_block(ctx) \
             + ("" if convo else _skills_block(root(), query))
     if not in_ws:
         # ~4 chars a token: the desktop/split lead (32k) takes a 30k-char file whole, the laptop (16k) 12k of it
@@ -891,7 +927,8 @@ def _system_core(ctx, query=""):
         return CODE_SYSTEM.format(lead=f"{lead}@{lh}", worker=f"{worker}@{wh}", repo=root(), ifile=ifile,
                                   instructions=instr, git=_git_at_start(ctx, root(), _git_state), gchat=GCHAT, notes=notes or "(none yet)",
                                   now=_prompt_day(_now())) + MEDIA_RULE + _mode_block(ctx, query) \
-            + _collab_block(ctx) + (_graph_block(ctx) if hunt_stance(ctx, query) else _skills_block(root(), query))
+            + _collab_block(ctx) + _endpoint_block(ctx) \
+            + (_graph_block(ctx) if hunt_stance(ctx, query) else _skills_block(root(), query))
     # progdir: the program's REAL directory. The prompt used to carry the literal "targets/<program>/",
     # and the model passed that placeholder straight to its bots (2026-10-22: 6 bots, 6 dead paths).
     progdir = os.path.join(WS, "targets", ctx.program) if ctx.program else "targets/<the program, once set>/"
@@ -899,4 +936,4 @@ def _system_core(ctx, query=""):
                          cwd=root(), gchat=GCHAT, notes=notes, progdir=progdir,
                          program=ctx.program or "none (use set_program)", state=_short_state()) \
         + MEDIA_RULE + _mode_block(ctx, query) + _harness_note(ctx, query) + _collab_block(ctx) \
-        + _graph_block(ctx)
+        + _endpoint_block(ctx) + _graph_block(ctx)

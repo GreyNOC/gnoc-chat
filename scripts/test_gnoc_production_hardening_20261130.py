@@ -29,8 +29,7 @@ class WriteNeverEmptiesTheFile(unittest.TestCase):
     """A full disk, quota or I/O error must leave the old file exactly as it was."""
 
     def setUp(self):
-        # resolved: the code under test returns resolved paths, and macOS's temp folder is a link
-        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="gnoc-write-"))
+        self.tmp = tempfile.mkdtemp(prefix="gnoc-write-")
         self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, True))
         self.target = os.path.join(self.tmp, "important.py")
         self.text = "print('the only copy')\r\n"

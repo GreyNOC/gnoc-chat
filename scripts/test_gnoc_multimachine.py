@@ -16,7 +16,6 @@ import threading
 import time
 import types
 import unittest
-import urllib.error
 import urllib.request
 from unittest import mock
 
@@ -237,8 +236,7 @@ class TheDesktopTool(Tmp):
         def run(argv, **kw):
             seen.update(argv=argv, input=kw.get("input"))
             return types.SimpleNamespace(stdout='{"ok": true, "done": ["type"]}', stderr="", returncode=0)
-        # the input-helper path: a Mac or Windows desktop types through gnoc_computer instead
-        with mock.patch("subprocess.run", side_effect=run), mock.patch.object(D, "_computer_local", return_value=False):
+        with mock.patch("subprocess.run", side_effect=run):
             D.act("local", [{"op": "type", "text": "hunter2-not-a-secret"}], size=(10, 10))
         self.assertNotIn("hunter2-not-a-secret", " ".join(seen["argv"]))
         self.assertIn("hunter2-not-a-secret", seen["input"])
@@ -354,16 +352,13 @@ class TheTrafficProxyStreams(Tmp):
                    GNOC_PROXY_STATE=self.tmp)
         p = subprocess.Popen([sys.executable, PROXY], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (p.kill(), p.wait()))
-        # up once it answers anything at all. A port nobody listens on is refused on Linux but can just time out
-        # (macOS's runner drops the SYN), so only an HTTP answer ends the wait
-        for _ in range(100):
+        for _ in range(50):
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/version", timeout=0.5).close()
-                break
-            except urllib.error.HTTPError:
-                break
-            except Exception:  # noqa: BLE001
-                time.sleep(0.1)
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/version", timeout=0.2)
+            except Exception as e:  # noqa: BLE001
+                if "Connection refused" not in str(e):
+                    break
+            time.sleep(0.1)
         return port
 
     def stream(self, port):

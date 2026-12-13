@@ -223,55 +223,6 @@ GOAL_SAID_DONE = ("You said the goal is done, but it is still OPEN: nothing clos
                   "produce it. Otherwise keep working.\n\n")
 
 
-# A goal turn that calls no tool and moves nothing is idle. Six of them used to pass before the goal handed back, and
-# a local model spent all six saying the same sentence and asking the user for their take on it (gnoc code,
-# 2026-12-12). Three idle turns in a row hand back; two identical answers in a row, or two questions to the user
-# in a row, hand back sooner, because the next turn will say the same thing again.
-GOAL_IDLE_MAX = 3
-GOAL_REPEAT_MAX = 2       # answers word for word the same as the previous one, in a row
-GOAL_ASK_MAX = 2          # answers that end on a question to the user, with no tool call, in a row
-
-
-# Busy is not progress either: a goal whose turns call tools but never record a note, close a milestone or change a
-# file ran without limit when no GNOC_GOAL_TURNS budget was set. It is asked to write down what it established
-# after GOAL_QUIET_NUDGE such turns, and hands back after GOAL_QUIET_MAX.
-GOAL_QUIET_NUDGE = 8
-GOAL_QUIET_MAX = 16
-
-
-GOAL_QUIET = ("{n} turns have gone by with tool calls but nothing recorded on the goal. Write down what those "
-              "steps established with goal(action=note), close each milestone whose receipt exists, and if this "
-              "approach is not getting closer, switch to a different one and say why.\n\n")
-
-
-GOAL_REPEATED = ("Your last reply was word for word the same as the one before it. Saying it again is not "
-                 "progress. THIS turn: call a tool for the next real step (a search, a read, a file you write, a "
-                 "test you run), or stop with NEEDS: <what only the user can give>.\n\n")
-
-
-GOAL_ASKED = ("Your last reply asked the user a question and did nothing else. They are not answering while you "
-              "work on the goal: decide it yourself and take the step with a tool now. Only if it is something only "
-              "the user can decide (credentials, money, a scope choice), stop with NEEDS: <the question>.\n\n")
-
-
-GOAL_NO_PLAN = ("The goal has no milestones yet, so nothing shows how far along it is. In this turn, before anything "
-                "else, break it into 3 to 7 concrete milestones, one goal(action=milestone, status=open, text=...) "
-                "call each, in the order you will do them. Then take the first step.\n\n")
-
-
-def _asked_user(ans):
-    """True when an answer's last line is a question: it handed the turn to the user instead of acting."""
-    lines = [ln.strip() for ln in str(ans or "").strip().splitlines() if ln.strip()]
-    return bool(lines) and lines[-1].endswith("?")
-
-
-def _same_answer(a, b):
-    """Two answers that say the same thing, ignoring case, spacing and punctuation at the ends."""
-    def norm(t):
-        return " ".join(re.sub(r"[^\w\s]", " ", str(t or "").lower()).split())
-    return bool(norm(a)) and norm(a) == norm(b)
-
-
 _SAID_DONE = re.compile(r"\b(goal (is )?(achieved|complete|met|done)|achieved the goal|mission accomplished)\b", re.I)
 
 

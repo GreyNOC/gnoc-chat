@@ -1048,7 +1048,12 @@ def t_set_program(ctx, program):
 
 
 def _target_handles():
-    """Every intaken program: a folder under targets/ that has a SCOPE.txt."""
+    """Every intaken program: a folder under targets/ that has a SCOPE.txt.
+
+    An `endpoint-<host>` engagement (gnoc_endpoint) is a scope for ONE endpoint the operator named in
+    the chat, not a program the pickers should offer next to real ones: it still resolves through
+    resolve_program (exact handle) and works in every tool, it just never shows up as a target to
+    rank, pivot to or hunt by name."""
     (
         WS, os,
     ) = bind(
@@ -1057,7 +1062,8 @@ def _target_handles():
     tdir = os.path.join(WS, "targets")
     try:  # a '_'-prefixed folder is a fixture (targets/program-08), never a program to hunt
         return sorted(d for d in os.listdir(tdir)
-                      if not d.startswith("_") and os.path.isfile(os.path.join(tdir, d, "SCOPE.txt")))
+                      if not d.startswith(("_", "endpoint-"))
+                      and os.path.isfile(os.path.join(tdir, d, "SCOPE.txt")))
     except OSError:
         return []
 
@@ -2111,12 +2117,8 @@ def t_goal(ctx, action="show", text="", receipt="", artifact="", status="done", 
         if cur and cur.get("status") in ("active", "paused") and not force:
             same = cur.get("text") == " ".join(str(text or "").split())
             if same:
-                # "continue with the goal" was read as "set it": the same goal set again changed nothing and the
-                # turn ended there (2026-12-12). Say so, and say what the turn is for.
-                return (f"not set again: that goal is already {cur.get('status')} and its progress is kept. "
-                        + ("Resume it with action=resume." if cur.get("status") == "paused" else
-                           "Do not set it again: take the next step toward it now with your tools, and record "
-                           "what it established with goal(action=note)."))
+                return (f"that goal is already {cur.get('status')} - its progress is kept. "
+                        + ("Resume it with action=resume." if cur.get("status") == "paused" else ""))
             return (f"refused: a goal is already {cur.get('status')} - {cur['text']!r}. Replacing the user's "
                     "standing goal is their call: either work toward this one, or say what should replace it and "
                     "call set again with force=true once the user agrees.")
@@ -2288,12 +2290,8 @@ def drive_goal(agent, first_prompt=None, why=""):
     say(T.bgreen("  ▶ ") + T.byellow("working on the goal until it is done")
         + dim(("  (" + why + ")" if why else "") + "  ·  Ctrl-C stops and holds it · typing interjects · "
               "/goal pause parks it" + (f" · budget {cap} turns" if cap else "")))
-    from gnoc_core.goals import (GOAL_ASK_MAX, GOAL_ASKED, GOAL_IDLE_MAX, GOAL_NO_PLAN, GOAL_QUIET, GOAL_QUIET_MAX,
-                                 GOAL_QUIET_NUDGE, GOAL_REPEAT_MAX, GOAL_REPEATED, _asked_user, _same_answer)
-    turns = stall = empty = idle = repeats = asks = quiet = 0
+    turns = stall = empty = 0
     said_done = False
-    last_ans = ""
-    planned = bool(d.get("milestones"))
     try:
         while True:
             d = _goal_live(agent)
@@ -2313,21 +2311,10 @@ def drive_goal(agent, first_prompt=None, why=""):
             agent.interrupted = False
             INTERRUPT.clear()
             prompt = first_prompt if (turns == 0 and first_prompt) else GOAL_CONTINUE.format(goal=d["text"])
-            if repeats:
-                prompt = GOAL_REPEATED + prompt
-            elif asks:
-                prompt = GOAL_ASKED + prompt
-            elif said_done:
+            if said_done:
                 prompt = GOAL_SAID_DONE + prompt
             elif stall >= 2:
                 prompt = GOAL_STALL_NUDGE.format(n=stall) + prompt
-            elif quiet and quiet % GOAL_QUIET_NUDGE == 0:
-                prompt = GOAL_QUIET.format(n=quiet) + prompt
-            if not planned and not d.get("milestones"):
-                # a standing goal with no milestones has no plan to follow and nothing to show how far along it is;
-                # asked for once, on the first turn this run (a goal set with --milestone already has them)
-                prompt = GOAL_NO_PLAN + prompt
-                planned = True
             before = _goal_fingerprint(d)
             # a WORK goal is code in a repo: its turns are measured by the files they change, like /work's (L-B12).
             # A hunt's probes change no file and are still progress, so only WORK goals get the tree check.
@@ -2365,28 +2352,6 @@ def drive_goal(agent, first_prompt=None, why=""):
             still = tree is not None and __import__("gnoc_tools.plan", fromlist=["_tree_print"])._tree_print() == tree
             stall = 0 if (moved or (tools and not still)) else stall + 1
             said_done = bool(_SAID_DONE.search(ans)) and not moved
-            idle = idle + 1 if not (tools or moved) else 0
-            quiet = 0 if (moved or (tree is not None and not still)) else quiet + 1
-            # a status line repeated by a turn that DID call tools is not this; the stall count covers those
-            repeats = repeats + 1 if (_same_answer(ans, last_ans) and not tools and not moved) else 0
-            asks = asks + 1 if (not tools and not moved and _asked_user(ans)) else 0
-            last_ans = ans
-            if repeats >= GOAL_REPEAT_MAX:
-                say(yellow(f"  it gave the same answer {repeats + 1} times in a row with no progress on the goal; "
-                           "handing back to you") + dim("  ·  give it a new angle, or /goal resume"))
-                break
-            if asks >= GOAL_ASK_MAX:
-                say(yellow("  the goal is waiting on your answer to its question above")
-                    + dim("  ·  answer it and the goal resumes"))
-                break
-            if idle >= GOAL_IDLE_MAX:
-                say(yellow(f"  {idle} turns with no tool call and no progress on the goal; handing back to you")
-                    + dim("  ·  give it a new angle, or /goal resume"))
-                break
-            if quiet >= GOAL_QUIET_MAX:
-                say(yellow(f"  {quiet} turns of tool calls with nothing recorded on the goal; handing back to you")
-                    + dim("  ·  /goal show for where it stands, then a new angle or /goal resume"))
-                break
             if stall >= GOAL_STALL_MAX:
                 say(yellow(f"  {stall} turns with no progress on the goal"
                            + (" and no file changed" if still else " and no tool call") + "; handing back to you")
@@ -2417,34 +2382,6 @@ def goal_after_turn(agent, line=""):
     if getattr(agent, "interrupted", False) or TYPED.pending() or not _goal_live(agent):
         return 0
     return drive_goal(agent, why="resuming after your message")
-
-
-def continue_goal(agent, line=""):
-    """"continue with the goal" while this conversation owns a live goal runs the goal loop straight away and
-    returns the turns it ran; None when the line is not that (it then goes to the model as usual).
-
-    Typed as an ordinary message, the model read "continue with the goal" as a request to set one, called
-    goal(action=set) with the same text, and its answer asked the user for their take; the goal loop only started
-    after that turn (gnoc code on a local model, 2026-12-12). A short continue/resume line is an order to work the
-    goal, the same as /goal resume. A PAUSED goal is resumed only when the line says "goal", since /goal pause was
-    the user's own call."""
-    import re
-    import gnoc_goal
-    from gnoc_core.goals import _CONTINUE_WORDS
-    text = " ".join(str(line or "").split())
-    if not _CONTINUE_WORDS.match(text) or len(text.split()) > 8:
-        return None
-    sid = agent.s.get("sid")
-    d = gnoc_goal.load()
-    if not d or d.get("sid") != sid or d.get("status") not in ("active", "paused"):
-        return None
-    if d.get("status") == "paused":
-        if not re.search(r"(?i)\bgoal\b", text):
-            return None
-        gnoc_goal.resume(owner=sid)
-    agent.s.pop("_goal_hold", None)
-    agent.interrupted = False
-    return drive_goal(agent, why="you said continue")
 
 
 def ready_with_draft(ans):

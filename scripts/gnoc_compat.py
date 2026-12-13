@@ -128,44 +128,6 @@ def kill_tree(pid):
         pass
 
 
-def pid_alive(pid):
-    """True while process `pid` runs. Linux: /proc, where a zombie (exited, not yet reaped) counts as gone. macOS:
-    signal 0. Windows: the process handle's exit code, because os.kill(pid, 0) there is CTRL_C_EVENT, a real
-    signal to the process."""
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return False
-    if pid <= 0:
-        return False
-    if IS_WINDOWS:
-        import ctypes
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)   # type: ignore[attr-defined]
-        h = k32.OpenProcess(0x1000, False, pid)                 # PROCESS_QUERY_LIMITED_INFORMATION
-        if not h:
-            return ctypes.get_last_error() == 5                 # access denied: it exists, owned by someone else
-        try:
-            code = ctypes.c_ulong()
-            return bool(k32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259   # STILL_ACTIVE
-        finally:
-            k32.CloseHandle(h)
-    try:
-        with open(f"/proc/{pid}/stat") as fh:
-            return fh.read().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
-    except FileNotFoundError:
-        if os.path.isdir("/proc/self"):
-            return False                                        # Linux, and no such process
-    except (OSError, IndexError):
-        return False
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
-
-
 # ------------------------------------------------------------------ Windows stand-ins
 def _fcntl_module():
     m = types.ModuleType("fcntl")

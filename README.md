@@ -558,15 +558,19 @@ list until you confirm it was you: `/defender baseline accept` (or `... accept h
 The watcher runs while the chat is open. If you answer yes to its desktop-notification question,
 alerts also pop up as desktop notifications.
 
-**What auto-defense does by itself.** It takes only four kinds of action. Each one undoes itself
+**What auto-defense does by itself.** It takes only three kinds of action. Each one undoes itself
 or can be undone, and each is written to a journal:
 
 | Action | When |
 |---|---|
-| Block one public IP for an hour | a brute-force source or a port scanner |
+| Block one public IP for an hour | a brute-force source |
 | Pause (SIGSTOP, not kill) one process | a reverse shell or miner, or a suspicious process talking to the internet |
 | Set one hardening sysctl | a weak kernel setting from a short allowlist |
-| Quarantine one LAN device on this machine for 30 minutes | an ARP spoof or rogue DHCP server |
+
+Evidence a stranger could forge always waits for your yes, even with auto-defense on: blocking a port
+scanner, and quarantining a LAN device on this machine for 30 minutes after an ARP spoof or a rogue
+DHCP server. A packet's source, an ARP reply and a DHCP offer can all be faked to aim a block at
+someone else.
 
 Closing a port, changing `sshd_config` or the firewall policy, and disabling a service or unit are
 always **proposals** with the exact command for you to run. Control it with

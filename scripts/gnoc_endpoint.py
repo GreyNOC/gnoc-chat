@@ -1,0 +1,555 @@
+#!/usr/bin/env python3
+"""gnoc_endpoint.py - endpoint hunts: an endpoint the OPERATOR names is its own scope.
+
+A full bug-bounty program is not always what the user has. Sometimes the whole job is one endpoint -
+"hunt https://api.acme.test/v1/users/42", a URL pasted out of a proxy history, a raw request the user is
+allowed to test. Until now every tool refused it: http_request needs `program=<handle>` and
+`targets/<handle>/SCOPE.txt`, so an endpoint with no program behind it was unreachable, and a bare
+URL typed in the chat was answered with "no program named and none active".
+
+This module turns the operator's own words into that missing scope, and nothing else:
+
+    targets/endpoint-<host>/SCOPE.txt      =<host>          (EXACT host, no subdomain, no other asset)
+    targets/endpoint-<host>/PROGRAM.md     who authorized it, when, and the line verbatim
+    targets/endpoint-<host>/ENDPOINT.json  the profile: host, seed URL, path, consent, history
+
+The engagement then flows through the gates that already exist - lib_scope, lib_policy, the bash
+scope-gate hook, _send's capture/rate/header path - so an endpoint hunt is as captured, as rate
+limited and as auditable as a program hunt. What it does NOT do is widen anything:
+
+  * only the operator can mint one: the callers are the chat's own input handling (a line the user typed,
+    /endpoint, /hunt-endpoint, `gnoc chat --endpoint`, `gnoc code --endpoint`). It is not a model
+    tool, and SCOPE.txt/ENDPOINT.json stay in _GATE_OWNED, so the agent cannot write its own scope.
+  * one exact host. `=host` means the host itself; subdomains are NOT in scope.
+  * the safety floor is unchanged and checked here too: internal / private / loopback addresses,
+    IP literals, third-party platform hosts, public suffixes, placeholder domains, credentials in
+    the URL and NOSCOPE.txt rows are refused before any file is written.
+  * a host that already belongs to an intaken program is not re-minted: the real program is
+    returned, so the endpoint hunt can never shadow a program's own scope.
+
+CLI: python3 scripts/gnoc_endpoint.py status|list|add <url>|revoke <handle>
+"""
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+from urllib.parse import urlsplit, urlunsplit
+
+# The workspace root. GNOC_WORKSPACE is the switch the rest of gnoc reads (`gnoc` and gnoc_agent both honour
+# it), so an alternate install must not have its engagements minted into the real tree; GNOC_WS stays for the
+# older test harnesses. Callers inside the agent pass the facade's WS explicitly anyway.
+WS = os.path.abspath(os.environ.get("GNOC_WORKSPACE") or os.environ.get("GNOC_WS")
+                     or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+PREFIX = "endpoint-"
+META = "ENDPOINT.json"
+SCOPE = "SCOPE.txt"
+NOSCOPE = "NOSCOPE.txt"
+PROGRAM = "PROGRAM.md"
+
+MAX_URLS = 8            # one typed line never mints an unbounded arcade of engagements
+HISTORY_MAX = 20        # consent lines kept per engagement
+
+# A line is an endpoint HUNT ORDER only when it both names an endpoint and says what to do with it.
+# "what does https://x/y return?" is a question, "the docs live at https://x" is a sentence: neither
+# mints scope. `gnoc chat --endpoint` / `/endpoint` bypass this and are explicit by construction.
+_HUNT_WORD = re.compile(r"(?i)(?<![\w-])(auto[- ]?hunt|live[- ]?hunt|hunt|probe|probes|probing|fuzz|"
+                        r"attack|pentest|pen-test|test|testing|check|scan|recon|look\s+at|go\s+after|"
+                        r"poke|assess|try)(?![\w-])")
+_NEGATED = re.compile(r"(?i)\b(don'?t|do\s+not|never|not\s+authori[sz]ed|unauthori[sz]ed|"
+                      r"out[\s_-]*of[\s_-]*scope|not\s+in\s+scope|forbidden|no\s+testing)\b")
+
+_URL = re.compile(r"https?://[^\s<>'\"`)\]]+", re.I)
+# a bare host with an optional path: only accepted in an ORDER shape ("hunt acme.test/x"), never
+# scraped out of prose, because "acme.test" in a sentence is a mention, not an instruction.
+_HOSTISH = re.compile(r"(?<![\w@.-])((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24})"
+                      r"(?::\d{1,5})?(/[^\s'\"`<>)\]]*)?")
+_ORDER = re.compile(r"(?i)^\s*(?:(?:ok(?:ay)?|cool|nice|great|thanks?|please|go|yes|now|then)[\s,.!;:-]+)*"
+                    r"(?:auto[- ]?hunt|live[- ]?hunt|hunt|probe|fuzz|attack|pentest|pen-test|test|check|scan|"
+                    r"recon|look\s+at|go\s+after|poke|assess|try)\b\s+(.+)$")
+
+# A raw request pasted out of Burp / a proxy: the request line plus the Host header are enough.
+_RAW_REQ = re.compile(r"(?m)^\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)\s+HTTP/[\d.]+\s*$")
+_HOST_HDR = re.compile(r"(?im)^\s*Host\s*:\s*([A-Za-z0-9][A-Za-z0-9.-]*)(?::\d{1,5})?\s*$")
+
+_PLACEHOLDERS = {"example.com", "example.org", "example.net", "example.edu", "domain.com",
+                 "yourdomain.com", "your-domain.com", "target.com", "acme.test",
+                 "mycompany.com", "app.example.com", "website.com", "test.com", "foo.com", "bar.com"}
+_INTERNAL_SUFFIX = (".localhost", ".local", ".internal", ".lan", ".home.arpa", ".in-addr.arpa")
+
+_HANDLE_OK = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")
+
+
+try:  # one scope parser for the whole workspace (host normalisation + the third-party platform list)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from bbtools import lib_scope as _lib_scope  # noqa: E402
+except Exception:  # noqa: BLE001 - a public install still mints; the floors below fall back to local copies
+    _lib_scope = None
+
+
+# ------------------------------------------------------------------ host / URL handling
+def extract_host(url_or_host: str) -> str:
+    """The host, through lib_scope when it is there (one normalisation for every gate)."""
+    if _lib_scope is not None:
+        return _lib_scope.extract_host(url_or_host or "")
+    s = (url_or_host or "").strip()
+    if re.search(r"[\s\x00-\x1f\x7f]", s):
+        return ""
+    if "://" not in s:
+        s = s if s.startswith("//") else "//" + s
+    try:
+        netloc = urlsplit(s).netloc
+    except ValueError:
+        return ""
+    if "@" in netloc:
+        netloc = netloc.rsplit("@", 1)[1]
+    h = netloc.split(":")[0].rstrip(".").lower()
+    return h if re.fullmatch(r"[a-z0-9_.-]+", h) else ""
+
+
+def _host_floor(host: str) -> str:
+    """Why this host can never be an endpoint engagement ('' = it can). The safety floor, unchanged:
+    it is checked BEFORE a file is written, so an engagement that exists is always a usable one."""
+    h = (host or "").lower().rstrip(".")
+    if not h:
+        return "that is not a host (no hostname in the URL)"
+    # local/ LAN names BEFORE the placeholder list: "localhost" is this machine, and saying
+    # "placeholder" about it would send the operator looking for the wrong problem
+    if h in ("localhost", "localhost.localdomain") or h.endswith(_INTERNAL_SUFFIX):
+        return f"{h} is this machine or a local/LAN name, never an internet endpoint"
+    if h in _PLACEHOLDERS or h.endswith(tuple("." + p for p in _PLACEHOLDERS if "." in p)):
+        return f"{h} is a placeholder/documentation host, not a target"
+    try:
+        ip = ipaddress.ip_address(h.strip("[]"))
+    except ValueError:
+        ip = None
+    if ip is not None:
+        return f"{h} is an IP literal: an endpoint hunt names a host, and internal addresses are never one"
+    if "." not in h:
+        return f"{h} is not a hostname (no dot)"
+    if h.rsplit(".", 1)[-1] in _PUBLIC_SUFFIX_LOCAL:
+        return f"{h} is a public suffix, not a host"
+    if _lib_scope is not None and _lib_scope.THIRD_PARTY.search(h):
+        return (f"{h} is a third-party platform/infrastructure host (code hosting, CDN, the bounty "
+                f"platform itself): it is never a target's asset")
+    return ""
+
+
+_PUBLIC_SUFFIX_LOCAL = {"app.example.com", "com.au", "com.co", "com.mx", "co.jp", "co.nz", "com.br", "co.in",
+                        "com.sg", "com.hk", "co.za", "com.tr", "gov.uk", "org.uk", "net.au", "org.au",
+                        "co.kr", "com.cn", "co.id", "com.ph", "com.my", "co.th", "com.tw", "ne.jp",
+                        "or.jp"}
+
+
+def _clean_url(raw: str) -> str:
+    """A URL (or bare host[:port][/path]) as an absolute http(s) URL, without the decoration a paste
+    carries (trailing punctuation, quotes)."""
+    s = str(raw or "").strip().strip("<>\"'`,;")
+    s = s.rstrip(").,;:!?")          # "https://x/y)." at the end of a sentence
+    if not s:
+        return ""
+    if "://" not in s:
+        s = "https://" + s.lstrip("/")
+    return s
+
+
+def _slug(host: str) -> str:
+    """The engagement handle for a host: `endpoint-api.example.com`. A very long host is shortened
+    with a digest suffix (the handle stays a valid `targets/` name and an obvious endpoint one)."""
+    h = re.sub(r"[^a-z0-9.-]+", "-", (host or "").lower()).strip("-.")
+    if not h:
+        return ""
+    handle = PREFIX + h
+    if len(handle) > 80:
+        handle = PREFIX + h[:60].rstrip("-.") + "-" + hashlib.sha1(h.encode("utf-8")).hexdigest()[:8]
+    return handle if _HANDLE_OK.match(handle) else ""
+
+
+def is_endpoint_handle(handle: str) -> bool:
+    return bool(handle) and str(handle).startswith(PREFIX)
+
+
+def _profile_dir(handle: str, ws: str) -> str:
+    return os.path.join(ws, "targets", handle)
+
+
+# ------------------------------------------------------------------ parsing the operator's line
+def raw_request_endpoint(text: str) -> dict | None:
+    """The endpoint of a pasted raw HTTP request (request line + Host header), or None."""
+    m, h = _RAW_REQ.search(text or ""), _HOST_HDR.search(text or "")
+    if not m or not h:
+        return None
+    host = h.group(1).lower().rstrip(".")
+    path = m.group(2) if m.group(2).startswith("/") else "/" + m.group(2)
+    return {"host": host, "url": "https://" + host + path, "path": path}
+
+
+def endpoints(text: str, limit: int = MAX_URLS) -> list[dict]:
+    """Every endpoint a line names, in order, de-duplicated by host+path. A URL is taken anywhere in
+    the line; a bare host only when the line is shaped as an order ("hunt acme.test/x")."""
+    out, seen = [], set()
+
+    def add(host, url, path):
+        host = (host or "").lower().rstrip(".")
+        if not host or (host, path) in seen:
+            return
+        seen.add((host, path))
+        out.append({"host": host, "url": url, "path": path})
+
+    raw = raw_request_endpoint(text or "")
+    if raw:
+        add(raw["host"], raw["url"], raw["path"])
+    for u in _URL.findall(text or ""):
+        u = _clean_url(u)
+        if not u:
+            continue
+        try:
+            parts = urlsplit(u)
+        except ValueError:
+            continue
+        host = extract_host(u)
+        path = parts.path or "/"
+        if host:
+            add(host, u, path)
+    if not out:
+        m = _ORDER.match((text or "").strip())
+        if m:
+            for hm in _HOSTISH.finditer(m.group(1)):
+                host = hm.group(1).lower()
+                path = hm.group(2) or "/"
+                add(host, "https://" + host + path, path)
+    return out[:limit]
+
+
+def is_hunt_order(text: str) -> bool:
+    """Is this typed line an order to work an endpoint (rather than a question or a mention)?
+
+    Three shapes mint: a hunt verb plus an endpoint ("hunt https://host/path", "test this ... for
+    IDOR"), a line shaped as an order with a bare host ("probe host/login"), and a raw request
+    pasted out of a proxy (request line + Host header) - that paste IS the instruction, even with
+    no verb in front of it.
+    """
+    line = (text or "").strip()
+    if not line or line.startswith("/") or "?" in line.rstrip()[-1:]:
+        return False
+    if _NEGATED.search(line):
+        return False
+    if not endpoints(line):
+        return False
+    if raw_request_endpoint(line):
+        return True
+    return bool(_HUNT_WORD.search(line[:120]) or _ORDER.match(line))
+
+
+def wants_loop(text: str) -> bool:
+    """A line that starts with hunt/live hunt/auto hunt runs the continuous loop, exactly as
+    `hunt <program>` does; any other order mints the scope and leaves the turn interactive."""
+    m = _ORDER.match((text or "").strip())
+    if not m:
+        return False
+    return bool(re.match(r"(?i)^\s*(?:(?:ok(?:ay)?|cool|nice|great|thanks?|please|go|yes|now|then)[\s,.!;:-]+)*"
+                         r"(?:auto[- ]?hunt|live[- ]?hunt|hunt)\b", (text or "").strip()))
+
+
+# ------------------------------------------------------------------ writing / reading the engagement
+def _atomic_write(path: str, text: str) -> None:
+    """Private (0600 in a 0700 folder) and race-free (one tmp file per writer)."""
+    d = os.path.dirname(path)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
+    fd, tmp = tempfile.mkstemp(dir=d, prefix="." + os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def profile(handle: str, ws: str | None = None) -> dict | None:
+    """The ENDPOINT.json of an endpoint engagement, or None for a program / anything else."""
+    ws = ws or WS
+    if not is_endpoint_handle(handle) or not _HANDLE_OK.match(str(handle) or ""):
+        return None
+    path = os.path.join(_profile_dir(handle, ws), META)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("kind") != "endpoint":
+        return None
+    data["program"] = handle
+    return data
+
+
+def is_profile(handle: str, ws: str | None = None) -> bool:
+    return profile(handle, ws) is not None
+
+
+def for_host(host: str, ws: str | None = None) -> str:
+    """The endpoint engagement whose EXACT host this is (and that still covers it), else ''."""
+    ws = ws or WS
+    h = (host or "").lower().rstrip(".")
+    if not h:
+        return ""
+    handle = _slug(h)
+    data = profile(handle, ws) if handle else None
+    if not data or data.get("revoked"):
+        return ""
+    return handle if str(data.get("host") or "").lower() == h else ""
+
+
+def scope_hosts(handle: str, ws: str | None = None) -> list[str]:
+    data = profile(handle, ws)
+    return [str(data.get("host") or "")] if data and data.get("host") else []
+
+
+def near_miss(host: str, ws: str | None = None) -> tuple[str, str]:
+    """(handle, engagement host) when `host` is a SUBDOMAIN of a live engagement, else ("", "").
+
+    For the refusal message only - it never grants anything. Without it, probing www.api.acme.test
+    while endpoint-api.acme.test is in scope said "no program named", which reads as a bug in the
+    tool rather than "your engagement covers that host exactly".
+    """
+    ws = ws or WS
+    h = (host or "").lower().rstrip(".")
+    if not h:
+        return "", ""
+    for data in all_profiles(ws):
+        eng = str(data.get("host") or "").lower()
+        if eng and not data.get("revoked") and h.endswith("." + eng):
+            return str(data.get("program") or ""), eng
+    return "", ""
+
+
+def program_for_host(host: str, ws: str | None = None) -> str:
+    """An already-intaken program whose SCOPE.txt covers this host ('' when none does). Endpoint
+    engagements are never returned here: this is for the real programs only."""
+    ws = ws or WS
+    h = (host or "").lower().rstrip(".")
+    if not h:
+        return ""
+    try:
+        names = sorted(os.listdir(os.path.join(ws, "targets")))
+    except OSError:
+        return ""
+    for name in names:
+        if is_endpoint_handle(name) or name.startswith("_"):
+            continue
+        scope = os.path.join(ws, "targets", name, SCOPE)
+        if not os.path.isfile(scope):
+            continue
+        try:
+            if _lib_scope is not None:
+                if _lib_scope.host_in_scope(h, scope):
+                    return name
+            else:
+                with open(scope, encoding="utf-8", errors="replace") as fh:
+                    if re.search(r"(?i)(?<![\w.-])" + re.escape(h) + r"\b", fh.read()):
+                        return name
+        except Exception:  # noqa: BLE001 - one unreadable program must not break the mint
+            continue
+    return ""
+
+
+def _scope_txt(handle: str, host: str, seed: str, line: str, source: str) -> str:
+    return (f"# endpoint hunt {handle} - minted from an operator instruction ({source})\n"
+            f"# {_now()}: {str(line or '').strip()[:300]}\n"
+            f"# EXACT host only: this engagement covers {host} itself, not its subdomains and nothing else.\n"
+            f"={host}\n")
+
+
+def _program_md(handle: str, host: str, seed: str, line: str, source: str) -> str:
+    # No scanner-ban / agent-ban language here on purpose: this engagement was authorized by the
+    # operator for his own testing, and lib_policy must read it as a normal, usable target.
+    return (f"# endpoint hunt: {host}\n\n"
+            f"Engagement: `{handle}`\n"
+            f"Authorized by: the operator, in {source}, {_now()}\n"
+            f"Seed endpoint: {seed}\n\n"
+            f"The instruction as typed (verbatim):\n\n"
+            f"> {str(line or '').strip()[:2000]}\n\n"
+            f"In scope: `{host}` only - one exact host. Subdomains of it are NOT in scope, and no other\n"
+            f"asset of any kind is. Every probe still goes through the normal gate, capture, rate and\n"
+            f"approval path (`http_request`, `probe_matrix`, `sweep`, `browser`).\n\n"
+            f"Nothing is filed from here: this engagement has no bug bounty program behind it, so a\n"
+            f"confirmed bug is written up for the operator by hand, not submitted to a platform.\n")
+
+
+def authorize(url_or_line: str, line: str = "", source: str = "chat", ws: str | None = None) -> dict:
+    """Mint (or refresh) the endpoint engagement for ONE operator-named endpoint.
+
+    Returns {"ok": True, "program": handle, "host": ..., "seed": ..., "existing": bool} or
+    {"ok": False, "reason": ...}. Never writes anything for a refusal, and never widens a real
+    program: a host that an intaken program already covers comes back as that program.
+    """
+    ws = ws or WS
+    seed = _clean_url(url_or_line)
+    if not seed:
+        return {"ok": False, "reason": "no endpoint given (usage: /endpoint https://host/path)"}
+    try:
+        parts = urlsplit(seed)
+    except ValueError:
+        return {"ok": False, "reason": f"{str(url_or_line)[:80]!r} is not a URL"}
+    if parts.scheme.lower() not in ("http", "https"):
+        return {"ok": False, "reason": f"{parts.scheme or 'that'} is not http(s): an endpoint hunt speaks HTTP"}
+    if parts.username or parts.password:
+        return {"ok": False, "reason": "the URL carries credentials: a scope file never holds a secret"}
+    host = extract_host(seed)
+    why = _host_floor(host)
+    if why:
+        return {"ok": False, "reason": why, "host": host}
+    seed = urlunsplit((parts.scheme, parts.netloc, parts.path or "/", parts.query, parts.fragment))
+    path = parts.path or "/"
+
+    real = program_for_host(host, ws)
+    if real:
+        # The host is somebody's real program: use it, exactly as before. An endpoint engagement
+        # must never shadow or widen a program's own scope file.
+        return {"ok": True, "program": real, "host": host, "seed": seed, "existing": True,
+                "reason": f"{host} is already in scope for {real}"}
+
+    handle = _slug(host)
+    if not handle:
+        return {"ok": False, "reason": f"{host} cannot be turned into a program handle"}
+    pdir = _profile_dir(handle, ws)
+    old = profile(handle, ws) or {}
+    if old.get("revoked"):
+        return {"ok": False, "reason": (f"{handle} was revoked and stays revoked; name the endpoint in a "
+                                        f"fresh engagement (gnoc endpoint add <url>) if it is authorized again")}
+    noscope = os.path.join(pdir, NOSCOPE)
+    if os.path.isfile(noscope):
+        try:
+            with open(noscope, encoding="utf-8", errors="replace") as fh:
+                if re.search(r"(?i)(?<![\w.-])" + re.escape(host) + r"\b", fh.read()):
+                    return {"ok": False, "reason": f"{host} is listed OUT of scope in {noscope}"}
+        except OSError:
+            pass
+    consent = {"source": source, "at": _now(), "line": str(line or url_or_line).strip()[:2000],
+               "sha256": hashlib.sha256(str(line or url_or_line).encode("utf-8", "replace")).hexdigest()}
+    history = list(old.get("history") or [])
+    history.append({"at": consent["at"], "source": source, "seed": seed,
+                    "line": consent["line"][:300]})
+    data = {
+        "kind": "endpoint", "handle": handle, "host": host, "seed": seed, "path": path,
+        "created": old.get("created") or consent["at"], "updated": consent["at"],
+        "consent": consent, "history": history[-HISTORY_MAX:], "revoked": "",
+    }
+    _atomic_write(os.path.join(pdir, SCOPE), _scope_txt(handle, host, seed, line or url_or_line, source))
+    _atomic_write(os.path.join(pdir, PROGRAM), _program_md(handle, host, seed, line or url_or_line, source))
+    _atomic_write(os.path.join(pdir, META), json.dumps(data, indent=2, sort_keys=True) + "\n")
+    return {"ok": True, "program": handle, "host": host, "seed": seed, "path": path,
+            "existing": bool(old), "reason": ""}
+
+
+def refresh_seed(handle: str, seed: str, ws: str | None = None) -> dict:
+    """Point an existing engagement at a new endpoint on the SAME host (no widening)."""
+    data = profile(handle, ws)
+    if not data:
+        return {"ok": False, "reason": f"{handle} is not an endpoint engagement"}
+    host = extract_host(seed)
+    if host and host != str(data.get("host") or "").lower():
+        return {"ok": False, "reason": f"{seed} is not on {handle}'s host ({data.get('host')})"}
+    return authorize(seed, line=f"re-seed {handle}", source="chat", ws=ws)
+
+
+def revoke(handle: str, ws: str | None = None, why: str = "") -> bool:
+    """Take the scope away: an empty SCOPE.txt means no host passes the gate for this handle."""
+    ws = ws or WS
+    data = profile(handle, ws)
+    if not data:
+        return False
+    pdir = _profile_dir(handle, ws)
+    _atomic_write(os.path.join(pdir, SCOPE),
+                  f"# {handle}: REVOKED ({why or 'revoked'}).\n"
+                  f"# No host is in scope. Mint it again (gnoc endpoint add <url>) if it is authorized.\n")
+    data.update(revoked=why or "revoked", revoked_at=_now())
+    data.pop("program", None)
+    _atomic_write(os.path.join(pdir, META), json.dumps(data, indent=2, sort_keys=True) + "\n")
+    return True
+
+
+def all_profiles(ws: str | None = None) -> list[dict]:
+    ws = ws or WS
+    out = []
+    try:
+        names = sorted(os.listdir(os.path.join(ws, "targets")))
+    except OSError:
+        return out
+    for name in names:
+        data = profile(name, ws)
+        if data:
+            out.append(data)
+    return out
+
+
+def summary(handle: str, ws: str | None = None) -> str:
+    data = profile(handle, ws)
+    if not data:
+        return f"{handle}: not an endpoint engagement"
+    n = len(data.get("history") or [])
+    lines = [
+        f"endpoint hunt {handle}",
+        f"  host: {data.get('host')}  (EXACT host only - no subdomains, no other asset)",
+        f"  seed: {data.get('seed')}",
+        f"  authorized: {data.get('created')} from {(data.get('consent') or {}).get('source') or '?'}"
+        f"  ({n} instruction(s) on record)",
+        f"  profile: targets/{handle}/ (SCOPE.txt, PROGRAM.md, ENDPOINT.json)",
+    ]
+    if data.get("revoked"):
+        lines.append(f"  REVOKED: {data.get('revoked')} - no host passes the gate")
+    lines.append("  probes go through http_request / probe_matrix / sweep / browser with "
+                 f"program={handle!r}")
+    lines.append("  no bug bounty program behind it: nothing is filed from here")
+    return "\n".join(lines)
+
+
+def _main(argv: list[str]) -> int:
+    action = (argv[0] if argv else "status").lower()
+    rest = argv[1:]
+    if action in ("status", "list"):
+        rows = all_profiles()
+        if not rows:
+            print("  no endpoint hunts yet (gnoc endpoint add https://host/path)")
+            return 0
+        for row in rows:
+            print(summary(row["program"]))
+            print()
+        return 0
+    if action in ("add", "hunt", "new"):
+        if not rest:
+            print("usage: gnoc endpoint add <url>")
+            return 2
+        got = authorize(rest[0], line=" ".join(rest), source="cli")
+        if not got.get("ok"):
+            print(f"refused: {got.get('reason')}")
+            return 1
+        print(summary(got["program"]))
+        return 0
+    if action in ("revoke", "rm", "remove"):
+        if not rest:
+            print("usage: gnoc endpoint revoke <handle>")
+            return 2
+        ok = revoke(rest[0], why=" ".join(rest[1:]) or "revoked by the operator")
+        print(("revoked " + rest[0]) if ok else f"{rest[0]} is not an endpoint engagement")
+        return 0 if ok else 1
+    print("usage: gnoc_endpoint.py status|list|add <url>|revoke <handle>")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main(sys.argv[1:]))

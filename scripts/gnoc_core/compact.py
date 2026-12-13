@@ -140,6 +140,34 @@ def _merge_notes(old, lines, head=None):
     return NOTES_TAG + "\n" + ((make_head(head) + "\n") if head else "") + "\n".join(body)
 
 
+# A test run's failures, line by line: which test (unittest "ERROR: test_x (...)", pytest "FAILED a.py::test_x - ..."),
+# what was raised ("ValueError: Amount must be positive", pytest "E   assert ..."), and the totals.
+_FAILURE_LINE = re.compile(
+    r"^(?:(?:ERROR|FAIL): \w.*|FAILED \S+.*|E {2,}\S.*|[A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt):? .*"
+    r"|[A-Za-z_][\w.]*(?:Error|Exception)$|(?:Ran \d+ tests?|FAILED \(|=+ .*\b(?:failed|passed|error)).*)$")
+
+
+def _failures(c, room):
+    """The failure lines of a test run, at most `room` characters; "" when it is not one. Trimming kept only the
+    head, so after one edit the run that explained the failures showed its first traceback and nothing else: the
+    root cause of three of them ("ValueError: Amount must be positive") was in the part cut away, and the lead
+    edited the same three tests round after round (gnoc code long-horizon drive 2026-12-12, L3)."""
+    if "Traceback" not in c and "FAILED" not in c and "\nFAIL: " not in c:
+        return ""
+    out, seen = [], set()
+    for ln in c.splitlines():
+        ln = ln.rstrip()
+        if ln and ln not in seen and _FAILURE_LINE.match(ln.strip()):
+            seen.add(ln)
+            out.append(ln.strip()[:200])
+    text = ""
+    for ln in out:
+        if len(text) + len(ln) + 1 > room:
+            break
+        text += ln + "\n"
+    return text.rstrip()
+
+
 def _trim_tool(m, cap, tag, hunt=True):
     (
         _paths,
@@ -149,7 +177,9 @@ def _trim_tool(m, cap, tag, hunt=True):
     c = m.get("content") or ""
     if len(c) > cap and "tool output trimmed]" not in c:
         keep = _paths(c, hunt)
-        m["content"] = c[:cap] + f"\n[{tag}]" + (("\nfiles: " + ", ".join(keep[:8])) if keep else "")
+        fails = _failures(c[cap:], max(400, cap // 2))   # what the cut part said failed, and why
+        m["content"] = (c[:cap] + f"\n[{tag}]" + (("\nfailures in the part cut away:\n" + fails) if fails else "")
+                        + (("\nfiles: " + ", ".join(keep[:8])) if keep else ""))
         _llmwire.WINDOW_CUTS[0] += 1   # a whole-file read in it is no longer on screen (read_file checks this)
 
 

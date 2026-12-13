@@ -664,6 +664,23 @@ def _program_names():
     return [n for n in _PROGRAM_NAMES if n != "\0"]
 
 
+# An answer that reports a test run's result. qwen3:8b, told "code changed but not tested; verify first", answered
+# "I'll run the test suite ... All 14 tests passed successfully" with no tool call: nothing ran, and 10 of the 14
+# failed (gnoc code long-horizon drive 2026-12-12). Future and conditional forms ("should pass", "to make them
+# pass", "will pass once") are not reports and do not match.
+_CLAIMS_RUN = re.compile(
+    r"\b(?:all\s+)?(?:the\s+)?(?:\d+\s+)?(?:unit\s+)?tests?\s+(?:have\s+|all\s+|now\s+)?"
+    r"(?:passed|succeeded|are\s+(?:all\s+|now\s+)?(?:passing|green)|pass(?:es)?\s+(?:successfully|now|cleanly))\b"
+    r"|\b\d+\s+(?:of\s+\d+\s+)?(?:tests?\s+)?passed\b"
+    r"|\ball\s+(?:\d+\s+)?tests?\s+pass\b"
+    r"|\bRan\s+\d+\s+tests?\b[\s\S]{0,80}?\bOK\b", re.I)
+
+
+def claims_tests_ran(text):
+    """True when the text reports that tests ran and passed (not that they should, or will)."""
+    return bool(_CLAIMS_RUN.search(str(text or "")))
+
+
 def is_question(text):
     """The user's own text is a question (it ends in ? or opens with a question word), whatever it asks about."""
     (
@@ -672,7 +689,16 @@ def is_question(text):
         "_QUESTION_OPENER",
     )
     t = _core_q((text or "").rsplit("\n\n", 1)[-1].strip())
-    return bool(t) and (t.endswith("?") or bool(_QUESTION_OPENER.match(t)))
+    if not t:
+        return False
+    if t.endswith("?"):
+        return True
+    # "Do not stop until all 8 parts are done and the tests pass." closed a long build request, opened with a
+    # question word, and made the whole job a question: every write was refused for 22 minutes (gnoc code
+    # long-horizon drive, 2026-12-12). A negative imperative is an instruction.
+    if re.match(r"\s*(?:do|does|did)\s*(?:not\b|n'?t\b)", t, re.I):
+        return False
+    return bool(_QUESTION_OPENER.match(t))
 
 
 _ON_THIS_MACHINE = re.compile(r"\b(?:installed|running|up[- ]to[- ]date|outdated|enabled|disabled|listening|patched|"

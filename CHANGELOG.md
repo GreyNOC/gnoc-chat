@@ -5,31 +5,61 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
-### Long goals keep working instead of looping
+### A trimmed test run still says what failed
 
-- "continue", "keep going" or "resume" while your chat has a live goal now runs the goal straight away. Before, it
-  went to the model as a message, and a local model set the same goal again and asked what you thought.
-- The goal loop notices a reply that repeats the previous one, and a reply that only asks you a question. The
-  model is told to act. If it does it again, the goal hands back to you (for a question, as waiting on your
-  answer). Three turns with no tool call and no progress hand back; it used to be six.
-- A goal whose turns call tools but never record anything is asked every 8 turns to note what it found and close
-  milestones, and hands back after 16. Before, it could run with no limit.
-- A new goal with no milestones is asked to break itself into 3 to 7 before its first step, so its progress shows.
+- To keep a long turn inside the model's window, older tool output is cut to its first lines. For a test run that
+  kept the first traceback and dropped the rest, so after one edit the model could no longer see why the other
+  tests failed and went round the same fixes. The cut now keeps a short list of what failed in the part removed:
+  each failing test, the error it raised, and the totals (unittest and pytest).
 
-### macOS and Windows
+### A turn cut off by a restart keeps its work
 
-- On macOS, grep with context lines could show the body of a key file (BSD grep reads `-Z` as "decompress", so
-  the secrets filter never saw the file names), and `apply_patch` could patch a protected hook (BSD patch names
-  files in words the check did not read). Both now hold on every system; a patch whose files cannot be read is
-  refused.
-- On macOS the scope gate no longer blocks a command that only names an email address, vulnwatch compares
-  versions without dpkg (it reported nothing there), job health sees a running worker, and launching in `/etc`
-  opens in your home folder as on Linux.
-- On native Windows a check of a standalone web page no longer hangs, and the defender's command timeout ends
-  even when a child keeps the output open.
-- `run_tests` with a name filter on Node 23+ no longer reads "nothing matched" as a pass.
-- The engine, the gnoc gui window and the desktop traffic proxy start listening at once: they asked reverse DNS
-  for 127.0.0.1 first, which took about 30 s on a Mac whose resolver does not answer it.
+- The conversation was saved only when a turn ended, so a restart, a crash or a power cut in the middle of a long
+  job lost the request and every step done so far: "continue" then reached a chat that had never seen the job.
+  The turn is now saved as it starts and after each step's tools have run, so a new process picks it up where it
+  stopped. Calls still waiting on a result are saved as interrupted, the same as at the end of a cut-off turn.
+
+### "Let me know when you're ready" no longer ends the work
+
+- Asked to finish the job, a model listed the fixes it would make and ended "Let me know when you're ready to
+  address these!". gnoc read that as a question waiting on you, so the turn ended with nothing changed. Offering
+  to start (or proceed with, implement, apply, fix) the work you asked for is not a question now: gnoc sends it back
+  to carry out its plan. Real questions ("which option do you prefer?") still wait on you.
+
+### No "fix it" after its tools were taken away
+
+- Once a turn has switched its editing tools off (after three refused calls, or a run-only request), gnoc no
+  longer sends it back to fix failing tests, verify its change, or run tests it claimed: it could only describe
+  what it would do. The answer stands, and the "unverified" line says what is unchecked.
+
+### An edit that defines a function a second time is refused
+
+- edit_file refuses an edit to Python code that would define a function, method or class a second time in the same
+  scope, and changes nothing: Python keeps only the last one, so the first silently stops existing. In a long build
+  qwen3:8b replaced one method after another with "itself plus transfer()", and the file ended with seven copies of
+  transfer. Property setters and deleters, @overload and @register are still fine, and so is a name in another
+  class. Test files keep the note they had.
+
+### Test results nobody ran are not passed on
+
+- An answer that reports test results ("All 14 tests passed successfully") when nothing has run since the code
+  last changed is sent back once to run them. If it says so again, the answer ends with a note that no run produced
+  those results. In a long build, qwen3:8b was told to verify its work and answered with a test run it never made;
+  10 of its 14 tests were failing.
+
+### Reasoning that runs on is cut short
+
+- A model step that reasons past about 3,000 tokens without saying anything or calling a tool is now cut, asked
+  again at once, and the rest of the turn thinks less, the same as reasoning stuck on one sentence. In a long build
+  qwen3:8b reasoned about 12,000 tokens three times, 5 to 7 minutes each, until its context was full. Set
+  `GNOC_THINK_BUDGET` (characters) to change the limit.
+
+### A build request no longer reads as a question
+
+- A long request that ended "Do not stop until all 8 parts are done and the tests pass." was read as a question
+  ("Do ..." opens one), so gnoc refused every file change and command and answered with snippets instead. A
+  closing "Do not ..." or "Don't ..." is an instruction now, and a sentence that opens "Build a ...", "Create
+  the ...", "Set up a ..." always asks for a change.
 
 ### Hunt loop watchers in one place
 

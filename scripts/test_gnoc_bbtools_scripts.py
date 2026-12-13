@@ -28,11 +28,6 @@ class BbtoolsSelfTests(unittest.TestCase):
             with self.subTest(script=os.path.basename(path)):
                 r = subprocess.run([sys.executable, path], cwd=WS, capture_output=True, text=True, timeout=300,
                                    stdin=subprocess.DEVNULL)
-                tail = (r.stderr or "").strip().splitlines()[-1:] or [""]
-                if r.returncode and tail[0].startswith("unittest.case.SkipTest: "):
-                    # a script that cannot run here says so at import (macOS loopback answers only 127.0.0.1):
-                    # that is a skip, as it would be under unittest, not a failure
-                    self.skipTest(tail[0].split(": ", 1)[1])
                 self.assertEqual(r.returncode, 0, f"{os.path.basename(path)} failed:\n{(r.stdout + r.stderr)[-3000:]}")
 
 

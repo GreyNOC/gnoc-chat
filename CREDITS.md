@@ -46,9 +46,6 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
   a step, and an empty web search that says why.
 - Web search loops (`claude/web-tool-loops`, 2026-12-11): one run per identical web call in a turn, no more
   searching after a refused search, and Wikipedia and SearXNG fallbacks. See `docs/plans/web-tool-loops.md`.
-- Long goals (`claude/long-goals`, 2026-12-12): continue runs the goal, repeated or question-only replies and idle
-  turns hand back sooner, a limit for busy turns that record nothing, and milestones asked for up front. See
-  `docs/plans/long-goals-20261212.md`.
 
 - Compute nodes (`compute-nodes`, 2026-12-08): private-LAN discovery, validated node registry, one-paste
   engine/GPU bootstrap, model-role offload and fan-out slots. See `docs/plans/compute-nodes.md` and
@@ -72,8 +69,6 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
 - Computer use and filesystem (`feat/computer-fs-20261211`, 2026-12-11): `make_dir`, desktop availability in
   code-repo turns and on Windows/WSL, look-before-act screen control, safer probe/PNG errors, and private
   computer-action logs. See `docs/plans/computer-fs-20261211.md`.
-- macOS and Windows test runs (`claude/macos-windows-tests`, 2026-12-12): the platform bugs the advisory
-  macOS and Windows jobs found, and the suite's Linux assumptions. See `docs/plans/macos-windows-tests.md`.
 - File operations and desktop launch (`feat/fs-ops-20261211`, 2026-12-11): `file_op` copy/move, desktop
   `action=open`, and a fresh-screenshot re-check before clicking. See `docs/plans/fs-ops-20261211.md`.
 - Model repair (`feat/model-repair`, 2026-12-12): the engine names a model whose files were deleted or damaged
@@ -86,6 +81,10 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
   `hypothesize` tournament no longer leaves the phase asking for another. See `docs/plans/hunt-stuck-loops.md`.
 - Hunt watch refactor (`main`, 2026-12-12): the hunt loop's per-turn checks moved into `gnoc_hunt_watch`,
   fixing overwritten nudges and counts that leaked into later chats. See `docs/plans/hunt-watch.md`.
+- Long-horizon drive fixes (`main`, 2026-12-12): found driving an 8-part build through gnoc code. A build request is no
+  longer read as a question, runaway reasoning is cut short, test results nobody ran are sent back, a duplicate
+  definition is refused, no "fix it" once the tools are off, "let me know when ready" no longer ends the work, a
+  turn is saved as it runs so a restart keeps it, and a trimmed test run keeps what failed.
 - Identity exposure audit (`main`, 2026-12-11): written in a deepcode session; Claude reviewed it, added the
   missing `/privacy` hold on its three lookups, and ported it.
 - LAN device inventory (`main`, 2026-12-10): written in a deepcode session; Claude reviewed it against the safety

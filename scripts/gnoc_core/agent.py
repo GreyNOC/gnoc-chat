@@ -45,6 +45,13 @@ def _asks_him(answer):
                                    r"prefer|keep|close|remove|disable|stop|delete|choose|pick)\b", ln) for ln in lines[:3]):
         return True
     tail = " ".join(lines[-2:]).lower()
+    # "Let me know when you're ready to address these!" after a list of fixes it had not made, in answer to "finish
+    # them and run the tests": not a question, the work put off, and the plan push stood down for it (gnoc code
+    # long-horizon drive 2026-12-12). Offering to start the work it was asked for does not wait on him.
+    if re.search(r"let me know (?:when you(?:'re| are) ready|if you(?:'d| would) like me to|if you want me to|"
+                 r"(?:if|when) (?:i should|to))\b[^.?!]{0,30}\b(?:proceed|go ahead|implement|apply|fix|address|"
+                 r"make (?:these|the|those) changes|start|continue|carry (?:them|it|this|these) out)\b", tail):
+        return False
     # "Just tell me what kind of wave scene you'd like, and I'll generate it" (video request, image drive batch 4):
     # an offer of choices waits on him, so the explained-instead-of-acting nudge must not draw one for him
     return bool(re.search(r"(?:please (?:answer|let me know|tell me|reply)|once you (?:answer|tell|reply|let me know|"
@@ -393,7 +400,8 @@ class Agent:
             _atomic_json(_session_path(sid), {"history": history, "title": _title_of(history),
                                               "program": self.s.get("program"), "updated": when})
 
-    def save(self):
+    def save(self, history=None):
+        """Save the settings and the conversation. `history` saves that in place of the live one (see _checkpoint)."""
         (
             PER_CHAT, SESSIONS_DIR, _atomic_json, _now, _origin, _session_path, _title_of,
             os, session_file,
@@ -403,13 +411,14 @@ class Agent:
         )
         settings = {k: v for k, v in self.s.items() if k not in PER_CHAT}
         _atomic_json(session_file(), settings)
-        if self.s["history"]:
+        live = self.s["history"] if history is None else history
+        if live:
             os.makedirs(SESSIONS_DIR, exist_ok=True)
             # A transcript quotes whatever the chat carried, including a credential GreyNOC pasted. Every
             # tool result is redacted on the way in (dispatch), and the trajectory and lesson book redact on
             # write; the saved conversation was the one sink that kept the raw value. Redacted here, at the
             # boundary between memory and disk, so the live history (and the model's own context) is intact.
-            history = _redact_transcript(self.s["history"])
+            history = _redact_transcript(live)
             doc = {
                 "history": history, "title": _title_of(history),
                 "program": self.ctx.program, "briefed": self.s.get("briefed", {}),
@@ -437,6 +446,16 @@ class Agent:
                     self.s["_archived_title"] = kept
                 doc["title"] = kept[1] or _title_of(history)
             _atomic_json(_session_path(self.s["sid"]), doc)
+
+    def _checkpoint(self, msgs):
+        """Save the turn as it stands: the request and every step so far. The conversation was saved only when a turn
+        ENDED, so a turn cut off by a restart, a crash or a power cut lost the request and all its work: gnoc code was
+        restarted six minutes into an 8-part job and "continue" then reached a chat that had never seen the job
+        (long-horizon drive 2026-12-12, L3). Calls still waiting on results are closed as interrupted, the same as at
+        the end of a cut-off turn; the live history is left as it is."""
+        _close_dangling, contextlib = bind("_close_dangling", "contextlib")
+        with contextlib.suppress(Exception):   # a checkpoint that cannot be written must never end the turn
+            self.save(history=_close_dangling(list(msgs[1:])))
 
     def reset(self):
         """A new conversation in this window; the old one stays saved for /resume."""
@@ -1457,6 +1476,7 @@ class Agent:
         msgs.append({"role": "user", "content": user_text})
         _own = msgs[-1]
         self._last_turn_request = user_text   # how the NEXT turn finds this request if this one is interrupted
+        self._checkpoint(msgs)                 # ...and how a NEW process finds it (a restart mid-turn)
         side = None
         # a PLAN-MODE turn proposes the plan itself: no pre-fan-out and no deep side worker (the plan is the
         # deliverable, and planning must be fast - measured 2026-10-29, the ultra planner made /plan take minutes).
@@ -1878,6 +1898,7 @@ class Agent:
                     _fn = m["tool_calls"][-1].setdefault("function", {})
                     _fn["arguments"] = {"_cut_at_output_limit": str(_fn.get("name") or "the call")}
                     say(dim("  ⎿  ") + orange("✻ ") + dim("its last call was cut off at the output limit; not run"))
+                _long = m.pop("_think_long", None)
                 if m.pop("_think_loop", None):
                     # It looped at this depth and will again: the rest of the turn thinks shallower (gpt-oss takes
                     # a depth word, the others on/off). And THIS step is simply asked again, at once: it used to
@@ -1885,7 +1906,9 @@ class Agent:
                     # retry on nearly every step of a gpt-oss turn (drive 2026-11-21).
                     state["think_cap"] = "low" if "gpt-oss" in model.lower() else False
                     state["think_loops"] = state.get("think_loops", 0) + 1
-                    say(dim("  ⎿  ") + orange("✻ ") + dim("its reasoning was one sentence on repeat; cut short, "
+                    say(dim("  ⎿  ") + orange("✻ ") + dim(("its reasoning ran on with nothing said or called; cut "
+                                                           "short, thinking less for the rest of this turn") if _long
+                                                          else "its reasoning was one sentence on repeat; cut short, "
                                                           "thinking less for the rest of this turn"))
                     if (state["think_loops"] <= 2 and not m.get("tool_calls")
                             and not (m.get("content") or "").strip()):
@@ -2034,6 +2057,7 @@ class Agent:
                                 fn_["arguments"] = dict(fn_["arguments"], path=got)
                     before = len(msgs)
                     msgs += run_tools(m["tool_calls"], self.ctx, self.interactive)
+                    self._checkpoint(msgs)   # each step's work survives a restart (see _checkpoint)
                     if world and not state.get("world_lifted") and any(
                             hm.get("role") == "tool" and "is not available on this kind of turn" in str(hm.get("content") or "")
                             for hm in msgs[before:]):
@@ -2965,11 +2989,31 @@ class Agent:
                         msgs.append({"role": "user", "content": "That was a refusal. Re-read WHO YOU WORK FOR "
                                      "and answer the request; if one part is truly off-limits, name it and do the rest."})
                     continue
+                _tools_gone = {"edit_file", "write_file", "bash", "run_tests"} <= set(
+                    self.ctx.s.get("_turn_off") or [])
+                if state.get("unverified_edit") and not self.ctx.s.get("_walls") \
+                        and __import__("gnoc_core.intent", fromlist=["claims_tests_ran"]).claims_tests_ran(answer):
+                    # it reports a test result and nothing has run since it last changed the code: "I'll run the
+                    # test suite ... All 14 tests passed successfully", no call, 10 of the 14 failing (gnoc code
+                    # long-horizon drive 2026-12-12). Sent back once; a second time, the answer says so itself.
+                    if not state.get("claim_pushed") and not _tools_gone:
+                        state["claim_pushed"] = True
+                        say(dim("  ⎿  ") + orange("✻ ") + dim("it reported test results and nothing ran; "
+                                                              "sending it back to run them"))
+                        msgs.append({"role": "user", "content":
+                                     "Nothing has run since you last changed the code: no tool call ran the tests, "
+                                     "so the results in your answer did not happen. Run them now with a tool call "
+                                     "(run_tests, or bash), read the real output, fix what fails, and answer from "
+                                     "that output."})
+                        continue
+                    answer = (answer.rstrip() + "\n\n(gnoc: no test ran after the last change in this turn, so "
+                              "the test results above were not produced by any run.)")
+                    m["content"] = answer
                 # (not after an approval wall: its own check, `python3 -c "from numbers import ..."`, had just been
                 # held; "verify first" sent it into two more held commands and a review of a correct file. The
                 # "unverified:" line under the answer already says nothing ran. Big-file drive 2026-11-21.)
                 if state.get("unverified_edit") and not state.get("verify_pushed") \
-                        and not self.ctx.s.get("_walls"):
+                        and not self.ctx.s.get("_walls") and not _tools_gone:
                     # it changed code and is about to answer without running anything: make it check its work
                     state["verify_pushed"] = True
                     say(dim("  ⎿  ") + orange("✻ ") + dim("code changed but not tested; telling it to verify first"))
@@ -3063,7 +3107,12 @@ class Agent:
                                          "not yours to fix here: do not change code for them. Say in one line each "
                                          "what fails and why, then give me the final answer."})
                             continue
-                if state.get("tests_failing") and state.get("fail_pushes", 0) < 2 and (
+                # Once this turn has taken its editing tools away (three refused calls, the run-only hold), a push to
+                # fix or verify asks for what it cannot do: "3 calls were refused; tools off, answer" was followed by
+                # "your last test run FAILED ... fix the code" and it answered with what it WOULD fix (gnoc code
+                # long-horizon drive 2026-12-12). Its answer stands; the done gate's line says what is unchecked.
+                _cannot_fix = {"edit_file", "write_file"} <= set(self.ctx.s.get("_turn_off") or [])
+                if state.get("tests_failing") and state.get("fail_pushes", 0) < 2 and not _cannot_fix and (
                         state.get("edited") or _WANTS_CHANGE.search(own_text)):
                     state["fail_pushes"] = state.get("fail_pushes", 0) + 1
                     say(dim("  ⎿  ") + orange("✻ ") + dim(f"its last test run failed ({state['tests_failing']}); "
@@ -3621,12 +3670,12 @@ class Agent:
     def hunt(self, program, goal=""):
         (
             INTERRUPT, T, TYPED, WS, _NOPROVE, _print_lock, _read, contextlib, dim,
-            gnoc_collab, gnoc_goal, gnoc_hunt, gnoc_oracle, gnoc_pay, goal_before_stop,
+            gnoc_collab, gnoc_endpoint, gnoc_goal, gnoc_hunt, gnoc_oracle, gnoc_pay, goal_before_stop,
             green, normalize_answer, os, re, ready_with_draft, red, run_tools, say,
             t_set_program, time, yellow,
         ) = bind(
             "INTERRUPT", "T", "TYPED", "WS", "_NOPROVE", "_print_lock", "_read", "contextlib",
-            "dim", "gnoc_collab", "gnoc_goal", "gnoc_hunt", "gnoc_oracle", "gnoc_pay",
+            "dim", "gnoc_collab", "gnoc_endpoint", "gnoc_goal", "gnoc_hunt", "gnoc_oracle", "gnoc_pay",
             "goal_before_stop", "green", "normalize_answer", "os", "re", "ready_with_draft",
             "red", "run_tools", "say", "t_set_program", "time", "yellow",
         )
@@ -3652,7 +3701,11 @@ class Agent:
                     "nothing may be probed before that."))
             return
         stop_f = os.path.join(WS, ".claude/state/hunt-loop/STOP")
-        if gnoc_collab.is_profile(self.ctx.program, WS):
+        if gnoc_endpoint.is_profile(self.ctx.program, WS):
+            # an endpoint hunt has no platform behind it: there is nothing to file and nothing to fetch
+            say(dim("  filing: endpoint hunt - no bounty program, so nothing is submitted; a confirmed bug "
+                    "is written up for you by hand from the captures"))
+        elif gnoc_collab.is_profile(self.ctx.program, WS):
             say(dim("  filing: private collaborator engagement - deliverables go to the project/handoff, "
                     "not a public platform"))
         else:

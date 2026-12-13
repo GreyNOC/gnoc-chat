@@ -1582,9 +1582,7 @@ def check_evidence(evidence, must_contain=None):
     if not evidence:
         return False, "no evidence path"
     p = os.path.realpath(evidence if os.path.isabs(evidence) else os.path.join(WS, evidence))
-    # p is resolved, so the workspace is compared resolved too: a workspace reached through a link (macOS's /var
-    # and /tmp are links into /private) refused every capture inside it (macOS CI, 2026-12-12)
-    if not (p.startswith(WS + os.sep) or p.startswith(os.path.realpath(WS) + os.sep)):
+    if not p.startswith(WS + os.sep):
         return False, f"evidence must live inside the workspace: {evidence}"
     if not os.path.isfile(p):
         return False, f"evidence file does not exist: {evidence}"

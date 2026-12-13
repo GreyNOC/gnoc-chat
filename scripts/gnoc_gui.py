@@ -34,7 +34,6 @@ import os
 import re
 import secrets
 import shutil
-import socketserver
 import subprocess
 import sys
 import threading
@@ -1298,14 +1297,6 @@ def _std_streams():
         sys.stdin = io.StringIO("")
 
 
-class _Server(http.server.ThreadingHTTPServer):
-    def server_bind(self):
-        # HTTPServer.server_bind asks reverse DNS for its own address (socket.getfqdn) before it listens: where the
-        # resolver does not answer for 127.0.0.1 (the macOS CI runner, ~30 s) the window waited that long
-        socketserver.TCPServer.server_bind(self)
-        self.server_name, self.server_port = str(self.server_address[0]), self.server_address[1]
-
-
 def main(argv):
     _std_streams()
     port = 0
@@ -1321,7 +1312,7 @@ def main(argv):
     token = secrets.token_urlsafe(24)
     hub = Hub()
     try:
-        srv = _Server(("127.0.0.1", port), None)
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), None)
     except OSError as e:   # --port N already taken (an open gnoc gui on it, most likely)
         print(f"gnoc gui: cannot listen on 127.0.0.1:{port} ({e}); leave out --port to pick a free one",
               file=sys.stderr)

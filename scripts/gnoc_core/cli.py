@@ -10,6 +10,11 @@ from .state import STATE
 AGENT_HELP = """  just talk: ask questions, tell it to hunt a program, read a report, run a probe, fix a script
   /hunt [program|dir] [goal]   hunt continuously (turn after turn) until Ctrl-C, STOP, NEEDS: or READY:;
                            loose names work (META), a dir moves there first
+  /endpoint <url> [goal]   ENDPOINT HUNT: one endpoint YOU name is the whole scope, no program intake needed.
+                           It becomes targets/endpoint-<host>/ (that exact host only) and the turn works it;
+                           /hunt-endpoint <url> [goal] runs the continuous loop on it; /endpoint alone lists
+                           the endpoint hunts, /endpoint revoke <handle> takes one's scope away. Any line you
+                           type that orders work on an endpoint ("hunt https://host/path") does the same.
   /bot [summary|inbox|log|brain|leads]   what the background hunt bot is doing (it also shows up by itself
                            as BOT EVENTS in your next message)
   /offline [on|off]        nothing leaves this computer this run: no web, picture lookups, cloud models or update check
@@ -246,8 +251,8 @@ HELP_SECTIONS = (
      ("goal", "plan", "work", "tasks", "schedule", "init", "cd", "repo", "auto", "changes", "review", "undo", "bg",
       "hooks", "commands", "mcp")),
     ("HUNTING", "run and inspect a hunt; scope and evidence stay in code",
-     ("hunt", "bot", "stophunt", "resumehunt", "stop", "program", "brief", "ledger", "chains", "report", "pay", "econ",
-      "graph", "collab")),
+     ("hunt", "endpoint", "bot", "stophunt", "resumehunt", "stop", "program", "brief", "ledger", "chains", "report",
+      "pay", "econ", "graph", "collab")),
     ("MODES & SAFETY", "choose the job, approvals and permissions",
      ("mode", "defender", "permissions", "approvals", "approve", "deny", "skipperms", "plain", "privacy", "sandbox")),
     ("MODELS & REASONING", "which model answers, how hard it thinks, what it can load",
@@ -427,6 +432,77 @@ def intake_then_hunt(agent, req):
     return True
 
 
+def endpoint_hunt_request(line):
+    """CHAT-INPUT HUNTING: a line the user typed that orders work on an endpoint it names.
+
+    "hunt https://api.acme.test/v1/users/42", "test this endpoint https://... for IDOR", or a raw
+    request pasted out of a proxy (request line + Host header). Returns
+    {"line", "endpoints", "loop"} or None. A question ("what does https://x return?") and a
+    mention ("the docs live at https://x") return None: only an order mints scope, and only from
+    their own typed line - this is the input path, not a tool the model can call.
+    """
+    import gnoc_endpoint
+    text = str(line or "").strip()
+    if not text or text.startswith("/") or not gnoc_endpoint.is_hunt_order(text):
+        return None
+    eps = gnoc_endpoint.endpoints(text)
+    if not eps:
+        return None
+    return {"line": text, "endpoints": eps, "loop": gnoc_endpoint.wants_loop(text)}
+
+
+def endpoint_then_hunt(agent, req):
+    """Mint the scope for the endpoint(s) their line named, make it active, then hunt or take the turn.
+
+    `hunt <url>` runs the continuous loop exactly as `hunt <program>` does; any other order
+    ("test this endpoint ...") mints the scope and hands their words to the normal turn, where the
+    endpoint block in the system prompt tells the model what is in scope. Nothing is probed here:
+    the request paths, captures and approvals are the ones the tools already enforce.
+    """
+    (
+        WS, contextlib, dim, green, hang, red, say,
+    ) = bind(
+        "WS", "contextlib", "dim", "green", "hang", "red", "say",
+    )
+    import gnoc_endpoint
+    line = req["line"]
+    made = []
+    for ep in req["endpoints"]:
+        got = gnoc_endpoint.authorize(ep["url"], line=line, source="chat", ws=WS)
+        if not got.get("ok"):
+            say(red(f"  endpoint {ep['host']}: ") + dim(str(got.get("reason") or "")))
+            continue
+        made.append(got)
+    if not made:
+        say(red("  no endpoint from that line could become a scope") + dim("  (/endpoint https://host/path "
+                                                                          "names one explicitly)"))
+        return False
+    first = made[0]
+    prog = first["program"]
+    for got in made:
+        if not gnoc_endpoint.is_profile(got["program"], WS):
+            say(dim(f"  {got['host']} is already in scope for {got['program']}"))
+            continue
+        say(green("● ") + f"endpoint hunt scope: {got['host']}  ->  program={got['program']}")
+        say(hang(dim(f"  {gnoc_endpoint.summary(got['program'], WS).splitlines()[1].strip()}  ·  seed "
+                     f"{got.get('seed')}"), indent=4))
+    if len(made) > 1:
+        say(dim("  other endpoints on this line: " + ", ".join(f"program={g['program']}" for g in made[1:])))
+    agent.s["program"] = prog
+    agent.s["stance"] = "hunt"
+    agent.s["program_src"] = {"program": prog, "how": f"endpoint the user named in the chat: {line[:120]}",
+                              "sid": agent.s.get("sid")}
+    with contextlib.suppress(Exception):
+        agent.save()
+    if req["loop"]:
+        # the loop's own first phase re-reads the endpoint from the prompt block; the goal carries his words
+        agent.hunt(prog, line if len(line) < 400 else line[:400])
+    else:
+        agent.s["_typed"] = line
+        agent.turn(line)
+    return True
+
+
 def set_repo(agent, spec):
     """Point the agent at a repo (a folder, or a public remote cloned once) or back at the hunt workspace.
 
@@ -556,10 +632,7 @@ def launch_dir(cwd=None):
     return cwd, None, "launched here"
 
 
-# macOS: /etc is a link to /private/etc and the path is resolved first, so it is named too. /private/var is left
-# out on purpose: every macOS temp folder lives under it (/var/folders), as /tmp does on Linux.
-_SYSTEM_ROOTS = ("/etc", "/usr", "/var", "/opt", "/proc", "/sys", "/dev", "/root", "/boot", "/bin", "/sbin", "/lib",
-                 "/private/etc", "/System", "/Library")
+_SYSTEM_ROOTS = ("/etc", "/usr", "/var", "/opt", "/proc", "/sys", "/dev", "/root", "/boot", "/bin", "/sbin", "/lib")
 
 
 def _system_root(d):
@@ -570,7 +643,7 @@ def _system_root(d):
         "_SYSTEM_ROOTS", "os",
     )
     rd = os.path.realpath(d)
-    return rd in ("/", "/home", "/Users") or any(rd == r or rd.startswith(r + os.sep) for r in _SYSTEM_ROOTS)
+    return rd in ("/", "/home") or any(rd == r or rd.startswith(r + os.sep) for r in _SYSTEM_ROOTS)
 
 
 def resolve_launch_root(here, here_prog, resume, saved_repo):
@@ -906,7 +979,8 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
         _goal_field, _goal_reenter, _graph_import_scope, _guard_tty, _last_answer, _owl_static, _plan_field,
         _plan_request, _read, _rel_home, _repo_instructions, _restore_tty, _set_title, _setup_completion,
         _short_model, _title_of, _title_text, _tool_tokens, attach_collab, auto_hunt_request, contextlib, dim,
-        echo_prompt, effort, expand_mentions, gnoc_goal, gnoc_plan, gnoc_session, gnoc_ws, goal_after_turn,
+        echo_prompt, effort, expand_mentions, gnoc_goal, gnoc_plan,
+        gnoc_session, gnoc_ws, goal_after_turn,
         goal_before_stop, green, handle_slash, hang, launch_dir, note_program_source, offline, os, program_origin,
         prompt_ctx_pct, readline, red, resolve, resolve_launch_root, root, say, set_repo, shutil, split_up,
         suggest_next_prompt, sys, turn_tools, wait_reflection, white, yellow,
@@ -917,7 +991,8 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
         "_graph_import_scope", "_guard_tty", "_last_answer", "_owl_static", "_plan_field", "_plan_request",
         "_read", "_rel_home", "_repo_instructions", "_restore_tty", "_set_title", "_setup_completion",
         "_short_model", "_title_of", "_title_text", "_tool_tokens", "attach_collab", "auto_hunt_request",
-        "contextlib", "dim", "echo_prompt", "effort", "expand_mentions", "gnoc_goal", "gnoc_plan", "gnoc_session",
+        "contextlib", "dim", "echo_prompt", "effort",
+        "expand_mentions", "gnoc_goal", "gnoc_plan", "gnoc_session",
         "gnoc_ws", "goal_after_turn", "goal_before_stop", "green", "handle_slash", "hang", "launch_dir",
         "note_program_source", "offline", "os", "program_origin", "prompt_ctx_pct", "readline", "red", "resolve",
         "resolve_launch_root", "root", "say", "set_repo", "shutil", "split_up", "suggest_next_prompt", "sys",
@@ -1017,6 +1092,10 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                     agent._typed_line = None
             elif intake_request(one_shot):
                 intake_then_hunt(agent, intake_request(one_shot))
+            elif endpoint_hunt_request(one_shot):
+                # CHAT-INPUT HUNTING, one-shot: "gnoc chat -x \"hunt https://host/path\"" mints that
+                # endpoint's scope and works it - no program intake required.
+                endpoint_then_hunt(agent, endpoint_hunt_request(one_shot))
             elif auto_hunt_request(one_shot):
                 prog, goal = auto_hunt_request(one_shot)
                 agent.hunt(prog or agent.ctx.program, goal)
@@ -1212,6 +1291,9 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
         # the files' content to it
         ws_req = None if line.startswith("/") else __import__("gnoc_wspointer").request(line)
         intake_req = None if line.startswith("/") or ws_req else intake_request(line)
+        # an endpoint HE names in an order ("hunt https://host/path", a pasted raw request): spotted on
+        # the line as typed, before @-mentions append a file's content to it
+        ep_req = None if line.startswith("/") or ws_req or intake_req else endpoint_hunt_request(line)
         # @-mentions attach file content to GreyNOC's own message; slash commands never get expanded.
         if not line.startswith("/"):
             line = expand_mentions(line)
@@ -1245,13 +1327,15 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                 say((green("● ") if say_ws[0] else red("  ")) + say_ws[1])
             elif intake_req:
                 intake_then_hunt(agent, intake_req)
+            elif ep_req:
+                # CHAT-INPUT HUNTING: the endpoint he named becomes an exact-host scope, then the line
+                # either starts the continuous hunt ("hunt <url>") or takes a normal turn with it.
+                endpoint_then_hunt(agent, ep_req)
             elif auto_hunt_request(line):
                 prog, goal = auto_hunt_request(line)
                 agent.hunt(prog or agent.ctx.program, goal)
             elif agent.s.get("plan_mode"):
                 _plan_request(agent, line)   # plan mode: propose first, GreyNOC decides, then implement
-            elif __import__("gnoc_agent").continue_goal(agent, line) is not None:
-                pass   # "continue with the goal": the goal loop ran, not a turn that re-sets the goal
             else:
                 agent.s["_typed"] = line      # HIS words this turn (the question gate tells them from gnoc's prompts)
                 import gnoc_notify

@@ -336,10 +336,6 @@ def test_argv(r, path, name=None, coverage=False):
             argv = [tsx, "--test"]
         else:
             argv = ["node"] + (["--test"] if name or coverage else [])
-        if "--test" in argv:
-            # TAP, as Node 20 printed by default: Node 23+ prints its spec report even to a pipe, which has no
-            # "1..0" or "# pass 0" for a name that matched nothing, so that run read as a pass
-            argv.append("--test-reporter=tap")
         if name:
             argv.append(f"--test-name-pattern={name}")
         if coverage:

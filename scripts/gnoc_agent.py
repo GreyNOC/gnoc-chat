@@ -107,6 +107,7 @@ import gnoc_worktree  # noqa: E402  (delegate isolated=true: a builder works in 
 import gnoc_plan  # noqa: E402  (the deepcode-style plan document: propose, show, work, update)
 import gnoc_ws  # noqa: E402  (workspace setup: first-open GNOC.md + gchat.md, stack sniffing, project scaffolding)
 import gnoc_collab  # noqa: E402  (collaborator engagements: the partner handoff IS the scope)
+import gnoc_endpoint  # noqa: E402  (endpoint hunts: an endpoint HE named is its own exact-host scope)
 import gnoc_graph  # noqa: E402  (ARTEX-style dual graph: assets + exploration + coverage + todos + traces)
 import gnoc_scan  # noqa: E402  (nuclei / ffuf / sqlmap, policy-fenced, approval every run)
 import gnoc_malware  # noqa: E402  (PE/ELF parsing, strings, entropy, YARA, disassembly)
@@ -665,7 +666,12 @@ _GATE_OWNED = ("/hunts/gnoc/known-paths.txt", "/hunts/gnoc/ledger.json", "/SCOPE
                "/hunts/gnoc/mined-hosts.txt",
                # a leg is an operator permission: a model that could write this row could grant itself an
                # off-scope host. The normal scope gate never reads it; only an explicit leg= call does.
-               "/LEG-ALLOW.tsv")
+               "/LEG-ALLOW.tsv",
+               # an endpoint engagement's profile IS its scope: ENDPOINT.json carries the host that
+               # gnoc_endpoint.for_host resolves, so a model that could write it could mint its own
+               # in-scope host (the same reason SCOPE.txt is here). Both are written by gnoc_endpoint
+               # from the operator's own typed line, never by a tool call.
+               "/ENDPOINT.json")
 
 
 # A RAW CAPTURE IS EVIDENCE AND IS IMMUTABLE. Everything downstream - the byte-faithfulness check, the
@@ -1222,7 +1228,7 @@ from gnoc_tools.hunt import (  # noqa: E402,F401
     t_hunt_brief, _hunt_brief_body, t_hunt_phase, _add_refusal_example, t_hunt_hypothesis,
     t_hunt_edge, _copy_tree, _check_runner, _demote_preexisting, _touched_files, _test_outcome,
     _task_focus, _rename_leftovers, t_code_review, t_touch, _env_tag, t_goal, _goal_program,
-    _seed_goal, _goal_reenter, _goal_fingerprint, _goal_live, drive_goal, goal_after_turn, continue_goal,
+    _seed_goal, _goal_reenter, _goal_fingerprint, _goal_live, drive_goal, goal_after_turn,
     ready_with_draft, _goal_turn_text, _goal_hypotheses, t_hunt_model, t_playbook, t_fingerprint,
     _parse_list, _propose, t_hypothesize, t_build_report, t_hunt_chains, _graph_extras,
     _graph_usage, _graph_db, _graph_import_scope, t_graph_overview, t_asset, t_node, t_todo,
@@ -2166,7 +2172,7 @@ from gnoc_core.prompts import (  # noqa: E402,F401
     SHARED_RULES, SYSTEM, WORKER_SYSTEM, TEAM_ROLES, TEAM_SYSTEM, _short_state, GPU1_SYSTEM, PLAIN_SYSTEM,
     CODE_SYSTEM, GENERAL_SYSTEM, _REPO_INDEX_FILES, _REPO_INDEX_FLOOR, _repo_instructions, _git_state, ULTRA_NOTE,
     HARNESS_NOTE, _harness_note, _QAQC_PASS, _record_harness_lesson, _system, effective_mode, hunt_stance,
-    update_stance, _CARRY_SKIP, _mode_block, _collab_block, _graph_block, _system_core,
+    update_stance, _CARRY_SKIP, _mode_block, _collab_block, _endpoint_block, _graph_block, _system_core,
     small_talk_only, BOUNTY_CAPABILITY
 )
 

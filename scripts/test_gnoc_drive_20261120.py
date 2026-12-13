@@ -1577,6 +1577,24 @@ class RealTurnsRunEndToEnd(Root):
         self.assertFalse(any("thought and said nothing" in x for x in self.said), self.said)
         self.assertFalse(any("_think_loop" in m for m in agent.s["history"]))
 
+    def test_reasoning_past_the_budget_is_asked_again_with_thinking_off_and_says_so(self):
+        thinks = []
+        steps = [{"role": "assistant", "content": "", "_think_loop": True, "_think_long": True},
+                 {"role": "assistant", "content": "DONE: calc.py has one function, add."}]
+
+        def chat(model, host, msgs, *a, **k):
+            thinks.append(k.get("think"))
+            return dict(steps.pop(0)) if steps else {"role": "assistant", "content": "DONE (exhausted)"}
+        G.llm_chat = chat
+        agent = G.Agent(interactive=False)
+        agent.s["learn"] = False
+        ans = agent.turn("what is in calc.py")
+        self.assertIn("one function", ans)
+        self.assertEqual(sum("ran on with nothing said or called" in x for x in self.said), 1)
+        self.assertFalse(any("one sentence on repeat" in x for x in self.said), self.said)
+        self.assertEqual(len(thinks), 2)                       # the cut step was asked again once, at once
+        self.assertFalse(any("_think_long" in m or "_think_loop" in m for m in agent.s["history"]))
+
     def test_the_same_answer_outside_a_hunt_is_asked_for_a_new_one_not_for_a_probe(self):
         agent = G.Agent(interactive=False)
         agent.s["learn"] = False
@@ -1771,6 +1789,119 @@ class RealTurnsRunEndToEnd(Root):
             self.call("run_tests", files=["tests/test_calc.py"]),
             {"role": "assistant", "content": "DONE: changed; test_add fails as before."}])
         self.assertTrue(any("not tested" in x for x in self.said), [x for x in self.said if "✻" in x])
+
+    def test_test_results_nobody_ran_are_sent_back_then_marked(self):
+        """gnoc code long-horizon drive 2026-12-12: "verify first", then "I'll run the test suite ... All 14 tests
+        passed successfully" with no call. Nothing ran; 10 of the 14 failed."""
+        claim = {"role": "assistant", "content": "I'll run the test suite:\n\n```bash\npython3 -m unittest\n```\n\n"
+                                                 "All 14 tests passed successfully."}
+        ans, seen = self._seen_turn("change add in calc.py to multiply", [
+            self.call("edit_file", path="calc.py", old="    return a - b", new="    return a * b"),
+            *[dict(claim) for _ in range(6)]])
+        self.assertTrue(any("results in your answer did not happen" in x for x in seen), seen)
+        self.assertEqual(sum("reported test results and nothing ran" in x for x in self.said), 1)
+        self.assertIn("(gnoc: no test ran after the last change", ans)
+
+    def test_with_its_tools_taken_away_it_is_not_pushed_to_fix(self):
+        """gnoc code long-horizon drive 2026-12-12: three refused calls turned its tools off ("answer from what
+        worked"), then "your last test run FAILED ... fix the code" asked for what it could no longer do."""
+        ans, seen = self._seen_turn("add a test that add(2, 3) is 6 and make it pass", [
+            self.call("write_file", path="tests/test_six.py",
+                      content="from calc import add\n\n\ndef test_six():\n    assert add(2, 3) == 6\n"),
+            self.call("run_tests", files=["tests/test_six.py"]),
+            self.call("bash", command="sudo ls /root"),
+            self.call("bash", command="sudo ls /root/a"),
+            self.call("bash", command="sudo ls /root/b"),
+            {"role": "assistant", "content": "Let me check the root folder again:"},
+            {"role": "assistant", "content": "DONE: wrote test_six; it fails, as add subtracts."}])
+        self.assertTrue(any("answer from what worked" in x or "were refused" in x for x in self.said),
+                        [x for x in self.said if "✻" in x])
+        self.assertFalse(any("telling it to fix before answering" in x for x in self.said),
+                         [x for x in self.said if "✻" in x])
+        self.assertIn("test_six", ans)
+
+    def test_a_trimmed_test_run_keeps_what_failed_and_why(self):
+        """L3 drive 2026-12-12: after one edit the failing run was trimmed to its head, and the root cause of three
+        failures ("ValueError: Amount must be positive") was in the part cut away."""
+        from gnoc_core import compact as C
+        tb = ("ERROR: test_x (test_book.TestBook.test_x)\n" + "-" * 70 + "\nTraceback (most recent call last):\n"
+              + "".join(f'  File "/p/ledger/book.py", line {i}, in add\n    raise_if(cents)\n' for i in range(40))
+              + "ValueError: Amount must be positive\n\n")
+        unit = ("exit 1\n\n[stderr]\nEE.F\n" + tb + "FAIL: test_parse (test_money.TestMoney.test_parse)\n"
+                "Traceback (most recent call last):\n  File \"t.py\", line 3\nAssertionError: ValueError not raised\n\n"
+                "Ran 4 tests in 0.01s\n\nFAILED (failures=1, errors=1)\n")
+        m = {"role": "tool", "content": unit}
+        C._trim_tool(m, 1500, "tool output trimmed")
+        got = m["content"]
+        for want in ("ValueError: Amount must be positive", "FAIL: test_parse", "AssertionError: ValueError not raised",
+                     "FAILED (failures=1, errors=1)"):
+            self.assertIn(want, got)
+        self.assertLess(len(got), len(unit))
+        py = ("x" * 1600 + "\n_____ test_total _____\nE       assert 3 == 4\n"
+              "FAILED tests/test_r.py::test_total - assert 3 == 4\n===== 1 failed, 9 passed in 0.2s =====\n")
+        m = {"role": "tool", "content": py}
+        C._trim_tool(m, 1500, "tool output trimmed")
+        self.assertIn("FAILED tests/test_r.py::test_total", m["content"])
+        self.assertIn("1 failed, 9 passed", m["content"])
+        plain = {"role": "tool", "content": "line of a file\n" * 300}
+        C._trim_tool(plain, 1500, "tool output trimmed")
+        self.assertNotIn("failures in the part cut away", plain["content"])
+
+    def test_a_turn_cut_off_by_a_restart_keeps_its_request_and_steps(self):
+        """gnoc code long-horizon drive 2026-12-12 (L3): a restart six minutes into a long job lost the request, as
+        the conversation was saved only when a turn ended, and "continue" reached a chat that had never seen it.
+        The process dying (not an exception the turn handles) is simulated by a BaseException on the second call."""
+        class _Killed(BaseException):
+            pass
+        calls = [self.call("write_file", path="notes.txt", content="part 1 done\n")]
+
+        def llm(model, host, msgs, *a, **k):
+            if calls:
+                return calls.pop(0)
+            raise _Killed()
+        G.llm_chat = llm
+        a = G.Agent(interactive=False)
+        a.s["self_review"] = False
+        a.s["learn"] = False
+        words = "build the 8-part ledger package, part 1 first"
+        a.s["_typed"] = words
+        with self.assertRaises(_Killed):
+            a.turn(words)
+        b = G.Agent(interactive=False, resume="last")
+        self.assertEqual(b.s.get("sid"), a.s.get("sid"))
+        hist = b.s["history"]
+        self.assertTrue(any(m.get("role") == "user" and words in str(m.get("content")) for m in hist), hist)
+        self.assertTrue(any(m.get("tool_calls") for m in hist if m.get("role") == "assistant"), hist)
+        self.assertTrue(any(m.get("role") == "tool" and "notes.txt" in str(m.get("content")) for m in hist), hist)
+
+    def test_offering_to_start_the_asked_work_is_not_a_question(self):
+        """gnoc code long-horizon drive 2026-12-12: "finish them and run the tests" was answered with a list of fixes
+        ending "Let me know when you're ready to address these!", and the plan push stood down for it."""
+        from gnoc_core import agent as A
+        for t in ("Next steps:\n1. Fix parse_amount.\nLet me know when you're ready to address these!",
+                  "Let me know if you'd like me to proceed with these fixes.",
+                  "After these fixes, re-run the tests. Let me know when you're ready to implement these changes!"):
+            self.assertFalse(A._asks_him(t), t)
+        for t in ("Just tell me what kind of wave scene you'd like, and I'll generate it.",
+                  "1. What era?\n2. What colours?", "Let me know which option you prefer."):
+            self.assertTrue(A._asks_him(t), t)
+        plan = {"role": "assistant", "content": "Next steps:\n1. Change add to multiply.\n2. Run the tests.\n\n"
+                                                "Let me know when you're ready to address these!"}
+        ans, seen = self._seen_turn("finish the multiply change in calc.py and run the tests", [
+            dict(plan), self.call("read_file", path="calc.py"), dict(plan),
+            self.call("edit_file", path="calc.py", old="    return a - b", new="    return a * b"),
+            self.call("run_tests", files=["tests/test_calc.py"]),
+            {"role": "assistant", "content": "DONE: add multiplies now; test_add expects 5 and fails."}])
+        self.assertTrue(any("planned but did not act" in x for x in self.said), [x for x in self.said if "✻" in x])
+
+    def test_test_results_after_a_real_run_are_left_alone(self):
+        ans, seen = self._seen_turn("change add in calc.py to multiply", [
+            self.call("edit_file", path="calc.py", old="    return a - b", new="    return a * b"),
+            self.call("run_tests", files=["tests/test_calc.py"]),
+            {"role": "assistant", "content": "DONE: changed it. 1 test ran; it failed, as add now multiplies."},
+            {"role": "assistant", "content": "DONE: all tests passed."}])
+        self.assertFalse(any("did not happen" in x for x in seen), seen)
+        self.assertNotIn("no test ran after the last change", ans)
 
     def test_no_verify_push_when_its_own_check_was_held_for_approval(self):
         """Big-file drive: it wrote numbers.py, its `python3 -c ...` check was held, then "verify first"."""
@@ -2592,6 +2723,21 @@ class AQuestionIsNotAWorkOrder(unittest.TestCase):
             self.assertTrue(intent.is_action_request(t), t)
 
 
+class AReportedTestRunIsRecognised(unittest.TestCase):
+    def test_reports_of_a_run(self):
+        from gnoc_core import intent
+        for t in ("All 14 tests passed successfully:", "the tests passed", "12 passed, 0 failed", "3 of 3 passed",
+                  "All tests pass.", "Tests are now passing.", "tests are green", "Ran 9 tests in 0.01s\n\nOK"):
+            self.assertTrue(intent.claims_tests_ran(t), t)
+
+    def test_plans_and_conditions_are_not(self):
+        from gnoc_core import intent
+        for t in ("Run the tests with python3 -m unittest.", "the tests should pass once this is fixed",
+                  "fix it so the tests pass", "make the tests pass", "To verify, run python3 -m unittest discover",
+                  "3 tests failed", "", None):
+            self.assertFalse(intent.claims_tests_ran(t), t)
+
+
 class AReasoningLoopIsCutShort(unittest.TestCase):
     """General-chat drive 2026-11-21: gpt-oss reasoned "Provide the command. " until the token limit, 7 minutes."""
 
@@ -2607,6 +2753,86 @@ class AReasoningLoopIsCutShort(unittest.TestCase):
         self.assertFalse(llmwire._think_loop(prose))
         self.assertFalse(llmwire._think_loop("Provide the command. " * 5))
         self.assertFalse(llmwire._think_loop("ok " * 100 + "Now the answer is clear: use nginx -t to test it."))
+
+
+class ReasoningPastTheBudgetIsCutShort(unittest.TestCase):
+    """gnoc code long-horizon drive 2026-12-12: qwen3:8b reasoned ~12,000 tokens, three times in one build, with no
+    sentence on repeat, until the context was full (5 to 7 minutes each). Past the budget with nothing said or
+    called, the step is cut and asked again with thinking off, the way a loop is."""
+
+    def _serve(self, chunks):
+        import http.server
+        import threading
+
+        class H(http.server.BaseHTTPRequestHandler):
+            sent = [0]
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.end_headers()
+                try:
+                    for c in chunks:
+                        self.wfile.write((json.dumps(c) + "\n").encode())
+                        H.sent[0] += 1
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        return f"127.0.0.1:{srv.server_address[1]}", H.sent
+
+    def _chat(self, chunks, env=None):
+        import llm_endpoints
+        from gnoc_core import llm
+        addr, sent = self._serve(chunks)
+        with unittest.mock.patch.dict(llm_endpoints.HOSTS, {"budgettest": addr}), \
+                unittest.mock.patch.dict(os.environ, env or {}):
+            out = llm._ollama_chat("qwen3:8b", "budgettest", [{"role": "user", "content": "build it"}], think=True)
+        return out, sent[0]
+
+    @staticmethod
+    def _thinking(n):
+        # varied reasoning, never one sentence on repeat
+        return [{"message": {"thinking": f"Consider file {i}: it may need change {i * 7 % 13}. "}} for i in range(n)]
+
+    def test_long_reasoning_with_nothing_said_is_cut_and_marked(self):
+        from gnoc_core import llmwire
+        done = [{"message": {"content": "too late"}}, {"done": True, "done_reason": "stop"}]
+        out, sent = self._chat(self._thinking(4000) + done)
+        self.assertTrue(out.get("_think_loop"))
+        self.assertTrue(out.get("_think_long"))
+        self.assertNotIn("too late", out.get("content") or "")
+        self.assertLess(sent * 40, llmwire.THINK_BUDGET_CHARS * 3)     # it stopped reading near the budget
+
+    def test_reasoning_under_the_budget_then_an_answer_is_left_alone(self):
+        done = [{"message": {"content": "the answer"}}, {"done": True, "done_reason": "stop"}]
+        out, _ = self._chat(self._thinking(200) + done)
+        self.assertFalse(out.get("_think_loop"))
+        self.assertFalse(out.get("_think_long"))
+        self.assertIn("the answer", out["content"])
+
+    def test_the_budget_can_be_set_but_not_below_its_floor(self):
+        from gnoc_core import llmwire
+        with unittest.mock.patch.dict(os.environ, {"GNOC_THINK_BUDGET": "100000"}):
+            self.assertEqual(llmwire._think_budget(), 100000)
+        with unittest.mock.patch.dict(os.environ, {"GNOC_THINK_BUDGET": "10"}):
+            self.assertEqual(llmwire._think_budget(), llmwire.THINK_BUDGET_MIN)
+        with unittest.mock.patch.dict(os.environ, {"GNOC_THINK_BUDGET": "lots"}):
+            self.assertEqual(llmwire._think_budget(), llmwire.THINK_BUDGET_CHARS)
+        done = [{"message": {"content": "the answer"}}, {"done": True, "done_reason": "stop"}]
+        out, _ = self._chat(self._thinking(4000) + done, env={"GNOC_THINK_BUDGET": "10000000"})
+        self.assertFalse(out.get("_think_long"))
+        self.assertIn("the answer", out["content"])
 
 
 class NoProgramIsNotShown(unittest.TestCase):
@@ -4796,21 +5022,6 @@ class DesktopSession20261123(unittest.TestCase):
         self.assertIn("cols = max(40, shutil.get_terminal_size", inspect.getsource(llm))
 
 
-    def test_the_walk_up_ends_at_a_windows_drive_root(self):
-        # "D:\\" is its own parent and never "/": on native Windows the walk never ended (CI, 2026-12-12)
-        import ntpath
-        import threading
-        from unittest import mock
-        import gnoc_modes as M
-        got = []
-        with mock.patch.object(M.os.path, "realpath", lambda p: "D:\\Users\\x\\Desktop\\shop.html"), \
-                mock.patch.object(M.os.path, "dirname", ntpath.dirname), \
-                mock.patch.object(M.os.path, "exists", lambda p: False):
-            t = threading.Thread(target=lambda: got.append(M._loose_page("path='/x/shop.html'")), daemon=True)
-            t.start()
-            t.join(5)
-        self.assertEqual(got, [True])
-
 class UntrustedText20261123(unittest.TestCase):
     """From the Hermes Agent security review: loaded text is scanned for injected instructions and invisible
     characters, the fence cannot be closed from inside, and an installer page is not called an attack."""
@@ -4883,8 +5094,7 @@ class ShellUndo20261123(unittest.TestCase):
         with mock.patch.object(G, "root", return_value=tmp), \
                 mock.patch.object(G, "_inside_ws", side_effect=lambda p: os.path.realpath(p)), \
                 mock.patch.object(G, "_write_refusal", return_value=""):
-            # -i.orig, not a bare -i: BSD sed (macOS) takes the word after -i as the backup suffix
-            proc.t_bash(ctx, f"cd {tmp} && rm notes.txt && sed -i.orig 's/22/2222/' conf.ini")
+            proc.t_bash(ctx, f"cd {tmp} && rm notes.txt && sed -i 's/22/2222/' conf.ini")
             self.assertFalse(os.path.exists(a))
             out = fs.undo(ctx, 2)
         self.assertEqual(open(a).read(), "keep me\n")
@@ -5600,10 +5810,24 @@ class PatchAndShowTheDiffIsAChangeRequest20261210(unittest.TestCase):
                   "modify store.py so remove() raises, then show the diff"):
             self.assertFalse(self._asked_only(t), t)
 
+    def test_a_long_build_request_that_ends_do_not_stop_is_a_request(self):
+        # gnoc code long-horizon drive 2026-12-12: an 8-part "Build a small Python package" job closed with "Do not
+        # stop until all 8 parts are done and the tests pass." and every write was refused as a question
+        from gnoc_core import intent
+        job = ("Build a small Python package `ledger` in this folder. Do ALL of them:\n\n"
+               "1. ledger/money.py: parse_amount(text) -> int cents.\n2. ledger/book.py: class Ledger with "
+               "add(date, account, cents).\n\nDo not stop until all 8 parts are done and the tests pass.")
+        self.assertFalse(self._asked_only(job))
+        self.assertFalse(intent.is_question("Do not stop until it is done."))
+        self.assertFalse(intent.is_question("Don't stop before the tests pass."))
+        self.assertFalse(self._asked_only("Create a CLI that prints the date. Keep it small."))
+        self.assertTrue(intent.is_question("Do not you think it is done?"))
+        self.assertTrue(intent.is_question("do you know why app.py fails"))
+
     def test_questions_and_negations_still_change_nothing(self):
         for t in ("show me the diff", "how should I patch it?", "does app.py sanitize the input?",
                   "list the bugs, do not patch anything", "explain the bug, don't rewrite anything",
-                  "what should we edit first?"):
+                  "what should we edit first?", "how do I build a wheel?", "why does make the target fail?"):
             self.assertTrue(self._asked_only(t), t)
 
 

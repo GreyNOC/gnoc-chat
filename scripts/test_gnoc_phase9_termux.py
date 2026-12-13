@@ -67,9 +67,6 @@ def termux_env(root, version="0.118"):
 
 
 # ---------------------------------------------------------------- the detector
-# install.sh writes the PATH line where a login shell reads it: ~/.bash_profile on macOS, ~/.bashrc elsewhere
-BASH_RC = ".bash_profile" if sys.platform == "darwin" else ".bashrc"
-
 class Detector(unittest.TestCase):
     def test_termux_version_marks_termux(self):
         self.assertTrue(P.is_termux({"TERMUX_VERSION": "0.118"}, lambda p: False))
@@ -245,7 +242,7 @@ class Installer(unittest.TestCase):
         self.assertTrue(os.path.islink(link))
         self.assertEqual(os.readlink(link), os.path.join(self.app, "gnoc-launcher"))
         self.assertFalse(os.path.exists(os.path.join(self.home, ".local", "bin", "gnoc")))
-        self.assertFalse(os.path.exists(os.path.join(self.home, BASH_RC)))
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".bashrc")))
         with open(self.log) as fh:
             self.assertIn("launcher help", fh.read())
 
@@ -275,7 +272,7 @@ class Installer(unittest.TestCase):
         bin_dst = os.path.join(self.home, ".local", "bin")
         self.assertIn(f"mkdir -p {bin_dst}", actions)
         self.assertIn(f"ln -sf {os.path.join(self.app, 'gnoc-launcher')} {os.path.join(bin_dst, 'gnoc')}", actions)
-        self.assertTrue(any(a.startswith(f"append to {os.path.join(self.home, BASH_RC)}: export PATH=")
+        self.assertTrue(any(a.startswith(f"append to {os.path.join(self.home, '.bashrc')}: export PATH=")
                             for a in actions), actions)
         self.assertEqual(self._created(), before)
 
@@ -287,7 +284,7 @@ class Installer(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         bin_dst = os.path.join(self.home, ".local", "bin")
         self.assertEqual(os.readlink(os.path.join(bin_dst, "gnoc")), os.path.join(self.app, "gnoc-launcher"))
-        with open(os.path.join(self.home, BASH_RC)) as fh:
+        with open(os.path.join(self.home, ".bashrc")) as fh:
             self.assertEqual(fh.read(), f'\n# added by the gnoc chat installer\nexport PATH="{bin_dst}:$PATH"\n')
         with open(self.log) as fh:
             self.assertEqual(fh.read(), f"launcher help PYTHON={sys.executable}\n")
@@ -296,7 +293,7 @@ class Installer(unittest.TestCase):
         self.assertNotIn("Termux", out)
         # a second run adds no second PATH line
         rc, _ = self.run_install({})
-        with open(os.path.join(self.home, BASH_RC)) as fh:
+        with open(os.path.join(self.home, ".bashrc")) as fh:
             self.assertEqual(fh.read().count("export PATH="), 1)
 
     def test_linux_missing_python_keeps_the_desktop_hint(self):

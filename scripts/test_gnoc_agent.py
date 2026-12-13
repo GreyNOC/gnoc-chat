@@ -545,8 +545,7 @@ class PromptLine(unittest.TestCase):
         ])
         path, err = G.export_transcript(a)
         self.assertIsNone(err)
-        # the export path is resolved; the temp folder may be reached through a link (macOS: /var -> /private/var)
-        self.assertTrue(path.startswith(os.path.join(os.path.realpath(self.tmp), "out") + os.sep))
+        self.assertTrue(path.startswith(os.path.join(self.tmp, "out") + os.sep))
         body = open(path).read()
         self.assertIn("## You", body) and self.assertIn("do the thing", body)
         self.assertIn("### tool: bash", body)
@@ -838,6 +837,42 @@ class Undo(unittest.TestCase):
 
     def tearDown(self):
         G.AGENT_DIR, G._ACTIVE_ROOT[0] = self.saved
+
+    BOOK = ("class Ledger:\n    def balance(self, a):\n        return 0\n\n    def entries(self):\n        return []\n")
+    TRANSFER = "\n    @classmethod\n    def transfer(cls, d, s, t, c):\n        return None\n"
+
+    def _book(self, text=None):
+        with open(os.path.join(G._ACTIVE_ROOT[0], "book.py"), "w") as fh:
+            fh.write(text or self.BOOK)
+
+    def _read_book(self):
+        with open(os.path.join(G._ACTIVE_ROOT[0], "book.py")) as fh:
+            return fh.read()
+
+    def test_a_second_definition_of_a_method_is_refused_and_changes_nothing(self):
+        """gnoc code long-horizon drive 2026-12-12: each edit replaced one method with itself plus `transfer`;
+        seven copies of transfer ended in book.py, and only the last one counted."""
+        self._book()
+        out = G.t_edit_file(self.ctx, "book.py", "        return 0\n", "        return 0\n" + self.TRANSFER)
+        self.assertTrue(out.startswith("edited"), out)
+        before = self._read_book()
+        out = G.t_edit_file(self.ctx, "book.py", "        return []\n", "        return []\n" + self.TRANSFER)
+        self.assertTrue(out.startswith("refused: this edit would define Ledger.transfer a second time"), out)
+        self.assertEqual(self._read_book(), before)
+
+    def test_same_names_in_other_scopes_and_redefining_decorators_are_fine(self):
+        self._book("class A:\n    def run(self):\n        return 1\n\nclass B:\n    pass\n")
+        out = G.t_edit_file(self.ctx, "book.py", "    pass\n", "    def run(self):\n        return 2\n")
+        self.assertTrue(out.startswith("edited"), out)              # B.run beside A.run: two scopes
+        self._book("class C:\n    @property\n    def x(self):\n        return 1\n")
+        out = G.t_edit_file(self.ctx, "book.py", "        return 1\n",
+                            "        return 1\n\n    @x.setter\n    def x(self, v):\n        pass\n")
+        self.assertTrue(out.startswith("edited"), out)              # a property's setter is meant to repeat it
+
+    def test_a_duplicate_that_was_already_there_does_not_block_other_edits(self):
+        self._book("def f():\n    return 1\n\ndef f():\n    return 2\n\nX = 1\n")
+        out = G.t_edit_file(self.ctx, "book.py", "X = 1", "X = 2")
+        self.assertTrue(out.startswith("edited"), out)
 
     def test_edit_then_undo_restores(self):
         G.t_edit_file(self.ctx, "app.py", "b = 2", "b = 3")
@@ -1836,11 +1871,6 @@ class Media(unittest.TestCase):
         self.assertIn("no mark named", why)
 
 
-# macOS has no mouse/keyboard backend, so the desktop tool is not offered there at all (gnoc_agent drops it)
-_NO_DESKTOP = unittest.skipUnless("desktop" in G.TOOLS, "the desktop tool is not offered on this platform")
-
-
-@_NO_DESKTOP
 class DesktopGate(unittest.TestCase):
     def setUp(self):
         self.ctx = G.Ctx({})
@@ -2773,14 +2803,6 @@ class LaunchDir(unittest.TestCase):
         self.assertEqual(G.launch_dir("/home")[0], home)
         self.assertNotEqual(G.launch_dir(home)[0], ws)
         self.assertEqual(G.launch_dir("/nonexistent-dir-xyz")[0], None)
-
-    def test_macos_system_dirs_are_system_roots_by_their_real_path(self):
-        # macOS resolves /etc to /private/etc before the check: launching there contained the chat to /private/etc
-        for d in ("/private/etc", "/private/etc/ssh", "/System/Library", "/Library/Preferences", "/Users"):
-            self.assertTrue(G._system_root(d), d)
-        # a real folder: macOS mounts /home under /System/Volumes/Data, so a made-up /home path is not one
-        for d in ("/Users/someone/project", "/private/var/folders/ab/T/gnoc-x", os.path.realpath(tempfile.mkdtemp())):
-            self.assertFalse(G._system_root(d), d)
 
     def test_launching_inside_a_target_selects_that_program(self):
         ws = G.WS
@@ -6355,8 +6377,7 @@ class HuntTurnToolset(unittest.TestCase):
             self.assertIn(must, hunt, must)
         for never in ("desktop", "email_inbox", "generate_image", "malware", "git", "code_review", "econ_bet"):
             self.assertNotIn(never, hunt, never)
-            if never in G.TOOLS:   # desktop is not offered at all where there is no backend (macOS)
-                self.assertIn(never, full, never)
+            self.assertIn(never, full, never)
         self.assertLess(G._tool_tokens(G.turn_tools(False, False, hunt=True)),
                         0.7 * G._tool_tokens(G.turn_tools(False, False)))
         self.assertTrue(G.is_hunt_directive("[HUNT program-104 / focus: ato] PHASE PROBE ..."))
@@ -7647,7 +7668,6 @@ class ApprovalSeesNormalizedArgs(unittest.TestCase):
         self.assertTrue(G._needs_approval("git", {"action": "COMMIT"}, ctx))
         self.assertTrue(G._needs_approval("git", {"action": " commit "}, ctx))
 
-    @_NO_DESKTOP
     def test_desktop_request_in_any_case_always_asks(self):
         ctx = G.Ctx({})
         for a in ("request", "Request", "REQUEST"):
@@ -8066,15 +8086,7 @@ class BottomBarTests(unittest.TestCase):
         size(slave, 40, 100)                   # restored, larger
         os.kill(pid, _sig.SIGWINCH)
         drain(0.8)
-        # keep reading until the child exits: macOS's pty buffer is small, so a child still drawing blocked in
-        # write() once nobody read, and a bare waitpid() waited for it forever (CI, 2026-12-12)
-        end = time.time() + 30
-        while not os.waitpid(pid, os.WNOHANG)[0]:
-            if time.time() > end:
-                os.kill(pid, _sig.SIGKILL)
-                os.waitpid(pid, 0)
-                break
-            drain(0.1)
+        os.waitpid(pid, 0)
         os.close(master)
         os.close(slave)
         on_min = out[0][a:b].decode("utf-8", "replace")
@@ -9051,20 +9063,6 @@ class DriveFixes20261024(unittest.TestCase):
         master, slave = os.openpty()
         saved = sys.stdin
         sys.stdin = os.fdopen(slave, "r", closefd=False)
-        import threading
-        stop = threading.Event()
-
-        def drain():
-            # macOS: restoring the mode (TCSADRAIN) waits until the terminal side has read the pty's output, and
-            # here nobody read the master, so the pause hung (CI, 2026-12-12). A terminal always reads it.
-            import select
-            while not stop.is_set():
-                try:
-                    if select.select([master], [], [], 0.05)[0]:
-                        os.read(master, 4096)
-                except OSError:
-                    return
-        threading.Thread(target=drain, daemon=True).start()
         try:
             ta = gnoc_typeahead.TypeAhead()
             self.assertTrue(ta.start())
@@ -9085,7 +9083,6 @@ class DriveFixes20261024(unittest.TestCase):
             self.assertEqual(ta.buf, "half", "the half-typed line survives the pause")
             ta.stop()
         finally:
-            stop.set()
             sys.stdin = saved
             os.close(master)
             os.close(slave)

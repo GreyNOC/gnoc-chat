@@ -83,7 +83,6 @@ import shutil
 import signal
 import secrets
 import socket
-import socketserver
 import struct
 import subprocess
 import sys
@@ -3468,12 +3467,6 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 64
-
-    def server_bind(self):
-        # HTTPServer.server_bind asks reverse DNS for its own address (socket.getfqdn) before it listens: where the
-        # resolver does not answer for 127.0.0.1 (the macOS CI runner, ~30 s) the port stayed shut that long
-        socketserver.TCPServer.server_bind(self)
-        self.server_name, self.server_port = str(self.server_address[0]), self.server_address[1]
 
 
 def serve(host=None, port=None):

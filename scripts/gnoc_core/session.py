@@ -37,6 +37,7 @@ INJECTED = (NOTES_TAG, "[HUNT ", "BOT EVENTS", "BOT FINDINGS", "Now answer me di
             # had been wrapped in a preamble (2026-11-18 QA/QC)
             "[an earlier request here was interrupted", "You laid out a plan but have not carried it out",
             "You carried out part of this", "You produced no answer", "You answered with nothing",
+            "Nothing has run since you last changed the code",
             "You wrote ", "Your answer ended with", "Your last tool call could not be parsed",
             "Your last test run FAILED", "You changed code and have not run", "You changed a file the browser",
             "An independent review of your diff", "That is the same answer as your last turn",

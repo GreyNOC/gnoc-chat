@@ -144,6 +144,86 @@ def _repair_kit(yellow):
     return ask, repaired
 
 
+def endpoint_cmd(agent, arg, loop=False):
+    """`/endpoint <url> [goal]` and `/hunt-endpoint <url> [goal]`: an endpoint THE USER names becomes the
+    scope, with no program intake behind it.
+
+    Typing the command is the authorization (the same consent model as /collab import): the scope is
+    minted from these exact words, recorded in targets/endpoint-<host>/PROGRAM.md, and covers that
+    one exact host. `/endpoint` alone shows the active/last endpoint hunts; `/endpoint revoke <handle>`
+    takes one away.
+    """
+    (
+        WS, dim, green, red, say, white, yellow,
+    ) = bind(
+        "WS", "dim", "green", "red", "say", "white", "yellow",
+    )
+    import gnoc_endpoint
+    text = str(arg or "").strip()
+    if not text or text.lower() in ("status", "list", "ls"):
+        rows = [r for r in gnoc_endpoint.all_profiles(WS) if not r.get("revoked")]
+        active = agent.ctx.program if gnoc_endpoint.is_profile(agent.ctx.program, WS) else ""
+        if active:
+            say(gnoc_endpoint.summary(active, WS))
+            rows = [r for r in rows if r.get("program") != active]
+            if rows:
+                say(dim("  other endpoint hunts: " + ", ".join(r["program"] for r in rows)))
+            return
+        if rows:
+            for row in rows:
+                say(gnoc_endpoint.summary(row["program"], WS))
+            say(dim("  work one with: /endpoint <url> [goal]   ·   /hunt-endpoint <url> runs the loop"))
+            return
+        say(yellow("  no endpoint hunt yet") + dim("  ·  /endpoint https://host/path [goal] names one; "
+                                                   "any line you type that orders work on an endpoint "
+                                                   "(\"hunt https://host/path\") does the same"))
+        return
+    word, _, rest = text.partition(" ")
+    if word.lower() in ("revoke", "rm", "remove", "off", "clear"):
+        handle = rest.strip() or (agent.ctx.program if gnoc_endpoint.is_profile(agent.ctx.program, WS) else "")
+        if not handle:
+            say(red("  usage: /endpoint revoke <handle>   (/endpoint lists them)"))
+            return
+        if not gnoc_endpoint.revoke(handle, WS, why="revoked in the chat"):
+            say(red(f"  {handle} is not an endpoint engagement"))
+            return
+        say(green("● ") + f"revoked {handle}: no host passes its gate now")
+        if agent.ctx.program == handle:
+            agent.s.pop("program", None)
+            agent.s.pop("program_src", None)
+            agent.s["stance"] = "general"
+            with __import__("contextlib").suppress(Exception):
+                agent.save()
+        return
+    url, _, goal = text.partition(" ")
+    got = gnoc_endpoint.authorize(url, line=text, source="chat", ws=WS)
+    if not got.get("ok"):
+        say(red("  endpoint: ") + str(got.get("reason") or "refused"))
+        return
+    if gnoc_endpoint.is_profile(got["program"], WS):
+        say(green("● ") + f"endpoint hunt scope: {got['host']}  ->  program={got['program']}")
+        for ln in gnoc_endpoint.summary(got["program"], WS).splitlines()[1:]:
+            say(dim(ln))
+    else:
+        # the host already belongs to an intaken program: work that program, exactly as before
+        say(dim(f"  {got['host']} is already in scope for {got['program']} - using it"))
+    agent.s["program"] = got["program"]
+    agent.s["stance"] = "hunt"
+    agent.s["program_src"] = {"program": got["program"], "how": f"/{('hunt-endpoint' if loop else 'endpoint')} "
+                              f"{url}", "sid": agent.s.get("sid")}
+    with __import__("contextlib").suppress(Exception):
+        agent.save()
+    goal = (goal or "").strip()
+    if loop:
+        agent.hunt(got["program"], goal or text)
+    elif goal:
+        agent.s["_typed"] = goal
+        agent.turn(goal)
+    else:
+        say(white("  now say what to do with it") + dim(f"  (probes run through http_request with "
+                                                         f"program={got['program']!r})"))
+
+
 def handle_slash(agent, line, legacy):
     (
         BAR, DEFENDER_WATCH, _turn_core, EFFORT, EFFORTS, MON, OFFLINE, PLAIN, REASONING_NAMES, SKIP_PERMS, SPIN,
@@ -208,6 +288,11 @@ def handle_slash(agent, line, legacy):
             say(green("● ") + change_dir(agent.ctx, d, goal or f"hunt {prog or ''}".strip()))
         warn_goal_excluded(prog, goal)   # T-303: the goal text gets the same exclusion check a hypothesis gets
         agent.hunt(prog, goal)
+    elif cmd in ("endpoint", "hunt-endpoint", "hunt-ep", "ep"):
+        # ENDPOINT HUNT: ONE endpoint he names is the whole scope - no program intake, no platform export.
+        # The model cannot reach this path (slash commands are typed only), which is what keeps "he named
+        # it" the authorization. /hunt-endpoint also runs the continuous loop.
+        endpoint_cmd(agent, rest, loop=cmd in ("hunt-endpoint", "hunt-ep"))
     elif cmd == "bot":
         say(t_bot(agent.ctx, rest.strip() or "summary"))
     elif cmd == "goal":

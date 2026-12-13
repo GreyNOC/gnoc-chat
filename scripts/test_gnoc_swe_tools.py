@@ -341,8 +341,6 @@ class TestRunTests(RepoCase):
                          ["cargo", "test", "--test", "api", "t"])
         self.assertEqual(T.test_argv(r, os.path.join(r, "a.test.mjs"))[0], ["node", os.path.join(r, "a.test.mjs")])
         self.assertIn("--test-name-pattern=add", T.test_argv(r, os.path.join(r, "a.test.mjs"), name="add")[0])
-        # a filtered run asks for TAP: Node 23+'s default spec report cannot tell "nothing matched" from a pass
-        self.assertIn("--test-reporter=tap", T.test_argv(r, os.path.join(r, "a.test.mjs"), name="add")[0])
         self.write("package.json", json.dumps({"devDependencies": {"vitest": "1"}}))
         self.assertEqual(T.test_argv(r, os.path.join(r, "a.test.ts"), name="adds")[0],
                          ["npx", "--no-install", "vitest", "run", "a.test.ts", "-t", "adds"])

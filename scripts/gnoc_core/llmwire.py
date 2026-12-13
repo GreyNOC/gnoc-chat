@@ -1,6 +1,7 @@
 """Model-wire shaping and repair: OpenAI conversion, think-stream filters, degenerate-output detection."""
 import http.client
 import json
+import os
 import re
 import socket
 
@@ -407,6 +408,26 @@ def _degenerate(chunks):
         if run * unit >= _DEGEN_MIN_RUN:
             return True
     return False
+
+
+# Reasoning one step may spend before it has said or called anything (characters, about 4 to a token). qwen3:8b,
+# partly on the CPU of an 8 GB card, reasoned ~12,000 tokens three times in one long-horizon build (gnoc code drive
+# 2026-12-12): 5 to 7 minutes each, until the 32k context was full and the reply was cut, with no repeated sentence
+# for _think_loop to catch. Its ordinary steps generated 300 to 600 tokens in all; at 24,000 characters the cut came
+# after ~6,000 tokens, still 8 minutes at that card's 12 tokens/s. 12,000 (~3,000 tokens) is five times the
+# biggest ordinary step; a model that reasons longer on purpose gets GNOC_THINK_BUDGET.
+THINK_BUDGET_CHARS = 12_000
+THINK_BUDGET_MIN = 4_000
+
+
+def _think_budget():
+    """The reasoning budget for one step: GNOC_THINK_BUDGET (characters, at least THINK_BUDGET_MIN), else the
+    default. A value that is not a number is ignored."""
+    try:
+        n = int(os.environ.get("GNOC_THINK_BUDGET") or 0)
+    except ValueError:
+        n = 0
+    return max(n, THINK_BUDGET_MIN) if n else THINK_BUDGET_CHARS
 
 
 def _think_loop(tail):
