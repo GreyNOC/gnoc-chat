@@ -5,7 +5,7 @@ WHY (spec .claude/state/hunt-loop/SPEC-0security-alignment-20261109.md, T1.5 and
   A draft was report.md + GATES.md + FORM.md prose. Nothing recorded the VRT id and its priority, who judged
   each gate (and on which model family), or whether the evidence a gate judged is still the evidence on disk.
   Receipts: the Bugcrowd P3 floor (2026-11-05) lived in scripts/bbtools/vrt.py and no gnoc_*.py called
-  it; three byte-identical control PNGs under three names (program-28, 2026-11-08) passed a "len(pngs) >= 2"
+  it; three byte-identical control PNGs under three names (program-30, 2026-11-08) passed a "len(pngs) >= 2"
   gate; a liveness json outside evidence/ and a stray "# " in SUBMIT-TITLE.txt went unnoticed.
 
   Ideas from 0sec-labs/0 (MIT OR Apache-2.0), reimplemented here, no code copied:

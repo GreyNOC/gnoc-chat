@@ -251,6 +251,10 @@ def endpoint_cmd(agent, arg, loop=False, redteam=False):
         agent.save()
     goal = (goal or "").strip()
     if loop:
+        # POINT AND SHOOT: the first request goes out here, before the model's first turn, so the
+        # hunt starts from a capture of the endpoint instead of a request to go and fetch one
+        from .cli import fire_baseline_shot
+        fire_baseline_shot(agent, got["program"], got.get("seed") or "")
         agent.hunt(got["program"], goal or text)
     elif goal:
         agent.s["_typed"] = goal

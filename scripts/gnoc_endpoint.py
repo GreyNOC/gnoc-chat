@@ -290,27 +290,59 @@ def is_promote_order(text: str) -> bool:
 
 # a line that is ONLY a target (plus, at most, a short goal): point and shoot
 _BARE_TARGET = re.compile(r"(?i)^\s*(?P<target>https?://\S+)\s*(?P<goal>.*)$")
+# the same, written the way a shell user says it: "api.acme.test/v1/orders/7" (no scheme)
+_BARE_HOST = re.compile(r"(?i)^\s*(?P<target>(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}"
+                        r"(?::\d{1,5})?(?:/[^\s]*)?)\s*(?P<goal>.*)$")
+# words that INTRODUCE a goal after a bare target ("https://x for the id parameter"); without one,
+# a sentence like "api.acme.test is down" is a statement about a host, not an order to hunt it
+_GOAL_LEAD = re.compile(r"(?i)^(for|focus|goal|check|test|hunt|probe|look|:|-|—|–)")
 
 
 def bare_target(text: str) -> bool:
     """POINT AND SHOOT: the line is just the target - no verb at all.
 
-    "https://api.acme.test/v1/orders/7" is what a red team types when it means "go". A pasted raw
-    request counts too. A question ("...?") and a negation do not, and neither does a long sentence
-    that merely starts with a URL: the goal after the target is limited to a short phrase so a
-    paragraph of prose is not silently turned into an order.
+    "https://api.acme.test/v1/orders/7" - or "api.acme.test/v1/orders/7" - is what a red team types
+    when it means "go". A pasted raw request counts too. A question ("...?") and a negation do not,
+    and neither does a long sentence that merely starts with a URL: the goal after the target is
+    limited to a short phrase so a paragraph of prose is not silently turned into an order.
     """
+    return _bare_endpoint(text) is not None
+
+
+def _bare_endpoint(text: str) -> dict | None:
+    """The endpoint of a bare-target line, or None (see bare_target)."""
     line = str(text or "").strip()
     if not line or line.startswith("/") or line.rstrip().endswith("?"):
-        return False
+        return None
     if _NEGATED.search(line):
-        return False
-    if raw_request_endpoint(line):
-        return True
-    m = _BARE_TARGET.match(line)
+        return None
+    raw = raw_request_endpoint(line)
+    if raw:
+        return raw
+    m = _BARE_TARGET.match(line) or _BARE_HOST.match(line)
     if not m:
-        return False
-    return len(m.group("goal").split()) <= 12
+        return None
+    goal = m.group("goal").strip()
+    if len(goal.split()) > 12:
+        return None                     # a paragraph that happens to start with a host is prose
+    if goal and not _GOAL_LEAD.match(goal):
+        # "api.acme.test is down" is a STATEMENT about a host, not an order to hunt it: a bare
+        # target with words after it only counts when the words are introduced as a goal
+        return None
+    url = _clean_url(m.group("target"))
+    host = extract_host(url)
+    if not host:
+        return None
+    try:
+        path = urlsplit(url).path or "/"
+    except ValueError:
+        path = "/"
+    return {"host": host.lower().rstrip("."), "url": url, "path": path}
+
+
+def bare_endpoint(text: str) -> dict | None:
+    """The endpoint a point-and-shoot line names, or None. Host-shaped lines are included."""
+    return _bare_endpoint(text)
 
 
 def asks_auto(text: str, bare_token: bool = False) -> bool:
@@ -566,7 +598,7 @@ def authorize(url_or_line: str, line: str = "", source: str = "chat", ws: str | 
 def _program_handle(host: str, chosen: str = "") -> str:
     """The handle for a PROGRAM made from this endpoint: his name for it, else the host itself.
 
-    A program handle may contain dots (`api.acme-labs.net` is legal and unambiguous), so there is no
+    A program handle may contain dots (`program-14` is legal and unambiguous), so there is no
     clever abbreviation to collide by accident. A name in the `endpoint-` namespace is refused: that
     prefix is the engagement namespace, and mixing them would let a program hide from the pickers.
     """

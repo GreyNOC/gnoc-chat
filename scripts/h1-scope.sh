@@ -96,7 +96,7 @@ fi
     awk -F'\t' '$1 ~ /URL|API/ && $2 ~ /:\/\/[^\/]+\/./ && $2 !~ /:\/\/[^\/]+\/\*?$/ {print "#      " $2}' "$ASSETS" | sort -u
   fi
   # PATH SCOPING (fix 2026-10-02). The previous writer ran 's#/.*$##', which DELETED the path
-  # from every asset. A program scoped to three payment paths (program-30: /account/agodacash,
+  # from every asset. A program scoped to three payment paths (program-32: /account/agodacash,
   # /book/, /account/cashback) was therefore recorded as the bare host, telling every agent and
   # every gate that the WHOLE site was in scope. That is a scope-SAFETY defect, not cosmetics:
   # it authorises out-of-scope testing. The host is still emitted on its own column because the

@@ -272,7 +272,7 @@ def locked_program():
     """The program the session LOCK pins (scripts/hunt-loop/lock.sh set <handle>), or ''. A locked program is
     the user's named target: the bot works it indefinitely and never rotates off it on its own (CLAUDE.md, SINGLE
     NAMED TARGET). 2026-10-26 00:30Z: program-0 (locked) finished its 6-host sweep, the fixed rules marked it
-    exhausted, rewrote AUTO-HUNT to `target` and auto-target intook and swept program-07 for 40 minutes."""
+    exhausted, rewrote AUTO-HUNT to `target` and auto-target intook and swept program-08 for 40 minutes."""
     p = read(LOCK_FILE).strip().split()[:1]
     p = p[0] if p else ""
     return p if p and os.path.isfile(os.path.join(WS, "targets", p, "SCOPE.txt")) else ""
@@ -1406,7 +1406,7 @@ def follow_up_lane(d, program, done):
     lane = f"brain-{slug}-{datetime.now(timezone.utc):%m%d%H%M}"
     lanedir = os.path.join(WS, "targets", program, "hunts", lane)
     os.makedirs(os.path.join(lanedir, "raw"), exist_ok=True)
-    harness = os.path.join(WS, "targets/program-61/hunts/calllog-api-20261020/p.py")  # generic, scope-checked, GET-safe
+    harness = os.path.join(WS, "targets/program-63/hunts/calllog-api-20261020/p.py")  # generic, scope-checked, GET-safe
     import shutil
     shutil.copy(harness, os.path.join(lanedir, "p.py"))
     with open(os.path.join(lanedir, "BRIEF.md"), "w") as f:

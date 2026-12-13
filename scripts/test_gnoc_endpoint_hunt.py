@@ -28,7 +28,7 @@ import gnoc_endpoint as E  # noqa: E402
 import gnoc_tools.net as N  # noqa: E402
 from bbtools import lib_scope  # noqa: E402
 
-HOST = "api.acme-labs.net"
+HOST = "program-14"
 URL = "https://" + HOST + "/v1/users/42"
 HANDLE = "endpoint-" + HOST
 
@@ -456,6 +456,13 @@ class Prompt(unittest.TestCase):
         self.assertIn("EXACT host", text)
         self.assertNotIn("ask for a bug-bounty program", text.lower())
 
+    def test_block_states_the_point_and_shoot_posture(self):
+        E.authorize(URL, line="redteam " + URL, ws=self.ws)
+        ctx = type("Ctx", (), {"program": HANDLE, "s": {"redteam": True}})()
+        text = G._endpoint_block(ctx)
+        self.assertIn("POINT AND SHOOT", text)
+        self.assertIn("Approvals are OFF", text)
+
     def test_block_is_silent_for_a_normal_program(self):
         self.assertEqual(self._block("globex"), "")
         self.assertEqual(self._block(""), "")
@@ -631,6 +638,62 @@ class ChatOrders(unittest.TestCase):
         self.assertTrue(agent.s.get("auto"), "redteam means approvals off")
         self.assertTrue(agent.s.get("redteam"))
         self.assertEqual([p for p, _ in agent.hunted], [HANDLE])
+
+    def test_a_bare_host_with_a_path_is_point_and_shoot(self):
+        from gnoc_core import cli
+        agent = _FakeAgent()
+        req = cli.endpoint_hunt_request(HOST + "/v1/orders/7")
+        self.assertTrue(req and req["bare"] and req["loop"], "no scheme needed")
+        self.assertEqual(req["endpoints"][0]["host"], HOST)
+        self.assertTrue(cli.endpoint_then_hunt(agent, req))
+        self.assertEqual([p for p, _ in agent.hunted], [HANDLE])
+
+    def test_a_statement_about_a_host_is_not_an_order(self):
+        from gnoc_core import cli
+        self.assertIsNone(cli.endpoint_hunt_request(HOST + " is down"))
+        self.assertIsNone(cli.endpoint_hunt_request(HOST + "/v1 x is what the docs say"))
+
+    def test_the_first_shot_goes_out_before_the_first_model_turn(self):
+        from gnoc_core import cli
+        agent = _FakeAgent()
+        seen = []
+
+        class Recorder:
+            def __call__(self, ctx, url, program=None, method="GET", **kw):
+                seen.append(("shot", url, program, method))
+                return "HTTP 200 | 41 bytes | saved raw/abc.json"
+
+        saved = G.t_http_request
+        agent.hunt = lambda program, goal="": seen.append(("hunt", program))
+        G.t_http_request = Recorder()
+        try:
+            req = cli.endpoint_hunt_request("hunt " + URL)
+            self.assertTrue(cli.endpoint_then_hunt(agent, req))
+        finally:
+            G.t_http_request = saved
+        self.assertEqual([s[0] for s in seen], ["shot", "hunt"], "the shot comes first")
+        self.assertEqual(seen[0][1:], (URL, HANDLE, "GET"))
+        self.assertTrue(any("baseline shot" in x for x in _Say.said), _Say.said[-3:])
+
+    def test_slash_redteam_fires_the_baseline_and_raises_no_prompt(self):
+        agent = _FakeAgent()
+        seen = []
+
+        class Recorder:
+            def __call__(self, ctx, url, program=None, method="GET", **kw):
+                seen.append(url)
+                return "HTTP 200 | ok"
+
+        saved = G.t_http_request
+        agent.hunt = lambda program, goal="": seen.append(("hunt", program))
+        G.t_http_request = Recorder()
+        try:
+            G.handle_slash(agent, "/redteam " + URL, {})
+        finally:
+            G.t_http_request = saved
+        self.assertEqual(seen[0], URL, "the shot is fired before the loop")
+        self.assertEqual(seen[1], ("hunt", HANDLE))
+        self.assertTrue(agent.s.get("redteam") and agent.s.get("auto"))
 
     def test_program_and_hunt_in_one_breath_runs_the_loop(self):
         from gnoc_core import cli

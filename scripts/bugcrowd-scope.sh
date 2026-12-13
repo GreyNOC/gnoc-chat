@@ -2,7 +2,7 @@
 # bugcrowd-scope.sh <engagement-code> [--refresh]
 #
 # Given a Bugcrowd engagement code (the last path segment of the public brief URL,
-# e.g. "program-25" from https://bugcrowd.com/engagements/program-25), pull
+# e.g. "program-27" from https://bugcrowd.com/engagements/program-27), pull
 # its in-scope targets + program policy and write targets/<code>/SCOPE.txt and
 # targets/<code>/PROGRAM.md, ready for the scope gate and target-modeler.
 #
@@ -58,7 +58,7 @@ for a in "$@"; do
     --refresh) REFRESH=1 ;;
     -h|--help)
       echo "usage: bugcrowd-scope.sh <engagement-code> [--refresh]" >&2
-      echo "example: bugcrowd-scope.sh program-25" >&2
+      echo "example: bugcrowd-scope.sh program-27" >&2
       echo "find codes: curl -s 'https://bugcrowd.com/engagements.json?category=bug_bounty' | jq -r '.engagements[].briefUrl'" >&2
       exit 0 ;;
     -*) echo "unknown flag: $a" >&2; exit 2 ;;
@@ -67,14 +67,14 @@ for a in "$@"; do
 done
 if [ -z "$HANDLE" ]; then
   echo "usage: bugcrowd-scope.sh <engagement-code> [--refresh]" >&2
-  echo "example: bugcrowd-scope.sh program-25" >&2
+  echo "example: bugcrowd-scope.sh program-27" >&2
   exit 1
 fi
 # Accept a pasted brief URL or "engagements/<code>" and reduce it to the bare code.
 HANDLE=$(printf '%s' "$HANDLE" | sed -E 's#^https?://[^/]+/##; s#^/+##; s#^engagements/##; s#[/?#].*$##')
 case "$HANDLE" in
   ""|*[!A-Za-z0-9._-]*)
-    echo "bad engagement code '$HANDLE' (expected the last path segment of the brief URL, e.g. program-25)" >&2
+    echo "bad engagement code '$HANDLE' (expected the last path segment of the brief URL, e.g. program-27)" >&2
     exit 1 ;;
 esac
 
@@ -362,7 +362,7 @@ open(scope_p, "w", encoding="utf-8").write(nl.join(L) + nl)
 
 # --- WILDCARD-SHADOW CHECK -------------------------------------------------------------
 # A target Bugcrowd puts in an inScope=false group can still be a SUBDOMAIN of an
-# in-scope WILDCARD sitting above the divider (program-96 lists `*.app.example.com` in scope
+# in-scope WILDCARD sitting above the divider (program-98 lists `*.app.example.com` in scope
 # and `*.app.example.com` out of scope). Both scope parsers match the wildcard and
 # STOP READING at the divider, so the gate will NOT block that host. That is documented,
 # intentional parser behavior (targets/README.md; the lib_scope demo asserts it), not a

@@ -780,7 +780,7 @@ def _endpoint_block(ctx):
         return ""
     host = str(data.get("host") or "")
     seed = str(data.get("seed") or "")
-    return "\n".join([
+    lines = [
         "",
         "ENDPOINT HUNT - the endpoint below is the one THE USER named, and it is the whole scope. There is no bug",
         "bounty program behind this engagement: no platform export, no SCOPE.txt from HackerOne/Bugcrowd,",
@@ -795,7 +795,18 @@ def _endpoint_block(ctx):
         "stays refused, and a refusal is the gate working, not an obstacle to route around.",
         "FILING: nothing is submitted from here. A confirmed bug is written up for them by hand "
         "(/report, evidence from the captures), not sent to a platform.",
-    ]) + "\n"
+    ]
+    if (getattr(ctx, "s", None) or {}).get("redteam"):
+        # /redteam is the point-and-shoot posture: approvals are off, so a turn that STOPS TO ASK is
+        # the failure mode. The hard stops below are not approvals and still apply.
+        lines += [
+            "POSTURE: POINT AND SHOOT (/redteam). Approvals are OFF for this session: fire the request you",
+            "would otherwise ask about, then read the capture. Do not stop to confirm, do not write a plan",
+            "first, and do not ask them to approve a probe. The SCOPE gate, the policy/rate path and the deny",
+            "lists are still hard stops - a refusal is the gate's answer, not something to work around, and",
+            "a probe that needs an account the user has not saved is a NEEDS:, not a reason to stall.",
+        ]
+    return "\n".join(lines) + "\n"
 
 
 def _graph_block(ctx):

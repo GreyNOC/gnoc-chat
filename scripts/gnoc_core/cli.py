@@ -459,6 +459,11 @@ def endpoint_hunt_request(line):
     if not (gnoc_endpoint.is_hunt_order(text) or promote or bare):
         return None
     eps = gnoc_endpoint.endpoints(text)
+    if not eps and bare:
+        # a bare host/path ("api.acme.test/v1/orders/7") is one endpoint the parser did not need to
+        # scrape out of prose: it IS the line
+        one = gnoc_endpoint.bare_endpoint(text)
+        eps = [one] if one else []
     if not eps:
         return None
     # a bare target (or a pasted raw request) means "go": it starts the loop, not a single turn
@@ -522,12 +527,45 @@ def endpoint_then_hunt(agent, req):
     with contextlib.suppress(Exception):
         agent.save()
     if req["loop"]:
+        # POINT AND SHOOT: fire the baseline request here, before the model's first turn, so the
+        # hunt starts from a real capture of the endpoint instead of a request to go and get one
+        fire_baseline_shot(agent, prog, first.get("seed") or "")
         # the loop's own first phase re-reads the endpoint from the prompt block; the goal carries his words
         agent.hunt(prog, line if len(line) < 400 else line[:400])
     else:
         agent.s["_typed"] = line
         agent.turn(line)
     return True
+
+
+def fire_baseline_shot(agent, program, seed):
+    """Fire ONE GET at the endpoint through http_request, before any model turn.
+
+    A red team that has just been pointed at a target expects a shot, not a turn spent deciding to
+    fetch the page. This is the same request the model would send: the program gate (exact host, no
+    subdomains), the policy/rate path, the identification header and a raw capture on disk - so the
+    RECON turn fingerprints from evidence rather than guessing, and `http_request` GET needs no
+    approval. Never raises: a target that is down is reported and the hunt carries on.
+    """
+    (
+        dim, red, say, t_http_request,
+    ) = bind(
+        "dim", "red", "say", "t_http_request",
+    )
+    if not seed:
+        return ""
+    try:
+        out = str(t_http_request(agent.ctx, seed, program=program, method="GET") or "")
+    except Exception as e:  # noqa: BLE001 - the hunt must not die because the target did
+        say(red("  baseline shot failed: ") + dim(f"{type(e).__name__}: {e}"))
+        return ""
+    lines = [ln for ln in out.strip().splitlines() if ln.strip()]
+    first = " | ".join(lines[:2])[:220] if lines else "no answer"
+    if out.lstrip().lower().startswith(("refused", "out_of_scope", "bad arguments")):
+        say(red("  baseline shot: ") + dim(first))
+    else:
+        say(dim(f"  baseline shot: {first}"))
+    return out
 
 
 def set_repo(agent, spec):

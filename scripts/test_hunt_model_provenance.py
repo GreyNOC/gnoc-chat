@@ -19,23 +19,23 @@ DRIFTED = ["ATO (account takeover via PID forgery - reachable unauth)",
 
 class CatastropheProvenance(unittest.TestCase):
     """hunt_model's store is free text an agent TYPED with action=add; it is not derived from
-    TARGET-MODEL.md. On 2026-10-25 program-32' stored list carried program-104 vocabulary ("admin twin")
+    TARGET-MODEL.md. On 2026-10-25 program-34' stored list carried program-106 vocabulary ("admin twin")
     that leaked in from a hunt running at the time, and asked for the catastrophes "in the program's
     own words" the agent quoted the store and called it the program's words. SPINE 2 wants the
     vendor's own words."""
 
     def setUp(self):
-        # targets/ never ships: a fresh install gets a program-32 TARGET-MODEL.md whose catastrophe section has
+        # targets/ never ships: a fresh install gets a program-34 TARGET-MODEL.md whose catastrophe section has
         # the same shape as the real one (numbered items, a wrapped continuation, a trailing prose paragraph)
-        if os.path.isfile(os.path.join(H.WS, "targets", "program-32", "TARGET-MODEL.md")):
+        if os.path.isfile(os.path.join(H.WS, "targets", "program-34", "TARGET-MODEL.md")):
             return
         import shutil
         import tempfile
         from unittest import mock
         ws = tempfile.mkdtemp(prefix="gnoc-provenance-")
         self.addCleanup(shutil.rmtree, ws, True)
-        os.makedirs(os.path.join(ws, "targets", "program-32"))
-        with open(os.path.join(ws, "targets", "program-32", "TARGET-MODEL.md"), "w") as fh:
+        os.makedirs(os.path.join(ws, "targets", "program-34"))
+        with open(os.path.join(ws, "targets", "program-34", "TARGET-MODEL.md"), "w") as fh:
             fh.write("# TARGET-MODEL\n\n## CATASTROPHE LIST (the program defines the top tier; use their words)\n"
                      "1. Remote impersonation - using another holder's PID without their device or participation.\n"
                      "2. Forgery of arbitrary identities - a PID accepted for a fabricated identity.\n"
@@ -49,7 +49,7 @@ class CatastropheProvenance(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def test_a_drifted_store_is_called_out(self):
-        note = H._catastrophe_provenance("program-32", DRIFTED)
+        note = H._catastrophe_provenance("program-34", DRIFTED)
         self.assertIn("TYPED into this store", note)
         self.assertIn("TARGET-MODEL.md", note)
 
@@ -57,26 +57,26 @@ class CatastropheProvenance(unittest.TestCase):
         """A note that cries wolf on a correct model teaches agents to skip it. The first version of
         this check swept up wrapped continuation lines and a trailing "Plus the explicitly solicited"
         sentence, inflating the denominator so even a faithful list was flagged."""
-        self.assertEqual(H._catastrophe_provenance("program-32", FILED), "")
+        self.assertEqual(H._catastrophe_provenance("program-34", FILED), "")
 
     def test_it_is_silent_without_a_file_or_a_list(self):
         self.assertEqual(H._catastrophe_provenance("gatewayco", DRIFTED), "")          # no catastrophe section
         self.assertEqual(H._catastrophe_provenance("no-such-program", DRIFTED), "")
-        self.assertEqual(H._catastrophe_provenance("program-32", []), "")
+        self.assertEqual(H._catastrophe_provenance("program-34", []), "")
 
     def test_it_finds_the_section_under_either_heading_spelling(self):
-        """program-32 writes "CATASTROPHE LIST"; program-65 writes "## 7. What would be catastrophic
+        """program-34 writes "CATASTROPHE LIST"; program-67 writes "## 7. What would be catastrophic
         here" and wraps its items in bold ("**1. Memory corruption ..."). Matching only the first
-        spelling skipped program-65 in silence - the crying-wolf failure in reverse, and it hid a
+        spelling skipped program-67 in silence - the crying-wolf failure in reverse, and it hid a
         contaminated store on a program with $300k ceilings."""
-        stored = (H.load("program-65")["model"] or {}).get("catastrophes") or []
+        stored = (H.load("program-67")["model"] or {}).get("catastrophes") or []
         if stored:            # the live store; skip rather than fail if it is ever cleaned up
-            self.assertIn("TYPED into this store", H._catastrophe_provenance("program-65", stored))
+            self.assertIn("TYPED into this store", H._catastrophe_provenance("program-67", stored))
 
     def test_the_note_never_overwrites_the_stored_model(self):
-        before = H.load("program-32")["model"].get("catastrophes")
-        H._catastrophe_provenance("program-32", DRIFTED)
-        self.assertEqual(H.load("program-32")["model"].get("catastrophes"), before)
+        before = H.load("program-34")["model"].get("catastrophes")
+        H._catastrophe_provenance("program-34", DRIFTED)
+        self.assertEqual(H.load("program-34")["model"].get("catastrophes"), before)
 
 
 if __name__ == "__main__":

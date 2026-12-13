@@ -43,6 +43,10 @@
   gnoc endpoint [status|list|add <url>|revoke <handle>]   endpoint hunts: one endpoint YOU name is the
                             whole scope (no program intake). Inside a chat: /endpoint <url> [goal],
                             /hunt-endpoint <url> [goal], or simply type an order that names the endpoint.
+  gnoc redteam <url> [goal] POINT AND SHOOT: one command for a red-team run - the endpoint is the whole
+                            scope, the first GET goes out at once, and the hunt loop runs with approvals
+                            off (scope gate and deny lists still apply). Same as `gnoc chat --redteam
+                            <url>` or `/redteam <url>` inside a chat; /rt and --rt are the short forms.
   gnoc gui                  gnoc chat in a desktop window (Edge/Chrome app window, same agent and approvals)
   gnoc gpus                 which model each role resolves to, which llm hosts answer and what they
                             have loaded, and the local GPUs with busy percent and VRAM
@@ -2151,9 +2155,11 @@ def _chat_version():
 
 def _parse_chat_flags(args):
     """Parse the `gnoc chat` command line, deepcode-style. Returns a dict (message, exec, prompt,
-    resume, fork, skip, offline, plain, repo, endpoint); exits with a usage line on a bad combination."""
+    resume, fork, skip, offline, plain, repo, endpoint, redteam); exits with a usage line on a bad
+    combination."""
     flags = {"message": None, "exec": False, "prompt": None, "resume": None, "fork": None,
-             "skip": False, "offline": False, "plain": False, "repo": None, "endpoint": None}
+             "skip": False, "offline": False, "plain": False, "repo": None, "endpoint": None,
+             "redteam": None}
     rest = []
     i = 0
     while i < len(args):
@@ -2204,6 +2210,12 @@ def _parse_chat_flags(args):
             if i + 1 >= len(args) or args[i + 1].startswith("-"):
                 sys.exit(red(f"usage: gnoc chat {a} <url>   (one endpoint THE USER names: it becomes the scope)"))
             flags["endpoint"], i = args[i + 1], i + 2
+            continue
+        elif a in ("--redteam", "--rt"):
+            if i + 1 >= len(args) or args[i + 1].startswith("-"):
+                sys.exit(red(f"usage: gnoc chat {a} <url>   (point and shoot: the scope, then the hunt loop "
+                             f"with approvals off)"))
+            flags["redteam"], i = args[i + 1], i + 2
             continue
         else:
             rest.append(a)
@@ -2290,6 +2302,12 @@ def do_chat(args):
         print(_chat_version())
         return 0
     parsed = _parse_chat_flags(args)
+    if parsed["redteam"]:
+        # POINT AND SHOOT from the command line: one line, the scope and the hunt loop with approvals
+        # off. It runs as the slash command so there is exactly ONE implementation of the posture.
+        extra = (parsed["prompt"] or parsed["message"] or "").strip()
+        line = "/redteam " + parsed["redteam"] + ((" " + extra) if extra else "")
+        return do_chat(["-x", line])
     if parsed["endpoint"]:
         # ENDPOINT HUNT from the command line: the URL he typed becomes targets/endpoint-<host>/ (one
         # exact host) and HUNT_TARGET pins this process to it, which repl adopts as the program+stance.
@@ -5497,7 +5515,7 @@ def menu():
 
 
 COMMANDS = ["setup", "privacy", "engine", "pair", "gateway", "split", "chair", "dash", "leads", "lab", "sandbox", "droid", "models", "chat", "collab", "graph", "mcp", "dchat", "code", "gui", "prune", "inbox", "pivot", "zip", "bundle", "orch", "ship", "mine", "dupcheck", "status", "watch", "menu", "stop", "resume", "lock", "unlock", "lane", "lanes", "kill-lane",
-            "outcomes", "reports", "needs", "handoff", "fleet", "hq", "svc", "submit", "qaqc", "endpoint",
+            "outcomes", "reports", "needs", "handoff", "fleet", "hq", "svc", "submit", "qaqc", "endpoint", "redteam",
             # kept in sync with main()'s dispatch table by hand (there is no single source for both) -
             # these four were real, working commands that tab-completion in watch()/chair's box
             # silently never suggested until now:
@@ -5525,7 +5543,7 @@ DEFAULT_SOAK = [
     "what changed in this repo in the last three commits? use git and summarise each",
     "search the hunt index for gatewayco and summarise in five lines what we already know",
     "run the test suite file scripts/test_gnoc_oast.py and tell me how many passed",
-    "read targets/program-32/TARGET-MODEL.md and tell me which trust boundary is weakest and why",
+    "read targets/program-34/TARGET-MODEL.md and tell me which trust boundary is weakest and why",
 ]
 
 
@@ -5796,6 +5814,8 @@ def main(argv):
         # ENDPOINT HUNT from a shell: status|list|add <url>|revoke <handle>. Inside a chat the same thing
         # is /endpoint, /hunt-endpoint or simply an order that names the endpoint.
         "endpoint": lambda: sys.exit(__import__("gnoc_endpoint")._main(args)),
+        # POINT AND SHOOT: gnoc redteam <url> [goal] - scope, loop, approvals off, one command
+        "redteam": lambda: sys.exit(do_chat(["--redteam"] + args) or 0),
         # gnoc chat in a desktop window (Edge/Chrome app window over the same agent)
         "gui": lambda: sys.exit(passthrough([sys.executable, os.path.join(os.path.dirname(os.path.realpath(__file__)),
                                                                           "gnoc_gui.py")] + args)),
