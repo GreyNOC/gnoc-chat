@@ -552,7 +552,7 @@ class _FakeAgent:
         self.s = {"sid": "orders"}
         self._slash_capturing = False
         self._typed_line = None
-        self.turns, self.hunted = [], []
+        self.turns, self.hunted, self.missions = [], [], []
 
     @property
     def ctx(self):
@@ -563,6 +563,9 @@ class _FakeAgent:
 
     def hunt(self, program, goal=""):
         self.hunted.append((program, goal))
+
+    def mission(self, program="", goal="", max_turns=None):
+        self.missions.append((program, goal))
 
     def save(self):
         pass
@@ -734,6 +737,105 @@ class ChatOrders(unittest.TestCase):
         self.assertTrue(agent.s.get("auto"))
         # the promoted program already covers this host, so the hunt runs on IT, not on a new engagement
         self.assertEqual([p for p, _ in agent.hunted], [HOST])
+
+
+class Mission(unittest.TestCase):
+    """The bounded run: recon, inventory, hypotheses, attack, STOP, report - and the report on disk."""
+
+    def setUp(self):
+        self.ws = _ws()
+        self.saved = (G.WS, E.WS)
+        G.WS = self.ws
+        import gnoc_hunt
+        self.hunt = gnoc_hunt
+        self.saved_hunt = gnoc_hunt.WS
+        gnoc_hunt.WS = self.ws
+        self.assertTrue(E.promote(URL, ws=self.ws)["ok"])
+
+    def tearDown(self):
+        import gnoc_hunt
+        gnoc_hunt.WS = self.saved_hunt
+        G.WS, E.WS = self.saved
+        shutil.rmtree(os.path.dirname(self.ws), ignore_errors=True)
+
+    def _run(self, seq, answers=None):
+        from gnoc_core import mission
+        answers = list(answers or [])
+        phases = list(seq)
+        said = []
+        saved = self.hunt.directive
+
+        def fake_directive(program, goal="", briefed=False, peek=False):
+            return phases.pop(0) if phases else "PHASE VERDICT"
+
+        def turn(prompt):
+            return answers.pop(0) if answers else "NEXT: keep going"
+
+        self.hunt.directive = fake_directive
+        try:
+            res = mission.run(type("C", (), {"s": {}})(), said.append, turn, HOST, sleep=lambda _s: None)
+        finally:
+            self.hunt.directive = saved
+        return res, said
+
+    def test_the_phases_run_in_order_and_stop_on_the_budget(self):
+        seq = ["PHASE RECON", "PHASE RECON", "PHASE COMPREHEND", "PHASE HYPOTHESIZE",
+               "PHASE PROBE", "PHASE PROBE", "PHASE PROBE", "PHASE PROBE"]
+        res, said = self._run(seq)
+        self.assertEqual(res["phases"], ["RECON", "COMPREHEND", "HYPOTHESIZE", "PROBE"])
+        self.assertEqual(res["rounds"], 7, "2 recon + 1 comprehend + 1 hypothesize + 3 probes")
+        self.assertEqual(res["stopped"], "PROBE budget")
+        self.assertTrue(os.path.isfile(res["report"]))
+        text = open(res["report"], encoding="utf-8").read()
+        self.assertIn("hunt report: " + HOST, text)
+        self.assertIn("stopped because: PROBE budget", text)
+        self.assertIn("RECON → COMPREHEND → HYPOTHESIZE → PROBE", text)
+        self.assertIn("nothing proven yet", text)
+        self.assertIn("this is a HUNT report, not a filing", text)
+        self.assertTrue(any("▶ RECON" in x for x in said))
+
+    def test_ready_ends_the_mission_at_once(self):
+        res, _ = self._run(["PHASE PROBE"], answers=["found it\nREADY: reports/drafts/a/b/report.md"])
+        self.assertEqual(res["rounds"], 1)
+        self.assertIn("READY", res["stopped"])
+
+    def test_needs_ends_the_mission(self):
+        res, _ = self._run(["PHASE COMPREHEND"], answers=["NEEDS: an account on the target"])
+        self.assertIn("NEEDS", res["stopped"])
+
+    def test_chaining_is_not_part_of_a_mission(self):
+        res, _ = self._run(["PHASE CHAIN"])
+        self.assertEqual(res["rounds"], 0)
+        self.assertIn("beyond a mission", res["stopped"])
+
+    def test_a_stop_file_ends_it(self):
+        from gnoc_core import mission
+        stop = os.path.join(self.ws, "STOP")
+        open(stop, "w").close()
+        saved = self.hunt.directive
+        self.hunt.directive = lambda *a, **k: "PHASE RECON"
+        try:
+            res = mission.run(type("C", (), {"s": {}})(), lambda _x: None, lambda _p: "NEXT: x",
+                              HOST, stop_file=stop, sleep=lambda _s: None)
+        finally:
+            self.hunt.directive = saved
+        self.assertEqual(res["rounds"], 0)
+        self.assertEqual(res["stopped"], "STOP")
+
+    def test_slash_mission_is_point_and_shoot_and_calls_the_mission(self):
+        agent = _FakeAgent()
+        seen = []
+        saved = G.t_http_request
+        G.t_http_request = lambda ctx, url, program=None, method="GET", **kw: seen.append(url) or "HTTP 200"
+        try:
+            G.handle_slash(agent, "/mission " + URL + " the id parameter", {})
+        finally:
+            G.t_http_request = saved
+        self.assertEqual(agent.s.get("program"), HOST)
+        self.assertTrue(agent.s.get("auto") and agent.s.get("redteam"))
+        self.assertEqual(seen, [URL], "the first shot is fired before the mission")
+        self.assertEqual([p for p, _ in agent.missions], [HOST])
+        self.assertEqual(agent.missions[0][1], "the id parameter")
 
 
 class CodeCli(unittest.TestCase):

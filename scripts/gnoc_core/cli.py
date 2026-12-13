@@ -23,6 +23,11 @@ AGENT_HELP = """  just talk: ask questions, tell it to hunt a program, read a re
                            off (writes, shell and non-GET HTTP run without asking; the scope gate and deny
                            lists still apply). /rt is the short form. A message that is ONLY a URL (or a raw
                            request pasted out of a proxy) starts the same hunt with approvals left on.
+  /mission <url|program> [goal]   BOUNDED red-team run, ending with a document: recon → inventory →
+                           hypotheses → attack → STOP → report. With a URL it is point and shoot (scope
+                           minted, first GET fired, approvals off); the mission stops by itself after its
+                           per-phase budget and writes targets/<program>/HUNT-REPORT.md. /mis is the short
+                           form; /hunt stays the endless loop, and chaining is not part of a mission.
   /bot [summary|inbox|log|brain|leads]   what the background hunt bot is doing (it also shows up by itself
                            as BOT EVENTS in your next message)
   /offline [on|off]        nothing leaves this computer this run: no web, picture lookups, cloud models or update check

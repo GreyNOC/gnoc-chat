@@ -47,6 +47,9 @@
                             scope, the first GET goes out at once, and the hunt loop runs with approvals
                             off (scope gate and deny lists still apply). Same as `gnoc chat --redteam
                             <url>` or `/redteam <url>` inside a chat; /rt and --rt are the short forms.
+  gnoc mission <url> [goal] BOUNDED red-team run, ending with a document: recon -> inventory -> hypotheses
+                            -> attack -> STOP -> report. It stops by itself after its per-phase budget and
+                            writes targets/<program>/HUNT-REPORT.md (same as /mission in a chat).
   gnoc gui                  gnoc chat in a desktop window (Edge/Chrome app window, same agent and approvals)
   gnoc gpus                 which model each role resolves to, which llm hosts answer and what they
                             have loaded, and the local GPUs with busy percent and VRAM
@@ -5515,7 +5518,7 @@ def menu():
 
 
 COMMANDS = ["setup", "privacy", "engine", "pair", "gateway", "split", "chair", "dash", "leads", "lab", "sandbox", "droid", "models", "chat", "collab", "graph", "mcp", "dchat", "code", "gui", "prune", "inbox", "pivot", "zip", "bundle", "orch", "ship", "mine", "dupcheck", "status", "watch", "menu", "stop", "resume", "lock", "unlock", "lane", "lanes", "kill-lane",
-            "outcomes", "reports", "needs", "handoff", "fleet", "hq", "svc", "submit", "qaqc", "endpoint", "redteam",
+            "outcomes", "reports", "needs", "handoff", "fleet", "hq", "svc", "submit", "qaqc", "endpoint", "redteam", "mission",
             # kept in sync with main()'s dispatch table by hand (there is no single source for both) -
             # these four were real, working commands that tab-completion in watch()/chair's box
             # silently never suggested until now:
@@ -5816,6 +5819,8 @@ def main(argv):
         "endpoint": lambda: sys.exit(__import__("gnoc_endpoint")._main(args)),
         # POINT AND SHOOT: gnoc redteam <url> [goal] - scope, loop, approvals off, one command
         "redteam": lambda: sys.exit(do_chat(["--redteam"] + args) or 0),
+        # BOUNDED: gnoc mission <url> [goal] - the same scope, then recon..report, and it stops
+        "mission": lambda: sys.exit(do_chat(["-x", "/mission " + " ".join(args)]) or 0),
         # gnoc chat in a desktop window (Edge/Chrome app window over the same agent)
         "gui": lambda: sys.exit(passthrough([sys.executable, os.path.join(os.path.dirname(os.path.realpath(__file__)),
                                                                           "gnoc_gui.py")] + args)),

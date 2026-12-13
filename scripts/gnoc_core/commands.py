@@ -264,6 +264,56 @@ def endpoint_cmd(agent, arg, loop=False, redteam=False):
                                                          f"program={got['program']!r})"))
 
 
+def mission_cmd(agent, arg):
+    """`/mission <url|program> [goal]`: a BOUNDED red-team run that ends with a report.
+
+    recon → inventory → hypotheses → attack → STOP → report. With a URL (or host) it is point and
+    shoot: the endpoint engagement is minted, the first GET is fired, approvals are off, and the
+    bounded run leaves targets/<program>/HUNT-REPORT.md behind. With a program name it runs the same
+    mission on that program. `/hunt` stays the endless loop.
+    """
+    (
+        WS, dim, green, red, say, white,
+    ) = bind(
+        "WS", "dim", "green", "red", "say", "white",
+    )
+    import gnoc_endpoint
+    text = str(arg or "").strip()
+    if not text:
+        if not agent.ctx.program:
+            say(red("  usage: /mission <url|program> [goal]   (/mission alone runs the active program)"))
+            return
+        agent.mission("", "")
+        return
+    first, _, goal = text.partition(" ")
+    one = gnoc_endpoint.bare_endpoint(text)
+    eps = gnoc_endpoint.endpoints(text)
+    target = (one or (eps[0] if eps else None))
+    if target:
+        got = gnoc_endpoint.authorize(target["url"], line=text, source="chat", ws=WS)
+        if not got.get("ok"):
+            say(red("  mission: ") + str(got.get("reason") or "refused"))
+            return
+        say(green("● ") + f"mission scope: {got['host']}  ->  program={got['program']}")
+        agent.s["program"] = got["program"]
+        agent.s["stance"] = "hunt"
+        agent.s["redteam"] = True
+        agent.s["auto"] = True
+        agent.s["program_src"] = {"program": got["program"], "how": f"/mission {target['url']}",
+                                  "sid": agent.s.get("sid")}
+        with __import__("contextlib").suppress(Exception):
+            agent.save()
+        say(dim("  auto-approve ON for this mission (the scope gate and deny lists still apply)"))
+        from .cli import fire_baseline_shot
+        fire_baseline_shot(agent, got["program"], got.get("seed") or target["url"])
+        goal = text.replace(first, "", 1).strip() if first in target["url"] else goal
+        agent.mission(got["program"], goal)
+        return
+    # a program name: /mission acme [goal]
+    goal = text[len(first):].strip()
+    agent.mission(first, goal)
+
+
 def handle_slash(agent, line, legacy):
     (
         BAR, DEFENDER_WATCH, _turn_core, EFFORT, EFFORTS, MON, OFFLINE, PLAIN, REASONING_NAMES, SKIP_PERMS, SPIN,
@@ -335,6 +385,10 @@ def handle_slash(agent, line, legacy):
         # the loop with approvals off, because a red-team run does not stop at a prompt.
         endpoint_cmd(agent, rest, loop=cmd in ("hunt-endpoint", "hunt-ep", "redteam", "rt"),
                      redteam=cmd in ("redteam", "rt"))
+    elif cmd in ("mission", "mis"):
+        # BOUNDED red-team run: recon, inventory, hypotheses, attack, STOP, report - a document at
+        # the end instead of a loop that is still running.
+        mission_cmd(agent, rest)
     elif cmd == "bot":
         say(t_bot(agent.ctx, rest.strip() or "summary"))
     elif cmd == "goal":
