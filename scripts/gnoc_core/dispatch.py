@@ -349,7 +349,12 @@ def _apply_hunt_pin(name, args, TOOLS):
     """A process pinned to one programme (HUNT_TARGET) works only that programme, bots included. On the program-19
     hunt 2026-11-25 worker bots passed program='acmepay' and probed api.acmepay.example, and the rest of them had no
     programme at all ("no program named and none active") and fired nothing. A missing program= is filled with the
-    pin; a different one is refused. Returns the refusal text, or ''."""
+    pin; a different one is refused. Returns the refusal text, or ''.
+
+    A program= that is only another NAME for the pinned one is not another programme: an endpoint hunt's
+    handle is `endpoint-<host>`, and a model naming the host ("api.acme.test") means the same scope. The
+    refusal stands for everything else.
+    """
     pin = str(os.environ.get("HUNT_TARGET") or "").strip()
     if not pin or not isinstance(args, dict) or not _takes_program(name, TOOLS):
         return ""
@@ -360,9 +365,25 @@ def _apply_hunt_pin(name, args, TOOLS):
         args["program"] = pin
         return ""
     if got != pin:
+        if _same_scope_name(got, pin):
+            args["program"] = pin
+            return ""
         return (f"refused: this session is pinned to {pin} (HUNT_TARGET), and program={got!r} is another "
                 f"programme. Work {pin} only: pass program={pin!r} or leave program out.")
     return ""
+
+
+def _same_scope_name(got, pin):
+    """True when `got` names the pinned engagement's own host (or `pin` names `got`'s). Never widens."""
+    try:
+        (WS,) = bind("WS")
+        import gnoc_endpoint
+        if gnoc_endpoint.for_host(got, WS) == pin:
+            return True
+        prof = gnoc_endpoint.profile(pin, WS)
+        return bool(prof) and str(prof.get("host") or "").lower() == got.lower().rstrip(".")
+    except Exception:  # noqa: BLE001 - no endpoint module/ws: the pin stays as strict as it was
+        return False
 
 
 _IDENTITY_SET = (

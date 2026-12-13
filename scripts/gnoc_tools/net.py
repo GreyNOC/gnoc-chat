@@ -132,6 +132,11 @@ def _program_gate(program, url, leg=None, method="GET"):
         return {"network_ok": True, "status": "loopback", "rate": 0}, None
     if not program:
         program = _endpoint_program(lib_scope.extract_host(url), WS)
+    if program:
+        # A model often passes the TARGET where the handle belongs ("api.acme.test"). When that name is
+        # the exact host of an endpoint engagement it is the same scope, resolved the same way; a real
+        # programme's handle is left untouched (its slug names no engagement).
+        program = _endpoint_program(program, WS) or program
     if not program:
         near = _endpoint_subdomain_refusal(lib_scope.extract_host(url), WS)
         if near:

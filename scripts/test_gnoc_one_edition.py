@@ -90,8 +90,12 @@ class SettingsReplaceTheEditionSplit(unittest.TestCase):
                 self.assertTrue(llm_endpoints.allow_stock())
 
     def test_one_computer_has_no_laptop_label(self):
-        with mock.patch.dict(llm_endpoints.HOSTS, {"desktop": ""}), \
+        # clear=True: HOSTS also carries "phone" (the USB Ollama) and any saved node, and patch.dict alone
+        # UPDATES the dict - a machine with a phone linked is never "one computer", so without the clear
+        # this fixture could not express the case it names (it went red on every rig with a phone).
+        with mock.patch.dict(llm_endpoints.HOSTS, {"desktop": ""}, clear=True), \
                 mock.patch.dict(os.environ, {"GNOC_LOCAL_NAME": "laptop", "GNOC_DESKTOP_NAME": "desktop"}):
+            self.assertFalse(llm_endpoints.multi_machine())
             self.assertEqual(llm_endpoints.host_label("local"), "this computer")
 
     def test_named_machines_keep_their_names(self):

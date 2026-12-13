@@ -125,6 +125,21 @@ class Mint(unittest.TestCase):
         self.assertFalse(got["ok"])
         self.assertIn("out of scope", got["reason"].lower())
 
+    def test_two_hosts_that_share_a_handle_do_not_re_point_an_engagement(self):
+        """`a_b.x` and `a-b.x` normalise to one handle: the second must refuse, never overwrite the first."""
+        first = "https://a_b.acme-labs.net/x"
+        second = "https://a-b.acme-labs.net/y"
+        got = E.authorize(first, line="hunt " + first, ws=self.ws)
+        self.assertTrue(got["ok"], got)
+        handle = got["program"]
+        with open(os.path.join(self.ws, "targets", handle, "SCOPE.txt"), encoding="utf-8") as fh:
+            before = fh.read()
+        clash = E.authorize(second, line="hunt " + second, ws=self.ws)
+        self.assertFalse(clash["ok"], "the handle is already taken by another host")
+        self.assertIn("same handle", clash["reason"])
+        with open(os.path.join(self.ws, "targets", handle, "SCOPE.txt"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before, "the existing engagement was not re-pointed")
+
     def test_revoke_takes_the_scope_away_for_good(self):
         self.assertTrue(E.authorize(URL, line="hunt " + URL, ws=self.ws)["ok"])
         self.assertEqual(E.for_host(HOST, self.ws), HANDLE)
@@ -187,6 +202,91 @@ class Orders(unittest.TestCase):
         eps = E.endpoints(raw)
         self.assertEqual(eps[0]["host"], HOST)
         self.assertEqual(eps[0]["path"], "/api/v1/login")
+
+
+class HostAsProgram(unittest.TestCase):
+    """A model names the TARGET where the handle belongs; that must be the same scope, and nothing wider."""
+
+    def setUp(self):
+        self.ws = _ws()
+        self.saved = G.WS
+        G.WS = self.ws
+        self.assertTrue(E.authorize(URL, line="hunt " + URL, ws=self.ws)["ok"])
+        self._pin = os.environ.pop("HUNT_TARGET", None)
+
+    def tearDown(self):
+        G.WS = self.saved
+        os.environ.pop("HUNT_TARGET", None)
+        if self._pin is not None:
+            os.environ["HUNT_TARGET"] = self._pin
+        shutil.rmtree(os.path.dirname(self.ws), ignore_errors=True)
+
+    def test_gate_takes_the_host_as_well_as_the_handle(self):
+        with mock.patch.object(N, "_resolves_internal", return_value=""), \
+                mock.patch("bbtools.lib_policy.policy", return_value={"network_ok": True, "status": "OK",
+                                                                      "rate": 3.0, "evidence": ""}):
+            pol, why = N._program_gate(HOST, "https://" + HOST + "/v1/me", method="GET")
+            self.assertIsNone(why, why)
+            self.assertEqual(pol.get("status"), "OK")
+            pol2, why2 = N._program_gate("www." + HOST, "https://www." + HOST + "/v1/me", method="GET")
+            self.assertIsNone(pol2, f"a subdomain is not the engagement: {why2}")
+
+    def test_the_pin_accepts_the_host_and_refuses_another_program(self):
+        from gnoc_core.dispatch import _apply_hunt_pin
+        tools = {"http_request": (None, {"function": {"parameters": {"properties": {"program": {}}}}})}
+        os.environ["HUNT_TARGET"] = HANDLE
+        args = {"program": HOST}
+        self.assertEqual(_apply_hunt_pin("http_request", args, tools), "")
+        self.assertEqual(args["program"], HANDLE, "the host is normalized to the pinned handle")
+        other = {"program": "stripe"}
+        why = _apply_hunt_pin("http_request", other, tools)
+        self.assertIn("pinned", why)
+        self.assertEqual(other["program"], "stripe", "a real refusal changes nothing")
+
+
+class SetProgram(unittest.TestCase):
+    def setUp(self):
+        self.ws = _ws()
+        self.saved = (G.WS, G.STATE.ws)
+        G.WS = self.ws
+        G.STATE.ws = self.ws
+        E.authorize(URL, line="hunt " + URL, ws=self.ws)
+
+    def tearDown(self):
+        G.WS, G.STATE.ws = self.saved
+        shutil.rmtree(os.path.dirname(self.ws), ignore_errors=True)
+
+    def test_an_endpoint_handle_becomes_the_active_program(self):
+        ctx = type("Ctx", (), {"s": {}, "program": property(lambda s: s.s.get("program"))})()
+        out = str(G.t_set_program(ctx, HANDLE))
+        self.assertEqual(ctx.s.get("program"), HANDLE, out)
+        self.assertIn("Scope rows", out)
+        self.assertNotIn("intake it first", out)
+
+
+class Cli(unittest.TestCase):
+    def setUp(self):
+        self.ws = _ws()
+        self.env = dict(os.environ, GNOC_WORKSPACE=self.ws)
+
+    def tearDown(self):
+        shutil.rmtree(os.path.dirname(self.ws), ignore_errors=True)
+
+    def _run(self, *args):
+        return subprocess.run([sys.executable, os.path.join(HERE, "gnoc_endpoint.py")] + list(args),
+                              capture_output=True, text=True, env=self.env, cwd=HERE, timeout=60)
+
+    def test_add_list_revoke(self):
+        r = self._run("add", URL)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(HANDLE, r.stdout)
+        self.assertEqual(E.for_host(HOST, self.ws), HANDLE)
+        r = self._run("status")
+        self.assertIn(HANDLE, r.stdout)
+        r = self._run("revoke", HANDLE)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(E.for_host(HOST, self.ws), "")
+        self.assertFalse(E.revoke("no-such-engagement", self.ws))
 
 
 class Gate(unittest.TestCase):
@@ -341,6 +441,51 @@ class ChatInput(unittest.TestCase):
                         "the engagement is minted into the agent's WS")
         self.assertEqual(os.listdir(os.path.join(self.other, "targets")), [],
                          "gnoc_endpoint's import-time default WS is never written")
+
+
+class CodeCli(unittest.TestCase):
+    """`gnoc code --endpoint`, end to end, with a stub `opencode` on PATH.
+
+    Two things this pins beyond the argv: a FRESH HOME must not crash the launch (the config writer
+    did not create ~/.config/opencode, found here 2026-12-13), and the hunt goes out as
+    `opencode run <brief> -m <provider>/<model> --dir <repo>` rather than as an interactive TUI.
+    """
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="gnoc-code-")
+        self.home = os.path.join(self.root, "home")
+        self.ws = os.path.join(self.root, "the workspace")
+        self.bin = os.path.join(self.root, "bin")
+        for d in (self.home, os.path.join(self.ws, "targets"), self.bin):
+            os.makedirs(d)
+        self.argv = os.path.join(self.root, "argv.txt")
+        stub = os.path.join(self.bin, "opencode")
+        with open(stub, "w", encoding="utf-8") as fh:
+            fh.write('#!/bin/sh\nprintf "%s\\n" "$@" > "' + self.argv + '"\nexit 0\n')
+        os.chmod(stub, 0o755)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_endpoint_hunt_runs_opencode_once_and_survives_a_fresh_home(self):
+        env = dict(os.environ, HOME=self.home, GNOC_WORKSPACE=self.ws,
+                   PATH=self.bin + os.pathsep + os.environ.get("PATH", ""))
+        env.pop("HUNT_TARGET", None)
+        r = subprocess.run([sys.executable, os.path.join(HERE, "gnoc"), "code", "--endpoint", URL,
+                            "--goal", "the id parameter"], capture_output=True, text=True, env=env,
+                           cwd=HERE, timeout=180)
+        self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-800:])
+        self.assertIn("endpoint hunt scope", r.stdout)
+        self.assertTrue(os.path.isdir(os.path.join(self.ws, "targets", HANDLE)),
+                        "the engagement belongs to GNOC_WORKSPACE, not the real tree")
+        argv = open(self.argv, encoding="utf-8").read().splitlines()
+        self.assertEqual(argv[0], "run", "an endpoint hunt is `opencode run`, not the TUI")
+        flat = "\n".join(argv)          # the brief itself is one arg and carries newlines
+        self.assertIn(HOST, flat)
+        self.assertIn(HANDLE, flat)
+        self.assertIn("-m", argv)
+        self.assertIn("--dir", argv)
+        self.assertEqual(argv[argv.index("--dir") + 1], self.ws)
 
 
 if __name__ == "__main__":

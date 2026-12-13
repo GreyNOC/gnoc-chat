@@ -431,6 +431,13 @@ def authorize(url_or_line: str, line: str = "", source: str = "chat", ws: str | 
     if old.get("revoked"):
         return {"ok": False, "reason": (f"{handle} was revoked and stays revoked; name the endpoint in a "
                                         f"fresh engagement (gnoc endpoint add <url>) if it is authorized again")}
+    if old and str(old.get("host") or "").lower() != host:
+        # Two hosts can normalise to ONE handle (a "_" becomes "-"), and a profile is keyed by that
+        # handle: writing SCOPE.txt here would silently RE-POINT an engagement that is already in use
+        # from its host to this one. Refuse; each host needs its own engagement.
+        return {"ok": False, "reason": (f"{handle} already covers {old.get('host')}; {host} normalises to the "
+                                        f"same handle, so it cannot share that engagement - revoke it first if "
+                                        f"you really mean to move it")}
     noscope = os.path.join(pdir, NOSCOPE)
     if os.path.isfile(noscope):
         try:
@@ -454,17 +461,6 @@ def authorize(url_or_line: str, line: str = "", source: str = "chat", ws: str | 
     _atomic_write(os.path.join(pdir, META), json.dumps(data, indent=2, sort_keys=True) + "\n")
     return {"ok": True, "program": handle, "host": host, "seed": seed, "path": path,
             "existing": bool(old), "reason": ""}
-
-
-def refresh_seed(handle: str, seed: str, ws: str | None = None) -> dict:
-    """Point an existing engagement at a new endpoint on the SAME host (no widening)."""
-    data = profile(handle, ws)
-    if not data:
-        return {"ok": False, "reason": f"{handle} is not an endpoint engagement"}
-    host = extract_host(seed)
-    if host and host != str(data.get("host") or "").lower():
-        return {"ok": False, "reason": f"{seed} is not on {handle}'s host ({data.get('host')})"}
-    return authorize(seed, line=f"re-seed {handle}", source="chat", ws=ws)
 
 
 def revoke(handle: str, ws: str | None = None, why: str = "") -> bool:
@@ -538,7 +534,13 @@ def _main(argv: list[str]) -> int:
         if not got.get("ok"):
             print(f"refused: {got.get('reason')}")
             return 1
-        print(summary(got["program"]))
+        if is_profile(got["program"]):
+            print(summary(got["program"]))
+        else:
+            # the host already belongs to an intaken program: say so instead of printing "not an
+            # endpoint engagement" over a scope that is perfectly usable
+            print(f"{got['host']} is already in scope for {got['program']} - work it with "
+                  f"program={got['program']!r}; no endpoint engagement was made")
         return 0
     if action in ("revoke", "rm", "remove"):
         if not rest:

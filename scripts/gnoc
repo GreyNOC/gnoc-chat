@@ -3982,6 +3982,20 @@ CODE_REPOS = {"bugbounty": WS, "bb": WS, "bounty": WS, "bug-bounty": WS,
               "website": WEBSITE_REPO, "site": WEBSITE_REPO, "chat": WEBSITE_REPO, "greynoc": WEBSITE_REPO}
 
 
+def _write_opencode_cfg(cfg):
+    """Write opencode.json, creating ~/.config/opencode first.
+
+    `gnoc code` on a machine that has never run opencode died with
+    FileNotFoundError: '~/.config/opencode/opencode.json' - the directory does not exist yet, and
+    open() does not create it (found 2026-12-13 driving `gnoc code --endpoint` on a fresh HOME).
+    """
+    d = os.path.dirname(OC_CFG)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    with open(OC_CFG, "w") as f:
+        json.dump(cfg, f, indent=2)
+
+
 def _ensure_opencode_provider(host):
     """ollamaoc (laptop) already exists in opencode.json; ollamadesk (desktop) is created here on
     first use. Kept independent of the hunter role (unlike cmd_use --on desktop in gnoc-models.py)
@@ -3999,8 +4013,7 @@ def _ensure_opencode_provider(host):
                                                       else OLLAMA + "/v1")
         base["models"] = {}
         provs[pname] = base
-        with open(OC_CFG, "w") as f:
-            json.dump(cfg, f, indent=2)
+        _write_opencode_cfg(cfg)
     return pname
 
 
@@ -4010,8 +4023,7 @@ def _ensure_opencode_model(pname, model):
     models = prov.setdefault("models", {})
     if model not in models:
         models[model] = {"name": f"{model} (added by gnoc code)", "limit": {"context": 16384, "output": 4096}}
-        with open(OC_CFG, "w") as f:
-            json.dump(cfg, f, indent=2)
+        _write_opencode_cfg(cfg)
 
 
 def do_code(args):
@@ -4067,8 +4079,10 @@ def do_code(args):
             model = model if model != def_model else _role_model("hunter", "qwen3:8b").split("@")[0]
     pname = _ensure_opencode_provider(on)
     _ensure_opencode_model(pname, model)
-    print(dim(f"opencode in {repo}  model {pname}/{model}  (normal approval prompts; Ctrl-D or /exit to leave)"),
-          flush=True)
+    # an endpoint hunt is `opencode run`: one task, then it exits - "Ctrl-D or /exit" would be a lie
+    how = ("one endpoint-hunt task, then it exits" if endpoint
+           else "normal approval prompts; Ctrl-D or /exit to leave")
+    print(dim(f"opencode in {repo}  model {pname}/{model}  ({how})"), flush=True)
     # shutil.which finds opencode.cmd / opencode.exe on Windows (npm and scoop install a .cmd that CreateProcess alone
     # does not find by its bare name)
     oc = shutil.which("opencode")

@@ -3826,7 +3826,11 @@ class OneComputer20261122(unittest.TestCase):
     def test_hosts_are_named_for_what_is_there(self):
         import llm_endpoints as E
         names = {"GNOC_LOCAL_NAME": "laptop", "GNOC_DESKTOP_NAME": "desktop"}   # a machine.json that names them
-        with unittest.mock.patch.dict(E.HOSTS, {"desktop": ""}), unittest.mock.patch.dict(os.environ, names):
+        # clear=True: "one computer" means NO other host, and HOSTS also carries "phone" (the USB Ollama)
+        # plus any saved node. patch.dict alone UPDATES, so a linked phone kept multi_machine() True and
+        # this fixture never reached the case it asserts (red on every rig with a phone).
+        with unittest.mock.patch.dict(E.HOSTS, {"desktop": ""}, clear=True), \
+                unittest.mock.patch.dict(os.environ, names):
             self.assertFalse(E.multi_machine())
             self.assertEqual(E.host_label("local"), "this computer")
         with unittest.mock.patch.dict(E.HOSTS, {"desktop": "192.0.2.10:11434"}), \
