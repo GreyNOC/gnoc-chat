@@ -279,11 +279,17 @@ def mission_cmd(agent, arg):
     )
     import gnoc_endpoint
     text = str(arg or "").strip()
+    deep = False
+    words = text.split(None, 1)
+    if words and words[0].lower() == "deep":
+        # bare "/mission deep" is the deep run on the ACTIVE program, not a program called "deep"
+        # (measured 2026-12-13: it said "no targets/deep/SCOPE.txt; intake it first")
+        deep, text = True, (words[1].strip() if len(words) > 1 else "")
     if not text or text.lower() in ("resume", "continue"):
         if not agent.ctx.program:
             say(red("  usage: /mission <url|program> [goal]   (/mission alone runs the active program)"))
             return
-        agent.mission("", "", resume=bool(text))
+        agent.mission("", "", resume=bool(text), deep=deep)
         return
     first, _, goal = text.partition(" ")
     one = gnoc_endpoint.bare_endpoint(text)
@@ -307,11 +313,11 @@ def mission_cmd(agent, arg):
         from .cli import fire_baseline_shot
         fire_baseline_shot(agent, got["program"], got.get("seed") or target["url"])
         goal = text.replace(first, "", 1).strip() if first in target["url"] else goal
-        agent.mission(got["program"], goal)
+        agent.mission(got["program"], goal, deep=deep)
         return
     # a program name: /mission acme [goal]  (first word "resume" continues the active one)
     goal = text[len(first):].strip()
-    agent.mission(first, goal, resume=first.lower() in ("resume", "continue"))
+    agent.mission(first, goal, resume=first.lower() in ("resume", "continue"), deep=deep)
 
 
 def handle_slash(agent, line, legacy):

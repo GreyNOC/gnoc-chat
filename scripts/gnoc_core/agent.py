@@ -3827,7 +3827,7 @@ class Agent:
             self.s["_hunting"] = False   # a /work or team turn after the hunt gets its dev tools back uncapped
         say(dim(f"  {rounds} hunt turn(s)"))
 
-    def mission(self, program="", goal="", max_turns=None, resume=False):
+    def mission(self, program="", goal="", max_turns=None, resume=False, deep=False):
         """A BOUNDED red-team run: recon, inventory, hypotheses, attack, STOP, report.
 
         `/hunt` never ends on its own; a mission does. It walks gnoc_hunt's own phase order with a
@@ -3840,10 +3840,10 @@ class Agent:
         tool call. `resume=True` continues the budgets the last mission spent instead of starting over.
         """
         (
-            WS, dim, green, gnoc_endpoint, os, red, say, t_host_sweep, t_js_mine, t_set_program,
+            WS, dim, green, gnoc_endpoint, os, red, say, t_build_report, t_host_sweep, t_js_mine, t_set_program,
         ) = bind(
-            "WS", "dim", "green", "gnoc_endpoint", "os", "red", "say", "t_host_sweep", "t_js_mine",
-            "t_set_program",
+            "WS", "dim", "green", "gnoc_endpoint", "os", "red", "say", "t_build_report", "t_host_sweep",
+            "t_js_mine", "t_set_program",
         )
         if program:
             for ln in t_set_program(self.ctx, program).splitlines()[:2]:
@@ -3860,13 +3860,15 @@ class Agent:
         seed = str((gnoc_endpoint.profile(prog, WS) or {}).get("seed") or "")
         say(dim(f"  mission {prog} ({kind}): recon → inventory → hypotheses → attack → stop → report"
                 + ("  (resuming)" if resume else "")))
-        say(dim(f"  bounded: {max_turns or mission.MAX_TURNS} turns, {mission.BUDGET}"))
+        say(dim(f"  bounded: {max_turns or mission.cap(deep)} turns, {mission.budgets(deep)}"
+                + ("  (deep)" if deep else "")))
         stop_f = os.path.join(WS, ".claude/state/hunt-loop/STOP")
         self.s["_hunting"] = True
         try:
             res = mission.run(
-                self.ctx, say, self.turn, prog, goal=goal, max_turns=max_turns or mission.MAX_TURNS,
-                stop_file=stop_f, resume=resume, seed=seed,
+                self.ctx, say, self.turn, prog, goal=goal, max_turns=max_turns or mission.cap(deep),
+                stop_file=stop_f, resume=resume, seed=seed, deep=deep,
+                build=lambda slug: t_build_report(self.ctx, slug=slug),
                 # the engine's own probe tools: the inventory is facts on disk, not a prompt
                 sweep=lambda hosts: t_host_sweep(self.ctx, hosts, program=prog),
                 mine=lambda url: t_js_mine(self.ctx, url, program=prog))

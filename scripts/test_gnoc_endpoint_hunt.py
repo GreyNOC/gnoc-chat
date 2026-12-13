@@ -564,7 +564,7 @@ class _FakeAgent:
     def hunt(self, program, goal=""):
         self.hunted.append((program, goal))
 
-    def mission(self, program="", goal="", max_turns=None):
+    def mission(self, program="", goal="", max_turns=None, resume=False, deep=False):
         self.missions.append((program, goal))
 
     def save(self):
@@ -853,6 +853,72 @@ class Mission(unittest.TestCase):
             self.hunt.directive = saved
         self.assertGreaterEqual(second["rounds"], 3)
         self.assertEqual(second["turns"]["RECON"], 2, "the recon budget carried over")
+
+    def test_the_digest_reads_the_wire_not_a_model(self):
+        """The analysis block is built from the captures: methods, statuses, params, response keys."""
+        import json as _json
+        from gnoc_core import mission
+        raw = os.path.join(self.ws, "targets", HOST, "hunts", "gnoc-agent-test", "raw")
+        os.makedirs(raw)
+        for name, method, path, body in (
+                ("a.json", "GET", "/v1/orders?id=7&user=bob", '{"email": "a@b", "role": "user"}'),
+                ("b.json", "POST", "/v1/orders", '{"items": [], "coupon": "X"}')):
+            row = {"request": {"method": method, "url": "https://" + HOST + path,
+                               "headers": {}, "body": None},
+                   "response": {"status": 200, "headers": {"content-type": "application/json"},
+                                "body": body}}
+            with open(os.path.join(raw, name), "w", encoding="utf-8") as fh:
+                _json.dump(row, fh)
+        digest = mission.evidence_digest(HOST)
+        self.assertIn("captures: 2", digest)
+        self.assertIn("id", digest)
+        self.assertIn("user", digest)
+        self.assertIn("email", digest)
+        self.assertIn("/v1/orders", digest)
+        self.assertTrue(digest.startswith("\nEVIDENCE SO FAR"), digest[:60])
+
+    def test_deep_budgets_are_bigger_and_are_passed_to_the_run(self):
+        from gnoc_core import mission
+        self.assertEqual(mission.budgets(True)["PROBE"], 8)
+        self.assertEqual(mission.budgets(False)["PROBE"], 3)
+        self.assertGreater(mission.cap(True), mission.cap(False))
+        saved = self.hunt.directive
+        self.hunt.directive = lambda *a, **k: "PHASE PROBE"
+        try:
+            res = mission.run(type("C", (), {"s": {}})(), lambda _x: None, lambda _p: "NEXT: x",
+                              HOST, deep=True, sleep=lambda _s: None)
+        finally:
+            self.hunt.directive = saved
+        self.assertEqual(res["stopped"], "PROBE budget")
+        self.assertEqual(res["turns"]["PROBE"], 8, "deep spends the bigger probe budget")
+        self.assertTrue(res["deep"])
+
+    def test_a_proven_hypothesis_gets_a_draft_and_nothing_else_does(self):
+        from gnoc_core import mission
+        calls = []
+        self.assertEqual(mission.auto_draft(HOST, build=lambda slug: calls.append(slug) or "built"), "")
+        self.assertEqual(calls, [], "no proven hypothesis, no draft")
+        self.hunt.modify(HOST, lambda d: d.setdefault("hypotheses", []).append(
+            {"id": "H1", "title": "the id parameter accepts another user's order", "status": "proven",
+             "probes": 3, "crown": "idor", "evidence": ["raw/a.json"]}))
+        out = mission.auto_draft(HOST, build=lambda slug: calls.append(slug) or "draft written: reports/drafts/x")
+        self.assertIn("draft written", out)
+        self.assertEqual(calls, ["H1"], "the proven hypothesis is the one drafted")
+
+    def test_slash_deep_is_a_flag_not_a_program_named_deep(self):
+        agent = _FakeAgent()
+        G.handle_slash(agent, "/mission deep", {})
+        self.assertEqual(agent.missions, [], "no active program: usage, not a hunt of the word deep")
+        seen = {}
+
+        def fake(program="", goal="", max_turns=None, resume=False, deep=False):
+            seen.update(program=program, deep=deep)
+
+        agent.mission = fake
+        agent.s["program"] = HOST
+        G.handle_slash(agent, "/mission deep", {})
+        self.assertTrue(seen.get("deep"), "bare /mission deep spends the deep budget")
+        self.assertEqual(seen.get("program"), "", "and runs the ACTIVE program")
 
     def test_the_report_states_coverage_and_what_was_not_tested(self):
         from gnoc_core import mission

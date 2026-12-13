@@ -28,6 +28,9 @@ AGENT_HELP = """  just talk: ask questions, tell it to hunt a program, read a re
                            minted, first GET fired, approvals off); the mission stops by itself after its
                            per-phase budget and writes targets/<program>/HUNT-REPORT.md. /mis is the short
                            form; /hunt stays the endless loop, and chaining is not part of a mission.
+                           /mission deep <url> [goal] spends a bigger budget (8 attack turns); /mission
+                           resume continues the last one. The report always lands at
+                           targets/<program>/HUNT-REPORT.md and carries coverage + what was NOT tested.
   /bot [summary|inbox|log|brain|leads]   what the background hunt bot is doing (it also shows up by itself
                            as BOT EVENTS in your next message)
   /offline [on|off]        nothing leaves this computer this run: no web, picture lookups, cloud models or update check

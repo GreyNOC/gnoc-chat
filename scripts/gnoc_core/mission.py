@@ -30,10 +30,22 @@ import time
 # the mission's order, and how many turns each phase may take before it is over
 PHASES = ("RECON", "COMPREHEND", "HYPOTHESIZE", "PROBE", "VERDICT")
 BUDGET = {"RECON": 2, "COMPREHEND": 2, "HYPOTHESIZE": 2, "PROBE": 3, "VERDICT": 1}
+# `deep`: the one-shot that means it. More attack turns, more hypotheses, a second verdict pass.
+BUDGET_DEEP = {"RECON": 2, "COMPREHEND": 3, "HYPOTHESIZE": 3, "PROBE": 8, "VERDICT": 2}
 MAX_TURNS = 10                      # a hard cap on the whole mission, whatever the phases say
+MAX_TURNS_DEEP = 20
 _AFTER = {"CHAIN", "CONTROL", "SHIP", "ESCALATE"}   # beyond a mission: that is /hunt's endless loop
 _PHASE = re.compile(r"PHASE\s+([A-Z]+)")
 STATE = "MISSION.json"
+
+
+def budgets(deep=False):
+    """The per-phase budgets this mission runs on."""
+    return dict(BUDGET_DEEP if deep else BUDGET)
+
+
+def cap(deep=False):
+    return MAX_TURNS_DEEP if deep else MAX_TURNS
 
 
 def phase_of(directive):
@@ -69,12 +81,138 @@ def _inventory_lines(program):
         return []
 
 
-def _captures(program):
+def _capture_files(program, limit=None):
+    """Every capture JSON on disk (targets/<p>/hunts/*/raw, nested dirs included), oldest first.
+
+    NOT gnoc_hunt.captured_paths(): that returns the ROUTES the captures show answering, not files.
+    Reading it as a file list made the digest count zero captures and the report call every host
+    untested - measured 2026-12-13 against a two-capture fixture.
+    """
     import gnoc_hunt
+    base = os.path.join(gnoc_hunt.WS, "targets", program, "hunts")
+    out = []
     try:
-        return len(gnoc_hunt.captured_paths(program))
-    except Exception:  # noqa: BLE001
-        return 0
+        lanes = sorted(os.listdir(base))
+    except OSError:
+        return out
+    for lane in lanes:
+        top = os.path.join(base, lane, "raw")
+        if not os.path.isdir(top):
+            continue
+        for d, subs, files in os.walk(top):
+            subs.sort()
+            for f in sorted(files):
+                if f.endswith(".json"):
+                    out.append(os.path.join(d, f))
+    out.sort(key=lambda p: os.path.basename(p))
+    return out[-limit:] if limit else out
+
+
+def _captures(program):
+    return len(_capture_files(program))
+
+
+def _json_params(body, depth=0):
+    """Top-level parameter names of a JSON body (a list is looked through once)."""
+    if isinstance(body, dict):
+        return [str(k) for k in body.keys()][:24]
+    if isinstance(body, list):
+        for x in body[:3]:
+            got = _json_params(x, depth + 1)
+            if got:
+                return got
+    return []
+
+
+def capture_rows(program, limit=40):
+    """The last captures on disk, parsed. A torn/odd file is skipped, never fatal."""
+    import gnoc_hunt
+    from urllib.parse import parse_qsl, urlsplit
+    rows = []
+    for p in _capture_files(program, limit=max(1, limit)):
+        try:
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(d, dict):
+            continue
+        req, resp = d.get("request") or {}, d.get("response") or {}
+        url = str(req.get("url") or "")
+        try:
+            parts = urlsplit(url)
+            path, query = parts.path or "/", dict(parse_qsl(parts.query))
+        except ValueError:
+            path, query = url[:80], {}
+        body = resp.get("body")
+        rk = []
+        if isinstance(body, str) and body[:1] in "{[": 
+            try:
+                rk = _json_params(json.loads(body))
+            except ValueError:
+                rk = []
+        elif isinstance(body, (dict, list)):
+            rk = _json_params(body)
+        ctype = ""
+        for k, v in (resp.get("headers") or {}).items() if isinstance(resp.get("headers"), dict) else []:
+            if str(k).lower() == "content-type":
+                ctype = str(v).split(";")[0]
+        rows.append({"method": str(req.get("method") or "GET").upper(), "status": resp.get("status"),
+                     "path": path, "query": list(query.keys()),
+                     "req_keys": _json_params(req.get("body")) if not isinstance(req.get("body"), str)
+                     else _json_params(_loads(req.get("body"))),
+                     "resp_keys": rk, "ctype": ctype})
+    return rows
+
+
+def _loads(text):
+    try:
+        return json.loads(text or "")
+    except (TypeError, ValueError):
+        return None
+
+
+def evidence_digest(program, seed="", limit=12):
+    """ANALYSIS IN CODE: what the captures and the ledger actually contain, as a compact brief.
+
+    The model's analysis is only as good as what it is shown, and a small model reads a directory
+    badly. This is built from the wire, every turn: the last exchanges (method, status, path), the
+    parameters seen in their URLs and JSON bodies, the response keys, the routes the inventory named,
+    and the hypotheses' states. ~40 lines, never a capture body.
+    """
+    import gnoc_hunt
+    rows = capture_rows(program)
+    hyps = (gnoc_hunt.load(program) or {}).get("hypotheses") or []
+    params, ids = [], []
+    for r in rows:
+        for name in r["query"] + r["req_keys"]:
+            if name not in params:
+                params.append(name)
+    for r in rows:
+        for name in r["resp_keys"]:
+            if name not in ids:
+                ids.append(name)
+    lines = ["", "EVIDENCE SO FAR (built by the engine from the captures on disk, not by a model):",
+             f"- captures: {len(rows)}"
+             + (f" (last: {rows[-1]['method']} {rows[-1]['status']} {rows[-1]['path']}"
+                + (f" {rows[-1]['ctype']}" if rows[-1].get("ctype") else "") + ")" if rows else "")]
+    if params:
+        lines.append("- parameters seen in requests: " + ", ".join(params[:24]))
+    if ids:
+        lines.append("- keys seen in responses: " + ", ".join(ids[:24]))
+    inv = _inventory_lines(program)
+    routes = [ln[2:].strip() for ln in inv if ln.startswith("- /")][:12]
+    if routes:
+        lines.append("- routes the inventory named: " + ", ".join(routes))
+    if hyps:
+        lines.append("- hypotheses: " + "; ".join(
+            f"{h.get('id')} [{h.get('status')}] probes={int(h.get('probes') or 0)} "
+            f"{(h.get('title') or '')[:70]}" for h in hyps[:8]))
+    else:
+        lines.append("- hypotheses: none yet (the HYPOTHESIZE turn has not added one)")
+    if len(lines) <= 3 and not rows:
+        return ""
+    return "\n".join(lines[:26]) + "\n"
 
 
 def _state_path(program):
@@ -169,9 +307,9 @@ def doctrine_moves(program, seed="", k=3):
 
 
 # ------------------------------------------------------------------ the bounded run
-def run(ctx, say, turn, program, goal="", max_turns=MAX_TURNS, stop_file="", sleep=time.sleep,
-        resume=False, sweep=None, mine=None, seed=""):
-    """Drive the bounded mission. Returns a dict; the only file it writes is the report (and state).
+def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=time.sleep,
+        resume=False, sweep=None, mine=None, seed="", deep=False, build=None):
+    """Drive the bounded mission. Returns a dict; the only files it writes are report, state, draft.
 
     ctx     - the agent context (ctx.s["briefed"] is remembered, as /hunt does)
     say     - a print function
@@ -179,8 +317,12 @@ def run(ctx, say, turn, program, goal="", max_turns=MAX_TURNS, stop_file="", sle
     stop_file - a STOP marker: appearing mid-mission stops it, exactly as it stops a hunt
     resume  - continue the last mission instead of starting its budgets from zero
     sweep/mine - the deterministic inventory steps (see inventory())
+    deep    - the one-shot that means it: bigger attack/hypothesis budgets (BUDGET_DEEP)
+    build   - the report-draft builder (t_build_report); called when a hypothesis is PROVEN
     """
     import gnoc_hunt
+    bud, top = budgets(deep), cap(deep)
+    max_turns = max_turns or top
     state = getattr(ctx, "s", None)
     if not isinstance(state, dict):
         state = {}
@@ -197,7 +339,7 @@ def run(ctx, say, turn, program, goal="", max_turns=MAX_TURNS, stop_file="", sle
     moves = doctrine_moves(program, seed or (inv.get("routes") or [""])[0])
     briefed = bool((state.get("briefed") or {}).get(program))
     stopped = "budget"
-    while rounds < max(1, int(max_turns or MAX_TURNS)):
+    while rounds < max(1, int(max_turns or top)):
         if stop_file and os.path.exists(stop_file):
             stopped = "STOP"
             break
@@ -206,7 +348,7 @@ def run(ctx, say, turn, program, goal="", max_turns=MAX_TURNS, stop_file="", sle
         if phase in _AFTER:
             stopped = f"{phase} (beyond a mission)"
             break
-        if used.get(phase, 0) >= BUDGET.get(phase, 2):
+        if used.get(phase, 0) >= bud.get(phase, 2):
             # the phase has spent its turns and the ledger still asks for it: the mission is over
             stopped = f"{phase} budget"
             break
@@ -218,7 +360,12 @@ def run(ctx, say, turn, program, goal="", max_turns=MAX_TURNS, stop_file="", sle
             # a concrete mandate instead of an empty "think of something" turn
             prompt += ("\nENGINE-SEEDED DOCTRINE (use these, do not invent a parallel set):\n"
                        + "\n".join("- " + m for m in moves) + "\n")
-        say(f"  ▶ {phase}  (turn {used[phase]} of {BUDGET.get(phase, 2)})")
+        # ANALYSIS IN CODE, every turn: what the wire and the ledger actually contain (parameters,
+        # response keys, routes, hypothesis states), so the model reasons over facts, not memory
+        digest = evidence_digest(program, seed=seed)
+        if digest:
+            prompt += digest
+        say(f"  ▶ {phase}  (turn {used[phase]} of {bud.get(phase, 2)})")
         try:
             ans = str(turn(prompt) or "")
         except KeyboardInterrupt:
@@ -238,13 +385,43 @@ def run(ctx, say, turn, program, goal="", max_turns=MAX_TURNS, stop_file="", sle
             break
         sleep(0)
     state.setdefault("briefed", {})[program] = True
-    res = {"phases": order, "turns": used, "rounds": rounds, "stopped": stopped,
+    res = {"phases": order, "turns": used, "rounds": rounds, "stopped": stopped, "deep": deep,
            "started": started, "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-           "goal": goal[:300], "inventory": inv, "moves": moves}
-    res["report"] = write_report(program, order, used, rounds, stopped, goal, inv=inv, moves=moves)
+           "goal": goal[:300], "inventory": inv, "moves": moves, "draft": ""}
+    # FINDINGS: a proven hypothesis is the only reason to spend the draft builder here. It is the
+    # same tool /report uses, so what it writes is a real draft (report.md + GATES.md + evidence),
+    # and a refusal is reported as a refusal, never dressed up as a finding.
+    if build:
+        res["draft"] = auto_draft(program, say=say, build=build)
+    res["report"] = write_report(program, order, used, rounds, stopped, goal, inv=inv, moves=moves,
+                                 draft=res["draft"])
     res["state"] = _state_path(program)
-    save_state(program, {k: res[k] for k in ("phases", "turns", "rounds", "stopped", "started", "finished", "goal")})
+    save_state(program, {k: res[k] for k in ("phases", "turns", "rounds", "stopped", "started",
+                                             "finished", "goal", "deep")})
     return res
+
+
+def auto_draft(program, say=None, build=None):
+    """Build the report draft when the ledger holds a PROVEN hypothesis. Best effort, never raising.
+
+    Empty result when nothing is proven: a mission with no finding must not produce a draft that
+    looks like one.
+    """
+    import gnoc_hunt
+    hyps = (gnoc_hunt.load(program) or {}).get("hypotheses") or []
+    proven = [h for h in hyps if str(h.get("status")) == "proven"]
+    if not proven or not build:
+        return ""
+    h = proven[-1]
+    slug = str(h.get("slug") or h.get("id") or "finding")
+    try:
+        out = str(build(slug) or "")
+    except Exception as e:  # noqa: BLE001 - a draft failure must not lose the mission
+        out = f"refused: the draft builder failed ({type(e).__name__}: {e})"
+    if say:
+        first = (out.strip().splitlines() or ["(no answer)"])[0][:200]
+        say(f"  draft ({h.get('id')} proven): {first}")
+    return out
 
 
 # ------------------------------------------------------------------ the report
@@ -261,17 +438,27 @@ def _coverage(program):
 
 
 def _not_tested(program, hosts):
-    """In-scope hosts with no capture of their own: the honest 'what we did not touch' list."""
-    import gnoc_hunt
-    try:
-        seen = " ".join(gnoc_hunt.captured_paths(program))
-    except Exception:  # noqa: BLE001
-        seen = ""
-    low = seen.lower()
-    return [h for h in hosts if h and h.lower() not in low]
+    """In-scope hosts with no capture of their own: the honest 'what we did not touch' list.
+
+    The host comes from each capture's request URL, so a probe of one host does not make its
+    neighbours look covered.
+    """
+    from urllib.parse import urlsplit
+    seen = set()
+    for p in _capture_files(program):
+        try:
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                d = json.load(fh)
+            url = str(((d or {}).get("request") or {}).get("url") or "")
+            h = urlsplit(url).hostname
+            if h:
+                seen.add(h.lower())
+        except (OSError, ValueError):
+            continue
+    return [h for h in hosts if h and h.lower() not in seen]
 
 
-def write_report(program, order, used, rounds, stopped, goal="", inv=None, moves=None):
+def write_report(program, order, used, rounds, stopped, goal="", inv=None, moves=None, draft=""):
     """targets/<program>/HUNT-REPORT.md: what was run, what was found, what is NOT tested.
 
     A file, because "did it find anything" must survive the terminal. It is a HUNT report, not a
@@ -332,6 +519,9 @@ def write_report(program, order, used, rounds, stopped, goal="", inv=None, moves
     if openish:
         lines += ["", "## still open (a /hunt continues from here)"]
         lines += [f"- {h.get('id')} {h.get('title')} [{h.get('status')}]" for h in openish[:10]]
+    if draft:
+        lines += ["", "## draft built by the mission"]
+        lines += ["- " + ln.strip() for ln in draft.strip().splitlines()[:12] if ln.strip()]
     lines += [
         "",
         "## next",
