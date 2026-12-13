@@ -609,6 +609,17 @@ class ChatOrders(unittest.TestCase):
         self.assertTrue(os.path.isdir(os.path.join(self.ws, "targets", HOST, "recon")))
         self.assertFalse(os.path.isdir(os.path.join(self.ws, "targets", HANDLE)))
 
+    def test_program_and_hunt_in_one_breath_runs_the_loop(self):
+        from gnoc_core import cli
+        agent = _FakeAgent()
+        line = "set up a program from " + URL + " then hunt it on auto"
+        req = cli.endpoint_hunt_request(line)
+        self.assertTrue(req["promote"] and req["loop"] and req["auto"], req)
+        self.assertTrue(cli.endpoint_then_hunt(agent, req))
+        self.assertEqual(agent.s["program"], HOST)
+        self.assertTrue(agent.s.get("auto"))
+        self.assertEqual([p for p, _ in agent.hunted], [HOST], "the setup is not the end of it: the loop starts")
+
     def test_slash_endpoint_program_and_hunt_endpoint_auto(self):
         agent = _FakeAgent()
         G.handle_slash(agent, "/endpoint program " + URL, {})

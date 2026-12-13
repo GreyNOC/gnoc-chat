@@ -257,13 +257,20 @@ def is_hunt_order(text: str) -> bool:
 
 
 def wants_loop(text: str) -> bool:
-    """A line that starts with hunt/live hunt/auto hunt runs the continuous loop, exactly as
-    `hunt <program>` does; any other order mints the scope and leaves the turn interactive."""
-    m = _ORDER.match((text or "").strip())
-    if not m:
+    """A hunt ORDER runs the continuous loop, exactly as `hunt <program>` does; any other order
+    mints the scope and leaves the turn interactive.
+
+    Two shapes loop: a line that STARTS with hunt/live hunt/auto hunt, and a "set up a program from
+    <url> ... hunt it" line - he asked for a program AND a hunt in one breath, and stopping after the
+    setup would leave him to type /hunt. A plain "test this endpoint" still takes one turn.
+    """
+    line = (text or "").strip()
+    if is_promote_order(line) and re.search(r"(?i)\bhunt\b", line):
+        return True
+    if not _ORDER.match(line):
         return False
     return bool(re.match(r"(?i)^\s*(?:(?:ok(?:ay)?|cool|nice|great|thanks?|please|go|yes|now|then)[\s,.!;:-]+)*"
-                         r"(?:auto[- ]?hunt|live[- ]?hunt|hunt)\b", (text or "").strip()))
+                         r"(?:auto[- ]?hunt|live[- ]?hunt|hunt)\b", line))
 
 
 def is_promote_order(text: str) -> bool:
