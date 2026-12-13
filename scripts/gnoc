@@ -291,6 +291,7 @@ if os.name == "nt" and not sys.flags.utf8_mode and os.environ.get("GNOC_UTF8_REE
     sys.exit(_subprocess.call([sys.executable, "-X", "utf8", os.path.abspath(__file__)] + sys.argv[1:]))
 import gnoc_compat  # noqa: E402  (native Windows: fcntl / signals / console before anything else imports)
 import gnoc_re  # noqa: E402  (static reverse engineering: `gnoc re <path>`)
+import gnoc_re_dyn  # noqa: E402  (emulation + container sandbox: `gnoc emulate`, `gnoc sandbox`)
 import gnoc_edition  # noqa: E402  (this machine's settings, .claude/state/orch/machine.json, before any env read)
 gnoc_compat.install()
 import contextlib  # noqa: E402
@@ -5519,7 +5520,7 @@ def menu():
 
 
 COMMANDS = ["setup", "privacy", "engine", "pair", "gateway", "split", "chair", "dash", "leads", "lab", "sandbox", "droid", "models", "chat", "collab", "graph", "mcp", "dchat", "code", "gui", "prune", "inbox", "pivot", "zip", "bundle", "orch", "ship", "mine", "dupcheck", "status", "watch", "menu", "stop", "resume", "lock", "unlock", "lane", "lanes", "kill-lane",
-            "outcomes", "reports", "needs", "handoff", "fleet", "hq", "svc", "submit", "qaqc", "endpoint", "redteam", "mission", "re", "malware",
+            "outcomes", "reports", "needs", "handoff", "fleet", "hq", "svc", "submit", "qaqc", "endpoint", "redteam", "mission", "re", "malware", "emulate", "sample-run",
             # kept in sync with main()'s dispatch table by hand (there is no single source for both) -
             # these four were real, working commands that tab-completion in watch()/chair's box
             # silently never suggested until now:
@@ -5823,6 +5824,12 @@ def main(argv):
         # STATIC RE: gnoc re <path> - triage a local sample; it is never executed
         "re": lambda: sys.exit(gnoc_re.main(["triage"] + args)),
         "malware": lambda: sys.exit(gnoc_re.main(["triage"] + args)),
+        # DYNAMIC: emulate the entry (no syscall issued), or run inside a container that has no network
+        "emulate": lambda: sys.exit(gnoc_re_dyn.main(["emulate"] + args)),
+        # NOT "sandbox": that is the workbench command (scripts/workbench/sandbox.py). A duplicate key
+        # in this dict silently wins over the earlier one - measured 2026-12-13 - so the sample runner
+        # gets its own name and a test now refuses duplicate keys.
+        "sample-run": lambda: sys.exit(gnoc_re_dyn.main(["sandbox"] + args)),
         # BOUNDED: gnoc mission <url> [goal] - the same scope, then recon..report, and it stops
         "mission": lambda: sys.exit(do_chat(["-x", "/mission " + " ".join(args)]) or 0),
         # gnoc chat in a desktop window (Edge/Chrome app window over the same agent)

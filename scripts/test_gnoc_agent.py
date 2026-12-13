@@ -5136,6 +5136,19 @@ class CommandSurface(unittest.TestCase):
         out, _ = self._run("/nosuchcmd")
         self.assertIn("unknown command /nosuchcmd", out)
 
+    def test_no_subcommand_is_defined_twice_in_the_dispatch_table(self):
+        """A duplicate key in gnoc's dispatch dict silently wins over the earlier entry.
+
+        Measured 2026-12-13: adding "sandbox" for the sample runner shadowed the workbench sandbox
+        command that had shipped for weeks. The dict is the source of truth, so the source is checked.
+        """
+        import re as _re
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gnoc"), encoding="utf-8").read()
+        keys = _re.findall(r'^\s{8}"([a-z][a-z0-9-]*)":\s*lambda', src, _re.M)
+        self.assertTrue(keys, "the dispatch table was not found (pattern drifted)")
+        dupes = sorted({k for k in keys if keys.count(k) > 1})
+        self.assertFalse(dupes, f"defined twice in main()'s dispatch table: {dupes}")
+
     def test_bad_arguments_fail_loudly_and_change_nothing(self):
         out, _ = self._run("/undo zz")
         self.assertIn("usage: /undo", out)

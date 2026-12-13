@@ -27,8 +27,13 @@ AGENT_HELP = """  just talk: ask questions, tell it to hunt a program, read a re
                            local sample: hashes, PE/ELF/
                            Mach-O facts, sections and packing, imports, strings (ASCII + UTF-16), IOCs, the
                            classic script obfuscation layers decoded, behaviour mapped to evidence, entry-point
-                           disassembly, optional YARA. The sample is DATA - it is never executed - and the
-                           report under .claude/state/re/<sha>/ says so. /malware is an alias.
+                           disassembly, optional YARA; .NET metadata names, Java class/jar members, VBA macro
+                           modules + dangerous calls, and --dynamic to EMULATE the entry point (unicorn: the
+                           syscalls are recorded, none is issued). The sample is DATA - it is never executed -
+                           and the report under .claude/state/re/<sha>/ says so. /malware is an alias.
+                           Shell: `gnoc re <path> --dynamic`, `gnoc emulate <path>`, and `gnoc sample-run <path>
+                           --image <local-image> --consent "..." --yes` (container, no network, read-only,
+                           caps dropped - it refuses rather than weaken or pull an image).
   /mission <url|program> [goal]   BOUNDED red-team run, ending with a document: recon → inventory →
                            hypotheses → attack → STOP → report. With a URL it is point and shoot (scope
                            minted, first GET fired, approvals off); the mission stops by itself after its

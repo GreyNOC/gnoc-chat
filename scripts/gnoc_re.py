@@ -385,6 +385,300 @@ def unpack(text, depth=4, say=None):
     return layers
 
 
+# ------------------------------------------------------------------ .NET
+def _metadata_streams(data, root):
+    """The metadata streams (#~, #Strings, #US, #Blob, #GUID) as {name: (offset, size)}."""
+    try:
+        ver_len = int.from_bytes(data[root + 12:root + 16], "little")
+        pos = root + 16 + max(0, min(ver_len, 256))
+        n = int.from_bytes(data[pos + 2:pos + 4], "little")
+        pos += 4
+        out = {}
+        for _ in range(max(0, min(n, 16))):
+            off = int.from_bytes(data[pos:pos + 4], "little")
+            size = int.from_bytes(data[pos + 4:pos + 8], "little")
+            raw = data[pos + 8:pos + 8 + 64].split(b"\x00", 1)[0]
+            name = raw.decode("ascii", "replace")
+            pos += 8 + ((len(name) + 1 + 3) // 4) * 4
+            if name:
+                out[name] = (root + off, size)
+        return out
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def dotnet(data):
+    """A managed (.NET) assembly, decompiled as far as names go: types, methods and user strings.
+
+    This is not a CIL decompiler: it reads the metadata heaps the CLR itself uses, which is where the
+    class/method names and the literal strings a dropper is built from actually live.
+    """
+    out = {"managed": False, "runtime": None, "names": [], "user_strings": [], "note": ""}
+    root = data.find(b"BSJB")
+    if root < 0:
+        return out
+    out["managed"] = True
+    streams = _metadata_streams(data, root)
+    if not streams:
+        out["note"] = "BSJB found but the metadata root did not parse"
+        return out
+    if "#Strings" in streams:
+        off, size = streams["#Strings"]
+        blob = data[off:off + min(size, 1 << 20)]
+        names = []
+        for chunk in blob.split(b"\x00"):
+            try:
+                txt = chunk.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            if 2 <= len(txt) <= 120 and all(c.isprintable() for c in txt) and txt not in names:
+                names.append(txt)
+            if len(names) >= 400:
+                break
+        out["names"] = names
+    if "#US" in streams:
+        off, size = streams["#US"]
+        blob = data[off:off + min(size, 1 << 20)]
+        out["user_strings"] = [t for _, t in strings_of(blob, limit=200) if len(t) >= 4][:60]
+    try:
+        import pefile
+        p = pefile.PE(data=data, fast_load=True)
+        for entry in getattr(p, "DIRECTORY_ENTRY_IMPORT", []) or []:
+            dll = entry.dll.decode("ascii", "replace") if isinstance(entry.dll, bytes) else str(entry.dll)
+            if dll.lower() == "mscoree.dll":
+                out["runtime"] = "clr (.NET)"
+    except Exception:  # noqa: BLE001
+        pass
+    if not out["runtime"]:
+        out["runtime"] = "clr (.NET, mscoree not in the import table)"
+    return out
+
+
+# ------------------------------------------------------------------ Java
+def java(data, path=None):
+    """A .class constant pool, or a .jar's entries: class names, method names, string literals."""
+    out = {"kind": "", "major": None, "class_names": [], "methods": [], "strings": [], "entries": []}
+    if data[:4] == b"PK":
+        import zipfile
+        from io import BytesIO
+        out["kind"] = "jar"
+        try:
+            with zipfile.ZipFile(BytesIO(data)) as z:
+                out["entries"] = [i.filename for i in z.infolist()][:400]
+                classes = [e for e in out["entries"] if e.endswith(".class")]
+                out["class_names"] = [c[:-6].replace("/", ".") for c in classes[:120]]
+                for name in classes[:6]:
+                    try:
+                        sub = java(z.read(name))
+                        out["methods"].extend(sub.get("methods") or [])
+                        out["strings"].extend(sub.get("strings") or [])
+                    except Exception:  # noqa: BLE001
+                        continue
+        except zipfile.BadZipFile as e:
+            out["note"] = f"bad zip: {e}"
+        return out
+    if data[:4] != b"\xca\xfe\xba\xbe":
+        out["kind"] = "not-java"
+        return out
+    out["kind"] = "class"
+    try:
+        minor = int.from_bytes(data[4:6], "big")
+        major = int.from_bytes(data[6:8], "big")
+        out["major"] = major
+        out["minor"] = minor
+        count = int.from_bytes(data[8:10], "big")
+        pos = 10
+        pool = {}
+        i = 1
+        while i < count and pos + 3 <= len(data):
+            tag = data[pos]
+            if tag == 1:                      # Utf8
+                ln = int.from_bytes(data[pos + 1:pos + 3], "big")
+                pool[i] = data[pos + 3:pos + 3 + ln].decode("utf-8", "replace")
+                pos += 3 + ln
+            elif tag in (3, 4):               # Integer, Float
+                pos += 5
+            elif tag in (5, 6):               # Long, Double take two slots
+                pos += 9
+                i += 2
+                continue
+            elif tag in (7, 8, 16, 19, 20):   # Class, String, MethodType, Module, Package
+                pool[i] = ("ref", int.from_bytes(data[pos + 1:pos + 3], "big"), tag)
+                pos += 3
+            elif tag in (9, 10, 11, 12, 17, 18):
+                pos += 5
+            elif tag == 15:                   # MethodHandle
+                pos += 4
+            else:
+                break
+            i += 1
+        names = [v for v in pool.values() if isinstance(v, str)]
+        out["strings"] = [n for n in names if len(n) >= 3 and not n.startswith(("(", "["))][:80]
+        for v in pool.values():
+            if isinstance(v, tuple) and v[2] == 7:
+                nm = pool.get(v[1])
+                if isinstance(nm, str):
+                    out["class_names"].append(nm.replace("/", "."))
+        # method_info: at pos, access(2) this(2) super(2) ifaces(2) + ifaces*2, fields, methods
+        try:
+            pos += 6
+            iface = int.from_bytes(data[pos:pos + 2], "big")
+            pos += 2 + 2 * iface
+            nfields = int.from_bytes(data[pos:pos + 2], "big")
+            pos += 2
+            for _ in range(nfields):
+                pos += 6
+                nattr = int.from_bytes(data[pos:pos + 2], "big")
+                pos += 2
+                for _ in range(nattr):
+                    ln = int.from_bytes(data[pos + 2:pos + 6], "big")
+                    pos += 6 + ln
+            nmethods = int.from_bytes(data[pos:pos + 2], "big")
+            pos += 2
+            for _ in range(nmethods):
+                name_idx = int.from_bytes(data[pos + 2:pos + 4], "big")
+                nm = pool.get(name_idx)
+                if isinstance(nm, str):
+                    out["methods"].append(nm)
+                pos += 6
+                nattr = int.from_bytes(data[pos:pos + 2], "big")
+                pos += 2
+                for _ in range(nattr):
+                    ln = int.from_bytes(data[pos + 2:pos + 6], "big")
+                    pos += 6 + ln
+        except Exception as e:  # noqa: BLE001
+            out["note"] = f"member table stopped early: {type(e).__name__}"
+    except Exception as e:  # noqa: BLE001
+        out["note"] = f"constant pool failed: {type(e).__name__}: {e}"
+    return out
+
+
+# ------------------------------------------------------------------ VBA / OLE
+def _ovba_decompress(blob):
+    """MS-OVBA compression (the VBA project streams use it). Decompression only, never evaluation."""
+    if not blob:
+        return b""
+    out = bytearray()
+    pos = 0
+    if blob[pos] == 0x01:                     # signature byte
+        pos += 1
+    while pos + 2 <= len(blob):
+        header = int.from_bytes(blob[pos:pos + 2], "little")
+        pos += 2
+        size = (header & 0x0FFF) + 3
+        compressed = bool(header & 0x8000)
+        if not compressed:
+            out += blob[pos:pos + size - 3]
+            pos += size - 3
+            continue
+        end = min(len(blob), pos + size - 3)
+        while pos < end:
+            flag = blob[pos]
+            pos += 1
+            for bit in range(8):
+                if pos >= end:
+                    break
+                if not flag & (1 << bit):
+                    out.append(blob[pos])
+                    pos += 1
+                    continue
+                if pos + 2 > end:
+                    pos = end
+                    break
+                token = int.from_bytes(blob[pos:pos + 2], "little")
+                pos += 2
+                diff = (token >> 12) & 0x0FFF
+                length = (token & 0x0FFF) + 3
+                if diff == 0:
+                    continue
+                start = len(out) - diff
+                if start < 0:
+                    continue
+                for k in range(length):
+                    out.append(out[start + k] if start + k < len(out) else 0)
+    return bytes(out)
+
+
+VBA_SUSPICIOUS = ("AutoOpen", "Auto_Open", "Document_Open", "Workbook_Open", "Shell", "WScript",
+                  "CreateObject", "WinHttp", "XMLHTTP", "Environ", "Chr(", "ChrW(", "StrReverse",
+                  "Base64", "powershell", "cmd.exe", "AppData", "DownloadFile", "GetObject")
+
+
+def vba(data, open_ole=None):
+    """VBA macros out of an OLE container or a macro-enabled Office zip (docm/xlsm/pptm).
+
+    Module streams hold the source in the clear; only the project/dir streams are MS-OVBA compressed,
+    so this reads them, decompresses those, and reports the modules with the dangerous calls named.
+    """
+    out = {"kind": "", "modules": [], "dir_chars": 0, "suspicious": [], "note": ""}
+    blob = data
+    if data[:2] == b"PK":
+        import zipfile
+        from io import BytesIO
+        out["kind"] = "ooxml"
+        try:
+            with zipfile.ZipFile(BytesIO(data)) as z:
+                names = [n for n in z.namelist() if n.lower().endswith("vbaproject.bin")]
+                if not names:
+                    out["note"] = "no vbaProject.bin in the package (no macros)"
+                    return out
+                blob = z.read(names[0])
+                out["source_entry"] = names[0]
+        except zipfile.BadZipFile as e:
+            out["note"] = f"bad zip: {e}"
+            return out
+    elif data[:4] == b"\xd0\xcf\x11\xe0":
+        out["kind"] = "ole"
+    else:
+        return out
+    if open_ole is None:
+        try:
+            import olefile
+        except Exception:  # noqa: BLE001
+            out["note"] = "olefile not installed"
+            return out
+        open_ole = olefile.OleFileIO
+    try:
+        from io import BytesIO
+        ole = open_ole(BytesIO(blob))
+        try:
+            for entry in ole.listdir():
+                name = "/".join(entry)
+                if not name.startswith("VBA/"):
+                    continue
+                leaf = entry[-1]
+                try:
+                    raw = ole.openstream(entry).read()
+                except Exception:  # noqa: BLE001
+                    continue
+                if leaf in ("dir", "_VBA_PROJECT", "PROJECT", "PROJECTwm") or leaf.startswith("__SRP"):
+                    if leaf == "dir":
+                        plain = _ovba_decompress(raw)
+                        out["dir_chars"] = len(plain)
+                        for tok in re.findall(rb"[A-Za-z_][A-Za-z0-9_]{2,40}", plain):
+                            t = tok.decode("ascii", "replace")
+                            if t not in out["suspicious"] and t in VBA_SUSPICIOUS:
+                                out["suspicious"].append(t)
+                    continue
+                text = raw.decode("utf-8", "replace") if b"\x00" not in raw[:64] else raw.decode("latin-1", "replace")
+                hits = [t for t in VBA_SUSPICIOUS if t.lower() in text.lower()]
+                for h in hits:
+                    if h not in out["suspicious"]:
+                        out["suspicious"].append(h)
+                out["modules"].append({"name": leaf, "chars": len(text), "head": text[:1200],
+                                       "suspicious": hits[:8]})
+        finally:
+            try:
+                ole.close()
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception as e:  # noqa: BLE001
+        out["note"] = f"OLE read failed: {type(e).__name__}: {e}"
+    if not out["modules"] and not out["note"]:
+        out["note"] = "no macro modules found"
+    return out
+
+
 # ------------------------------------------------------------------ behaviour
 _CAPS = (
     ("persistence", ("CurrentVersion\\\\Run", "schtasks", "CreateService", "crontab", "/etc/rc.local",
@@ -450,8 +744,8 @@ def disasm_entry(data, entry_rva=None, count=40):
 
 
 # ------------------------------------------------------------------ the whole analysis
-def analyze(path, out_dir=None, yara_rules=None, disasm=True):
-    """Static analysis of one sample. Never executes it; writes a report if out_dir is given."""
+def analyze(path, out_dir=None, yara_rules=None, disasm=True, dynamic=False):
+    """Static analysis of one sample (+ emulation with dynamic=True). Never executes it."""
     data = read(path)
     info = identify(path, data=data)
     kind = info["kind"]
@@ -476,9 +770,23 @@ def analyze(path, out_dir=None, yara_rules=None, disasm=True):
                     detail["iocs"][k].append(item)
     detail["unpacked"] = [{"layer": x["layer"], "how": x["how"], "chars": len(x["text"]),
                            "head": x["text"][:400]} for x in layers]
+    if kind == "pe":
+        dn = dotnet(data)
+        if dn.get("managed"):
+            detail["dotnet"] = dn
+    jv = java(data, path)
+    if jv.get("kind") in ("class", "jar"):
+        detail["java"] = jv
+    if kind in ("zip", "ole"):
+        vb = vba(data)
+        if vb.get("modules") or vb.get("note"):
+            detail["vba"] = vb
     detail["capabilities"] = capabilities((detail.get("pe") or {}).get("imports") or [], text, kind)
     if disasm and kind == "pe":
         detail["entry"] = disasm_entry(data, (detail.get("pe") or {}).get("entry_rva"))
+    if dynamic and kind in ("pe", "elf"):
+        import gnoc_re_dyn
+        detail["emulation"] = gnoc_re_dyn.emulate(data=data, max_ins=50_000)
     detail["yara"] = _yara(path, yara_rules)
     res = {"identify": info, "detail": detail, "when": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     if out_dir:
@@ -523,6 +831,32 @@ def report_md(res):
     e = d.get("elf") or {}
     if e:
         L += ["## elf", f"- {e.get('class')} {e.get('machine')}  entry {e.get('entry')}"]
+    dn = d.get("dotnet") or {}
+    if dn.get("managed"):
+        L += ["", "## .NET (managed assembly)",
+              f"- runtime: {dn.get('runtime')}",
+              "- types/members: " + (", ".join(dn.get("names") or [])[:600] or "(no names parsed)")]
+        if dn.get("user_strings"):
+            L += ["- user strings: " + ", ".join(dn["user_strings"][:20])]
+    jv = d.get("java") or {}
+    if jv.get("kind") in ("class", "jar"):
+        L += ["", f"## java ({jv['kind']})", f"- class major: {jv.get('major')}"]
+        if jv.get("class_names"):
+            L += ["- classes: " + ", ".join(jv["class_names"][:20])]
+        if jv.get("methods"):
+            L += ["- methods: " + ", ".join(jv["methods"][:40])]
+        if jv.get("strings"):
+            L += ["- constants: " + ", ".join(jv["strings"][:30])]
+    vb = d.get("vba") or {}
+    if vb.get("modules"):
+        L += ["", f"## vba macros ({len(vb['modules'])} module(s))"]
+        for m in vb["modules"]:
+            L += [f"- **{m['name']}** ({m['chars']} chars)" + (": " + ", ".join(m["suspicious"]) if m.get("suspicious") else ""),
+                  "```", m["head"][:800], "```"]
+        if vb.get("suspicious"):
+            L += ["- dangerous calls: " + ", ".join(vb["suspicious"])]
+    elif vb.get("note"):
+        L += ["", "## vba", f"- {vb['note']}"]
     if d.get("capabilities"):
         L += ["", "## behaviour"] + [f"- **{c['behaviour']}**: " + ", ".join(c["evidence"])
                                      for c in d["capabilities"]]
@@ -542,6 +876,15 @@ def report_md(res):
         L += ["", f"## entry point ({ent.get('arch')})", "```"]
         L += [f"{x['addr']}: {x['mnemonic']} {x['op']}" for x in ent["instructions"][:30]]
         L += ["```"]
+    em = d.get("emulation") or {}
+    if em.get("ok"):
+        L += ["", f"## emulation ({em.get('arch')}, {em.get('insns')} instructions)",
+              f"- stop: {em.get('stop')}"]
+        for sc in (em.get("syscalls") or [])[:60]:
+            L += [f"- syscall {sc['nr']} {sc['name']}(" + ", ".join(sc.get("strings") or sc["args"]) + ")"]
+        L += ["- no syscall was issued: unicorn only modelled the CPU."]
+    elif em and em.get("note"):
+        L += ["", "## emulation", f"- {em['note']}"]
     y = d.get("yara") or {}
     if y.get("ran"):
         L += ["", "## yara", "- matches: " + (", ".join(y.get("matches") or []) or "(none)")]
@@ -575,10 +918,12 @@ def main(argv=None):
                                                   ".claude", "state", "re"))
     ap.add_argument("--yara", help="a .yar file or inline rule source")
     ap.add_argument("--no-disasm", action="store_true")
+    ap.add_argument("--dynamic", action="store_true", help="also EMULATE the entry point (no syscall issued)")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "triage":
-            res = analyze(a.path, out_dir=a.out, yara_rules=a.yara, disasm=not a.no_disasm)
+            res = analyze(a.path, out_dir=a.out, yara_rules=a.yara, disasm=not a.no_disasm,
+                          dynamic=a.dynamic)
             if a.json:
                 print(json.dumps(res, indent=2, default=str))
             else:

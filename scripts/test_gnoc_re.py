@@ -225,6 +225,151 @@ class Unpack(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class DotNet(unittest.TestCase):
+    def _managed(self, names):
+        blob = b"".join(b"\x00" + n.encode() for n in names) + b"\x00"
+        ver = b"v4.0.30319\x00"
+        ver += b"\x00" * (-len(ver) % 4)
+
+        def hdr(name, off, size):
+            nb = name.encode() + b"\x00"
+            nb += b"\x00" * (-len(nb) % 4)
+            return struct.pack("<II", off, size) + nb
+
+        base = 4 + 4 + 4 + 4 + len(ver) + 4
+        strings_off = base + len(hdr("#Strings", 0, 0))
+        root = (b"BSJB" + struct.pack("<HH", 1, 1) + b"\x00" * 4
+                + struct.pack("<I", len(ver)) + ver + struct.pack("<HH", 0, 1)
+                + hdr("#Strings", strings_off, len(blob)) + blob)
+        return b"MZ" + b"\x00" * 0x30 + root
+
+    def test_managed_assembly_names_are_read(self):
+        got = R.dotnet(self._managed(["System.IO", "File", "DownloadString", "FromBase64String"]))
+        self.assertTrue(got["managed"])
+        for want in ("DownloadString", "FromBase64String", "System.IO"):
+            self.assertIn(want, got["names"])
+        self.assertIn("clr", got["runtime"])
+
+    def test_a_plain_binary_is_not_managed(self):
+        self.assertFalse(R.dotnet(b"MZ" + b"\x00" * 300)["managed"])
+
+
+class Java(unittest.TestCase):
+    def test_a_real_class_lists_classes_methods_and_constants(self):
+        if not shutil.which("javac") or not shutil.which("java"):
+            self.skipTest("no javac on PATH")
+        d = tempfile.mkdtemp(prefix="gnoc-re-java-")
+        try:
+            src = os.path.join(d, "Evil.java")
+            with open(src, "w", encoding="utf-8") as fh:
+                fh.write('public class Evil { public static void main(String[] a) {'
+                         ' System.out.println("http://198.51.100.4/x"); } }')
+            import subprocess
+            subprocess.run(["javac", src], cwd=d, capture_output=True, timeout=120)  # noqa: S603
+            cls = os.path.join(d, "Evil.class")
+            if not os.path.exists(cls):
+                self.skipTest("javac produced nothing")
+            with open(cls, "rb") as fh:
+                got = R.java(fh.read(), cls)
+            self.assertEqual(got["kind"], "class")
+            self.assertIn("Evil", got["class_names"])
+            self.assertIn("main", got["methods"])
+            self.assertIn("http://198.51.100.4/x", got["strings"])
+            res = R.analyze(cls, disasm=False)
+            self.assertIn("http://198.51.100.4/x", res["detail"]["iocs"]["urls"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_not_java_is_said_so(self):
+        self.assertEqual(R.java(b"hello")["kind"], "not-java")
+
+
+class Vba(unittest.TestCase):
+    class FakeOle:
+        def __init__(self, streams):
+            self.streams = streams
+
+        def listdir(self):
+            return [k.split("/") for k in self.streams]
+
+        def openstream(self, entry):
+            import io as _io
+            return _io.BytesIO(self.streams["/".join(entry)])
+
+        def close(self):
+            pass
+
+    def test_ovba_raw_chunks_roundtrip(self):
+        plain = b"this is the project dir stream, plain and long enough to matter"
+        chunks = b""
+        i = 0
+        out = bytearray(b"\x01")
+        while i < len(plain):
+            part = plain[i:i + 100]
+            out += struct.pack("<H", len(part)) + part
+            i += 100
+        self.assertEqual(R._ovba_decompress(bytes(out)), plain)
+
+    def test_ovba_copies_a_repeated_run(self):
+        # flag 0b00010000: four raw bytes then one 2-byte copy token (diff 4, length 4)
+        token = (4 << 12) | (4 - 3)
+        payload = b"A" + b"B" + b"C" + b"D" + struct.pack("<H", token)
+        # the chunk size counts the flag byte and every data byte that follows it
+        stream = b"\x01" + struct.pack("<H", 0x8000 | (1 + len(payload))) + b"\x10" + payload
+        self.assertEqual(R._ovba_decompress(stream), b"ABCDABCD")
+
+    def test_macro_modules_and_dangerous_calls(self):
+        streams = {
+            "VBA/Module1": b'Sub AutoOpen()\r\nCreateObject("WScript.Shell").Run "powershell -enc AAAA"\r\nEnd Sub',
+            "VBA/dir": b"\x01" + struct.pack("<H", 40) + b"AutoOpen Shell CreateObject" + b"\x00" * 12,
+        }
+        got = R.vba(b"\xd0\xcf\x11\xe0" + b"\x00" * 100, open_ole=lambda _b: self.FakeOle(streams))
+        self.assertEqual(got["modules"][0]["name"], "Module1")
+        self.assertIn("AutoOpen", got["suspicious"])
+        self.assertIn("Shell", got["suspicious"])
+
+    def test_a_macro_enabled_office_zip_is_opened(self):
+        import zipfile
+        d = tempfile.mkdtemp(prefix="gnoc-re-docm-")
+        try:
+            p = os.path.join(d, "invoice.docm")
+            streams = {"VBA/Module1": b'Sub Workbook_Open()\r\nShell "calc"\r\nEnd Sub'}
+            with zipfile.ZipFile(p, "w") as z:
+                z.writestr("word/document.xml", "<doc/>")
+                z.writestr("word/vbaProject.bin", b"\xd0\xcf\x11\xe0" + b"\x00" * 64)
+            with open(p, "rb") as fh:
+                got = R.vba(fh.read(), open_ole=lambda _b: self.FakeOle(streams))
+            self.assertEqual(got["kind"], "ooxml")
+            self.assertEqual(got["source_entry"], "word/vbaProject.bin")
+            self.assertIn("Workbook_Open", got["suspicious"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_plain_zip_has_no_macros(self):
+        import zipfile
+        d = tempfile.mkdtemp(prefix="gnoc-re-zip-")
+        try:
+            p = os.path.join(d, "x.zip")
+            with zipfile.ZipFile(p, "w") as z:
+                z.writestr("readme.txt", "hi")
+            with open(p, "rb") as fh:
+                got = R.vba(fh.read())
+            self.assertIn("no vbaProject.bin", got["note"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+class EmulationHook(unittest.TestCase):
+    def test_analyze_can_emulate_an_elf_entry(self):
+        if not os.path.exists("/usr/bin/true"):
+            self.skipTest("no /usr/bin/true")
+        res = R.analyze("/usr/bin/true", disasm=False, dynamic=True)
+        em = res["detail"].get("emulation") or {}
+        self.assertTrue(em.get("ok"), em)
+        self.assertGreater(em["insns"], 0)
+        self.assertTrue(em.get("stop"))
+
+
 class Report(unittest.TestCase):
     def test_report_names_the_hash_and_the_no_execution_rule(self):
         d = tempfile.mkdtemp(prefix="gnoc-re-report-")

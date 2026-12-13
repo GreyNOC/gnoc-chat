@@ -279,13 +279,21 @@ def re_cmd(agent, arg):
         say(red("  usage: /re <path-to-sample> [question]   (static only: the sample is never executed)"))
         return
     path, _, question = text.partition(" ")
+    dynamic = False
+    for flag in ("--dynamic", "-d"):
+        if flag in path.split() or path.strip() == flag:
+            dynamic = True
+            path = path.replace(flag, "").strip()
+        if question.split() and flag in question.split():
+            dynamic = True
+            question = question.replace(flag, "").strip()
     path = _os.path.expanduser(path.strip().strip(chr(34)).strip(chr(39)))
     if not _os.path.exists(path):
         say(red("  no such sample: ") + path)
         return
     say(dim(f"  static analysis of {path} - nothing is executed"))
     try:
-        res = gnoc_re.analyze(path, out_dir=_os.path.join(WS, ".claude/state/re"))
+        res = gnoc_re.analyze(path, out_dir=_os.path.join(WS, ".claude/state/re"), dynamic=dynamic)
     except Exception as e:  # noqa: BLE001 - a bad sample must not kill the chat
         say(red("  analysis failed: ") + f"{type(e).__name__}: {e}")
         return
@@ -300,6 +308,22 @@ def re_cmd(agent, arg):
     if d.get("unpacked"):
         say(dim(f"  decoded {len(d['unpacked'])} obfuscation layer(s): ")
             + ", ".join(x["how"] for x in d["unpacked"]))
+    dn = d.get("dotnet") or {}
+    if dn.get("managed"):
+        say(dim("  .NET: ") + f"{len(dn.get('names') or [])} metadata name(s), "
+            f"{len(dn.get('user_strings') or [])} user string(s)")
+    jv = d.get("java") or {}
+    if jv.get("kind") in ("class", "jar"):
+        say(dim(f"  java ({jv['kind']}): ") + f"{len(jv.get('class_names') or [])} class(es), "
+            f"{len(jv.get('methods') or [])} method(s)")
+    vb = d.get("vba") or {}
+    if vb.get("modules"):
+        say(dim(f"  vba: {len(vb['modules'])} module(s)") + (": " + ", ".join(vb["suspicious"])
+            if vb.get("suspicious") else ""))
+    em = d.get("emulation") or {}
+    if em.get("ok"):
+        say(dim(f"  emulated {em.get('insns')} instruction(s): ") + str(em.get("stop"))
+            + (f"  syscalls {len(em.get('syscalls') or [])}" if em.get("syscalls") else ""))
     y = d.get("yara") or {}
     if y.get("ran"):
         say(dim("  yara: ") + (", ".join(y.get("matches") or []) or "no match"))
