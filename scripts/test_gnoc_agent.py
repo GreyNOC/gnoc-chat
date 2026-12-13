@@ -9561,8 +9561,14 @@ class DefendAndScanGate20261024(unittest.TestCase):
             self._test_the_whole_registry_does_not_fit_the_fallback_model()
 
     def _test_the_whole_registry_does_not_fit_the_fallback_model(self):
-        """The premise. If this ever stops being true the fitting can be simplified away."""
-        allt = G.turn_tools(False, False)
+        """The premise. If this ever stops being true the fitting can be simplified away.
+
+        Measured from G.TOOLS directly. turn_tools() applies ambient switches (offline() drops
+        claude_worker, an MCP refresh swaps tools in), and in a full-file run another test's leftover
+        state made this premise look false while the registry itself was unchanged - the property is
+        about the WHOLE registry, so measure that.
+        """
+        allt = [t[1] for t in G.TOOLS.values()]
         self.assertGreater(G._tool_tokens(allt), G.ctx_for("local"),
                            "the registry now fits a 16k context; revisit fit_tools")
 
@@ -10105,8 +10111,10 @@ class DefendAndScanGate20261024(unittest.TestCase):
         import types
         ctx = types.SimpleNamespace(program="program-32", s={"program": "program-32"}, auto=False)
         sysmsg = G._system(ctx, "hunt")
-        kept, _ = G.fit_tools(G.turn_tools(False, False, hunt=True), G.tool_budget("local"), "hunt",
-                              core=G.HUNT_CORE)
+        # the HUNT subset, built explicitly: turn_tools() reads GNOC_HUNT_TOOLS_ALL / offline(), and a
+        # full-file run must not change what this property is measured against (found 2026-12-13)
+        hunt = [t[1] for n, t in G.TOOLS.items() if n in G.HUNT_TOOLS]
+        kept, _ = G.fit_tools(hunt, G.tool_budget("local"), "hunt", core=G.HUNT_CORE)
         overhead = G._tool_tokens(kept)
         msgs = [{"role": "system", "content": sysmsg}]
         for i in range(40):                                    # far more history than the context holds

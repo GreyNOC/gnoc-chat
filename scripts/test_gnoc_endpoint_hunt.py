@@ -156,6 +156,14 @@ class Mint(unittest.TestCase):
         self.assertEqual(E.for_host("www." + HOST, self.ws), "")
         self.assertEqual(E.for_host("other.test", self.ws), "")
 
+    def test_a_missing_or_non_string_handle_is_none_not_a_crash(self):
+        """profile(None) crashed in os.path.join once str(None) passed the handle regex."""
+        self.assertIsNone(E.profile(None, self.ws))
+        self.assertIsNone(E.profile("", self.ws))
+        self.assertIsNone(E.profile(123, self.ws))
+        self.assertFalse(E.is_profile(None, self.ws))
+        self.assertEqual(E.for_host("", self.ws), "")
+
     def test_profile_is_gate_owned(self):
         E.authorize(URL, line="hunt " + URL, ws=self.ws)
         rel = f"targets/{HANDLE}/ENDPOINT.json"
@@ -262,6 +270,80 @@ class SetProgram(unittest.TestCase):
         self.assertEqual(ctx.s.get("program"), HANDLE, out)
         self.assertIn("Scope rows", out)
         self.assertNotIn("intake it first", out)
+
+
+class ProgramFromEndpoint(unittest.TestCase):
+    """'set up a program from https://host/x': a REAL program (pickers, pay, recon dirs), not an engagement."""
+
+    def setUp(self):
+        self.ws = _ws()
+        self.saved = G.WS
+        G.WS = self.ws
+
+    def tearDown(self):
+        G.WS = self.saved
+        shutil.rmtree(os.path.dirname(self.ws), ignore_errors=True)
+
+    def test_promote_makes_a_program_with_the_standard_folders(self):
+        got = E.promote(URL, line="set up a program from " + URL, ws=self.ws)
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(got["program"], HOST, "the handle defaults to the host (dots are legal)")
+        self.assertTrue(got["as_program"])
+        pdir = os.path.join(self.ws, "targets", HOST)
+        for sub in ("recon", "poc", "evidence", "hunts"):
+            self.assertTrue(os.path.isdir(os.path.join(pdir, sub)), sub)
+        with open(os.path.join(pdir, "SCOPE.txt"), encoding="utf-8") as fh:
+            rows = [ln.strip() for ln in fh if ln.strip() and not ln.startswith("#")]
+        self.assertEqual(rows, ["=" + HOST])
+        self.assertEqual(E.profile(HOST, self.ws).get("as_program"), True)
+        self.assertIn("program made from an endpoint", E.summary(HOST, self.ws))
+        # it is a program to the pickers now, unlike an `endpoint-` engagement
+        self.assertIn(HOST, G._target_handles())
+        self.assertNotIn(HANDLE, G._target_handles())
+
+    def test_promote_takes_a_name_and_refuses_the_engagement_namespace(self):
+        got = E.promote(URL, handle="acme-api", line="make acme-api a program from " + URL, ws=self.ws)
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(got["program"], "acme-api")
+        self.assertTrue(os.path.isdir(os.path.join(self.ws, "targets", "acme-api", "recon")))
+        bad = E.promote("https://other.acme-labs.net/x", handle="endpoint-sneaky", ws=self.ws)
+        self.assertFalse(bad["ok"])
+        self.assertIn("namespace", bad["reason"])
+        self.assertFalse(os.path.isdir(os.path.join(self.ws, "targets", "endpoint-sneaky")))
+
+    def test_promote_never_shadows_an_intaken_program(self):
+        pdir = os.path.join(self.ws, "targets", "acme")
+        os.makedirs(pdir)
+        with open(os.path.join(pdir, "SCOPE.txt"), "w", encoding="utf-8") as fh:
+            fh.write("WILDCARD *." + HOST.split(".", 1)[1] + "\n")
+        got = E.promote(URL, ws=self.ws)
+        self.assertTrue(got["ok"])
+        self.assertEqual(got["program"], "acme")
+        self.assertFalse(os.path.isdir(os.path.join(self.ws, "targets", HOST)))
+
+    def test_his_words_are_recognised_as_a_promote_order(self):
+        self.assertTrue(E.is_promote_order("set up a program from " + URL))
+        self.assertTrue(E.is_promote_order("make a program from " + URL))
+        self.assertFalse(E.is_promote_order("hunt " + URL))
+        self.assertFalse(E.is_promote_order("set up a program for globex"))   # no endpoint named
+        self.assertTrue(E.asks_auto("hunt " + URL + " on auto"))
+        self.assertTrue(E.asks_auto("hunt " + URL + " unattended"))
+        self.assertFalse(E.asks_auto("hunt " + URL))
+
+    def test_the_hunt_starts_with_the_seed_and_its_own_surface(self):
+        """The RECON turn must not sweep "/" and stop: it names the endpoint, its bundles, its routes."""
+        import gnoc_hunt
+        self.assertTrue(E.promote(URL, ws=self.ws)["ok"])
+        saved_hunt = gnoc_hunt.WS          # gnoc_hunt holds its own WS constant (not the facade)
+        gnoc_hunt.WS = self.ws
+        try:
+            text = gnoc_hunt.directive(HOST, "", peek=True)
+        finally:
+            gnoc_hunt.WS = saved_hunt
+        self.assertIn("PHASE RECON", text)
+        self.assertIn("BASELINE + SURFACE", text)
+        self.assertIn(URL, text)
+        self.assertIn(HOST, text)
 
 
 class Cli(unittest.TestCase):
@@ -441,6 +523,103 @@ class ChatInput(unittest.TestCase):
                         "the engagement is minted into the agent's WS")
         self.assertEqual(os.listdir(os.path.join(self.other, "targets")), [],
                          "gnoc_endpoint's import-time default WS is never written")
+
+
+_SAY_NAMES = ("say", "hang", "dim", "green", "red", "white", "yellow")
+
+
+class _Say:
+    """Stand-in for the colour helpers: records what was said and returns the text."""
+    said = []
+
+    def __call__(self, text, *a, **kw):
+        _Say.said.append(str(text))
+        return str(text)
+
+    def __getattr__(self, name):
+        return self
+
+
+class _FakeAgent:
+    def __init__(self):
+        self.s = {"sid": "orders"}
+        self._slash_capturing = False
+        self._typed_line = None
+        self.turns, self.hunted = [], []
+
+    @property
+    def ctx(self):
+        return type("C", (), {"program": self.s.get("program"), "s": self.s})()
+
+    def turn(self, line, **kw):
+        self.turns.append(line)
+
+    def hunt(self, program, goal=""):
+        self.hunted.append((program, goal))
+
+    def save(self):
+        pass
+
+
+class ChatOrders(unittest.TestCase):
+    """The lines he actually types: hunt it, hunt it on auto, set it up as a program."""
+
+    def setUp(self):
+        self.ws = _ws()
+        self.saved_ws = G.WS
+        G.WS = self.ws
+        _Say.said = []
+        # the facade's colour helpers are read through bind() at call time, so install stand-ins there
+        self.saved_say = {n: G.__dict__.get(n) for n in _SAY_NAMES}
+        for n in _SAY_NAMES:
+            G.__dict__[n] = _Say()
+
+    def tearDown(self):
+        for n, v in self.saved_say.items():
+            G.__dict__[n] = v
+        G.WS = self.saved_ws
+        shutil.rmtree(os.path.dirname(self.ws), ignore_errors=True)
+
+    def test_hunt_url_starts_the_loop(self):
+        from gnoc_core import cli
+        agent = _FakeAgent()
+        req = cli.endpoint_hunt_request("hunt " + URL)
+        self.assertTrue(req["loop"])
+        self.assertTrue(cli.endpoint_then_hunt(agent, req))
+        self.assertEqual([p for p, _ in agent.hunted], [HANDLE])
+        self.assertEqual(agent.turns, [], "the loop owns the turn, not a one-off")
+        self.assertEqual(agent.s["stance"], "hunt")
+
+    def test_hunt_url_on_auto_turns_auto_on(self):
+        from gnoc_core import cli
+        agent = _FakeAgent()
+        req = cli.endpoint_hunt_request("hunt " + URL + " on auto")
+        self.assertTrue(req["auto"])
+        self.assertTrue(cli.endpoint_then_hunt(agent, req))
+        self.assertTrue(agent.s.get("auto"), "auto-approve is on for this session")
+        self.assertEqual([p for p, _ in agent.hunted], [HANDLE])
+
+    def test_plain_words_set_the_endpoint_up_as_a_program(self):
+        from gnoc_core import cli
+        agent = _FakeAgent()
+        req = cli.endpoint_hunt_request("set up a program from " + URL)
+        self.assertTrue(req["promote"], "his words mean 'make a program', not 'hunt it once'")
+        self.assertTrue(cli.endpoint_then_hunt(agent, req))
+        self.assertEqual(agent.s["program"], HOST)
+        self.assertTrue(os.path.isdir(os.path.join(self.ws, "targets", HOST, "recon")))
+        self.assertFalse(os.path.isdir(os.path.join(self.ws, "targets", HANDLE)))
+
+    def test_slash_endpoint_program_and_hunt_endpoint_auto(self):
+        agent = _FakeAgent()
+        G.handle_slash(agent, "/endpoint program " + URL, {})
+        self.assertEqual(agent.s.get("program"), HOST)
+        self.assertTrue(os.path.isdir(os.path.join(self.ws, "targets", HOST, "hunts")))
+        agent.s.clear()
+        agent.s["sid"] = "orders"
+        G.handle_slash(agent, "/hunt-endpoint https://" + HOST + "/v2/x auto", {})
+        self.assertTrue(agent.s.get("auto"))
+        # the promoted program already covers this host, so the hunt runs on IT, not on a new engagement
+        self.assertEqual([p for p, _ in agent.hunted], [HOST])
 
 
 class CodeCli(unittest.TestCase):

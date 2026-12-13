@@ -179,6 +179,32 @@ def endpoint_cmd(agent, arg, loop=False):
                                                    "(\"hunt https://host/path\") does the same"))
         return
     word, _, rest = text.partition(" ")
+    if word.lower() in ("program", "promote"):
+        # /endpoint program <url> [handle]: a REAL program out of the endpoint (targets/<handle>/,
+        # pickers, pay, recon dirs) - what he asks for when the endpoint should live with the others
+        parts = rest.split()
+        if not parts:
+            say(red("  usage: /endpoint program <url> [handle]   (the handle defaults to the host)"))
+            return
+        url, handle = parts[0], (parts[1] if len(parts) > 1 else "")
+        got = gnoc_endpoint.promote(url, handle, line=text, source="chat", ws=WS)
+        if not got.get("ok"):
+            say(red("  program: ") + str(got.get("reason") or "refused"))
+            return
+        if gnoc_endpoint.is_profile(got["program"], WS):
+            say(green("● ") + f"program {got['program']}: {got['host']} is in scope (exact host)")
+            for ln in gnoc_endpoint.summary(got["program"], WS).splitlines()[1:]:
+                say(dim(ln))
+        else:
+            say(dim(f"  {got['host']} is already in scope for {got['program']} - using it"))
+        agent.s["program"] = got["program"]
+        agent.s["stance"] = "hunt"
+        agent.s["program_src"] = {"program": got["program"], "how": f"/endpoint program {url}",
+                                  "sid": agent.s.get("sid")}
+        with __import__("contextlib").suppress(Exception):
+            agent.save()
+        say(white("  it is a normal program now") + dim("  ·  /hunt runs the loop on it"))
+        return
     if word.lower() in ("revoke", "rm", "remove", "off", "clear"):
         handle = rest.strip() or (agent.ctx.program if gnoc_endpoint.is_profile(agent.ctx.program, WS) else "")
         if not handle:
@@ -207,6 +233,12 @@ def endpoint_cmd(agent, arg, loop=False):
     else:
         # the host already belongs to an intaken program: work that program, exactly as before
         say(dim(f"  {got['host']} is already in scope for {got['program']} - using it"))
+    if gnoc_endpoint.asks_auto(text, bare_token=True):
+        # "/hunt-endpoint <url> auto" (or "... on auto"): the same switch /auto on flips, said out loud.
+        # A typed line only counts the explicit "on auto" forms - "auto hunt" there means the loop.
+        agent.s["auto"] = True
+        say(dim("  auto-approve ON for this session (writes, shell and non-GET HTTP run without asking; "
+                "the scope gate and deny lists still apply) - /auto off turns it back off"))
     agent.s["program"] = got["program"]
     agent.s["stance"] = "hunt"
     agent.s["program_src"] = {"program": got["program"], "how": f"/{('hunt-endpoint' if loop else 'endpoint')} "

@@ -15,6 +15,10 @@ AGENT_HELP = """  just talk: ask questions, tell it to hunt a program, read a re
                            /hunt-endpoint <url> [goal] runs the continuous loop on it; /endpoint alone lists
                            the endpoint hunts, /endpoint revoke <handle> takes one's scope away. Any line you
                            type that orders work on an endpoint ("hunt https://host/path") does the same.
+                           /ep is the short form (and /hunt-ep for the loop). /endpoint program <url>
+                           [handle] sets the endpoint up as a real PROGRAM (targets/<handle>/, pickers, pay,
+                           recon dirs) when you want it to live beside the intaken ones; add "auto" to a
+                           hunt line (or /hunt-endpoint ... auto) to hunt with approvals off.
   /bot [summary|inbox|log|brain|leads]   what the background hunt bot is doing (it also shows up by itself
                            as BOT EVENTS in your next message)
   /offline [on|off]        nothing leaves this computer this run: no web, picture lookups, cloud models or update check
@@ -435,20 +439,25 @@ def intake_then_hunt(agent, req):
 def endpoint_hunt_request(line):
     """CHAT-INPUT HUNTING: a line the user typed that orders work on an endpoint it names.
 
-    "hunt https://api.acme.test/v1/users/42", "test this endpoint https://... for IDOR", or a raw
-    request pasted out of a proxy (request line + Host header). Returns
-    {"line", "endpoints", "loop"} or None. A question ("what does https://x return?") and a
-    mention ("the docs live at https://x") return None: only an order mints scope, and only from
-    their own typed line - this is the input path, not a tool the model can call.
+    "hunt https://api.acme.test/v1/users/42", "test this endpoint https://... for IDOR", "set up a
+    program from https://host/x", or a raw request pasted out of a proxy (request line + Host
+    header). Returns {"line", "endpoints", "loop", "promote", "auto"} or None. A question ("what
+    does https://x return?") and a mention ("the docs live at https://x") return None: only an
+    order mints scope, and only from their own typed line - this is the input path, not a tool the
+    model can call.
     """
     import gnoc_endpoint
     text = str(line or "").strip()
-    if not text or text.startswith("/") or not gnoc_endpoint.is_hunt_order(text):
+    if not text or text.startswith("/"):
+        return None
+    promote = gnoc_endpoint.is_promote_order(text)
+    if not (gnoc_endpoint.is_hunt_order(text) or promote):
         return None
     eps = gnoc_endpoint.endpoints(text)
     if not eps:
         return None
-    return {"line": text, "endpoints": eps, "loop": gnoc_endpoint.wants_loop(text)}
+    return {"line": text, "endpoints": eps, "loop": gnoc_endpoint.wants_loop(text),
+            "promote": promote, "auto": gnoc_endpoint.asks_auto(text)}
 
 
 def endpoint_then_hunt(agent, req):
@@ -467,8 +476,13 @@ def endpoint_then_hunt(agent, req):
     import gnoc_endpoint
     line = req["line"]
     made = []
-    for ep in req["endpoints"]:
-        got = gnoc_endpoint.authorize(ep["url"], line=line, source="chat", ws=WS)
+    for i, ep in enumerate(req["endpoints"]):
+        if req.get("promote") and i == 0:
+            # "set up a program from https://host/x": a real targets/<handle>/ program, not an
+            # engagement (the handle is the host unless he named one in the line)
+            got = gnoc_endpoint.promote(ep["url"], line=line, source="chat", ws=WS)
+        else:
+            got = gnoc_endpoint.authorize(ep["url"], line=line, source="chat", ws=WS)
         if not got.get("ok"):
             say(red(f"  endpoint {ep['host']}: ") + dim(str(got.get("reason") or "")))
             continue
@@ -483,11 +497,17 @@ def endpoint_then_hunt(agent, req):
         if not gnoc_endpoint.is_profile(got["program"], WS):
             say(dim(f"  {got['host']} is already in scope for {got['program']}"))
             continue
-        say(green("● ") + f"endpoint hunt scope: {got['host']}  ->  program={got['program']}")
+        kind = "program" if got.get("as_program") else "endpoint hunt scope"
+        say(green("● ") + f"{kind}: {got['host']}  ->  program={got['program']}")
         say(hang(dim(f"  {gnoc_endpoint.summary(got['program'], WS).splitlines()[1].strip()}  ·  seed "
                      f"{got.get('seed')}"), indent=4))
     if len(made) > 1:
         say(dim("  other endpoints on this line: " + ", ".join(f"program={g['program']}" for g in made[1:])))
+    if req.get("auto"):
+        # "hunt https://x on auto": the same switch /auto on flips, said out loud
+        agent.s["auto"] = True
+        say(dim("  auto-approve ON for this session (writes, shell and non-GET HTTP run without asking; "
+                "the scope gate and deny lists still apply) - /auto off turns it back off"))
     agent.s["program"] = prog
     agent.s["stance"] = "hunt"
     agent.s["program_src"] = {"program": prog, "how": f"endpoint the user named in the chat: {line[:120]}",

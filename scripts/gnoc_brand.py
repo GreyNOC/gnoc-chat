@@ -40,8 +40,10 @@ _SOURCES = {
 FALLBACK = {
     "company": {"canvas": "#050c20", "signal": "#4597e5", "light": "#b9e6ff", "ink": "#f6f9ff",
                 "alert": "#ff3b3b", "deep": "#03091b"},
-    "academy": {"canvas": "#090d0b", "signal": "#9de66b", "ink": "#f2f0e8", "sub": "#a8b0aa",
-                "surface": "#0f1411", "rule": "#2b342e"},
+    # 2026-12-13: the academy face was rethemed (green -> blue/slate) in signal-command.css. The pin
+    # follows the site, which is the source of truth; test_gnoc_agent asserts the two agree.
+    "academy": {"canvas": "#1d2025", "signal": "#6aa5f5", "ink": "#eef1f4", "sub": "#b4bbc5",
+                "surface": "#262a30", "rule": "#3a4048"},
 }
 
 # The marks, by what they are FOR. Every one is a PNG with alpha.

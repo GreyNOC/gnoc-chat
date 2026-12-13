@@ -55,6 +55,15 @@ PROGRAM = "PROGRAM.md"
 
 MAX_URLS = 8            # one typed line never mints an unbounded arcade of engagements
 HISTORY_MAX = 20        # consent lines kept per engagement
+# the folders an intaken program has, so a program MADE FROM AN ENDPOINT behaves like one everywhere
+# (recon writes here, the ledger and drafts live here, and the pickers/hunt phases expect them)
+PROGRAM_SUBDIRS = ("recon", "poc", "evidence", "hunts")
+
+# "set up a program from https://host/x": mint a real program (targets/<handle>/) out of the endpoint
+_PROMOTE_ORDER = re.compile(r"(?i)\b(set\s*up|make|create|turn|promote|add)\b[^.\n]{0,40}\bprogram\b|"
+                            r"\b(program|target)\b[^.\n]{0,20}\bfrom\b[^.\n]{0,40}https?://")
+# "hunt https://x on auto": the operator asked for the loop WITHOUT approval prompts
+_AUTO_ORDER = re.compile(r"(?i)\b(on\s+auto|auto[- ]?pilot|auto\s+mode|unattended|with\s+auto|auto[- ]?approve)\b")
 
 # A line is an endpoint HUNT ORDER only when it both names an endpoint and says what to do with it.
 # "what does https://x/y return?" is a question, "the docs live at https://x" is a sentence: neither
@@ -257,6 +266,35 @@ def wants_loop(text: str) -> bool:
                          r"(?:auto[- ]?hunt|live[- ]?hunt|hunt)\b", (text or "").strip()))
 
 
+def is_promote_order(text: str) -> bool:
+    """'set up a program from https://host/x' / 'make https://host/x a program' -> True.
+
+    He may want the endpoint to live as a real PROGRAM (targets/<handle>/, pickers, pay, recon dirs)
+    rather than as a one-endpoint engagement. The line must name the endpoint; a bare "set up a
+    program" (a platform handle, a folder of scope files) stays with the intake path.
+    """
+    line = str(text or "").strip()
+    if not line or line.startswith("/"):
+        return False
+    if not endpoints(line):
+        return False
+    return bool(_PROMOTE_ORDER.search(line))
+
+
+def asks_auto(text: str, bare_token: bool = False) -> bool:
+    """'hunt https://x on auto' / '... unattended': the user asked for the hunt WITHOUT approval prompts.
+
+    bare_token=True also accepts a trailing `auto` ("/hunt-endpoint https://x auto"), which is how the
+    help spells the slash form. It is NOT on by default for a typed line, where "auto hunt" means the
+    endless loop and nothing about approvals: turning skip-permissions on from that phrase would hand
+    out a permission the operator did not ask for.
+    """
+    s = str(text or "")
+    if _AUTO_ORDER.search(s):
+        return True
+    return bool(bare_token and re.search(r"(?i)(?:^|\s)auto\s*$", s))
+
+
 # ------------------------------------------------------------------ writing / reading the engagement
 def _atomic_write(path: str, text: str) -> None:
     """Private (0600 in a 0700 folder) and race-free (one tmp file per writer)."""
@@ -281,9 +319,18 @@ def _now() -> str:
 
 
 def profile(handle: str, ws: str | None = None) -> dict | None:
-    """The ENDPOINT.json of an endpoint engagement, or None for a program / anything else."""
+    """The ENDPOINT.json of an endpoint-derived scope, or None for an ordinary program.
+
+    Not every such profile is an `endpoint-<host>` engagement: promote() makes an ORDINARY program
+    (targets/<handle>/) that still carries ENDPOINT.json, because its authorization is the operator's
+    line and not a platform export. Both are read here; is_endpoint_handle() stays the test for the
+    engagement namespace alone.
+    """
     ws = ws or WS
-    if not is_endpoint_handle(handle) or not _HANDLE_OK.match(str(handle) or ""):
+    # str(None) is "None", which the handle regex ACCEPTS: profile(None) then crashed in os.path.join
+    # (found 2026-12-13 by the "every command prints and never raises" gate, /endpoint with no program)
+    handle = handle if isinstance(handle, str) else ""
+    if not handle or not _HANDLE_OK.match(handle) or handle.startswith("_"):
         return None
     path = os.path.join(_profile_dir(handle, ws), META)
     try:
@@ -302,16 +349,23 @@ def is_profile(handle: str, ws: str | None = None) -> bool:
 
 
 def for_host(host: str, ws: str | None = None) -> str:
-    """The endpoint engagement whose EXACT host this is (and that still covers it), else ''."""
+    """The endpoint-derived scope whose EXACT host this is (and that still covers it), else ''.
+
+    Checked by handle first (the common engagement), then by scanning the profiles: a promoted
+    program's handle is HIS name for it ("acme-api"), so the slug alone cannot find it.
+    """
     ws = ws or WS
     h = (host or "").lower().rstrip(".")
     if not h:
         return ""
     handle = _slug(h)
     data = profile(handle, ws) if handle else None
-    if not data or data.get("revoked"):
-        return ""
-    return handle if str(data.get("host") or "").lower() == h else ""
+    if data and not data.get("revoked") and str(data.get("host") or "").lower() == h:
+        return handle
+    for data in all_profiles(ws):
+        if not data.get("revoked") and str(data.get("host") or "").lower() == h:
+            return str(data.get("program") or "")
+    return ""
 
 
 def scope_hosts(handle: str, ws: str | None = None) -> list[str]:
@@ -374,11 +428,12 @@ def _scope_txt(handle: str, host: str, seed: str, line: str, source: str) -> str
             f"={host}\n")
 
 
-def _program_md(handle: str, host: str, seed: str, line: str, source: str) -> str:
+def _program_md(handle: str, host: str, seed: str, line: str, source: str, as_program: bool = False) -> str:
     # No scanner-ban / agent-ban language here on purpose: this engagement was authorized by the
     # operator for his own testing, and lib_policy must read it as a normal, usable target.
-    return (f"# endpoint hunt: {host}\n\n"
-            f"Engagement: `{handle}`\n"
+    what = ("# endpoint-derived program" if as_program else "# endpoint hunt") 
+    return (f"{what}: {host}\n\n"
+            f"{'Program' if as_program else 'Engagement'}: `{handle}`\n"
             f"Authorized by: the operator, in {source}, {_now()}\n"
             f"Seed endpoint: {seed}\n\n"
             f"The instruction as typed (verbatim):\n\n"
@@ -390,8 +445,13 @@ def _program_md(handle: str, host: str, seed: str, line: str, source: str) -> st
             f"confirmed bug is written up for the operator by hand, not submitted to a platform.\n")
 
 
-def authorize(url_or_line: str, line: str = "", source: str = "chat", ws: str | None = None) -> dict:
+def authorize(url_or_line: str, line: str = "", source: str = "chat", ws: str | None = None,
+              handle: str = "", as_program: bool = False) -> dict:
     """Mint (or refresh) the endpoint engagement for ONE operator-named endpoint.
+
+    handle/as_program are for the "set the endpoint up as a PROGRAM" path (promote()): the caller
+    picks the handle (no `endpoint-` prefix), so the folder reads as an ordinary program to every
+    picker, and the profile is marked as_program for the summary.
 
     Returns {"ok": True, "program": handle, "host": ..., "seed": ..., "existing": bool} or
     {"ok": False, "reason": ...}. Never writes anything for a refusal, and never widens a real
@@ -423,8 +483,10 @@ def authorize(url_or_line: str, line: str = "", source: str = "chat", ws: str | 
         return {"ok": True, "program": real, "host": host, "seed": seed, "existing": True,
                 "reason": f"{host} is already in scope for {real}"}
 
-    handle = _slug(host)
+    handle = _program_handle(host, handle) if as_program else (_slug(host) if not handle else handle)
     if not handle:
+        if as_program:
+            return {"ok": False, "reason": args_handle_reason(handle)}
         return {"ok": False, "reason": f"{host} cannot be turned into a program handle"}
     pdir = _profile_dir(handle, ws)
     old = profile(handle, ws) or {}
@@ -455,12 +517,74 @@ def authorize(url_or_line: str, line: str = "", source: str = "chat", ws: str | 
         "kind": "endpoint", "handle": handle, "host": host, "seed": seed, "path": path,
         "created": old.get("created") or consent["at"], "updated": consent["at"],
         "consent": consent, "history": history[-HISTORY_MAX:], "revoked": "",
+        "as_program": bool(as_program or old.get("as_program")),
     }
     _atomic_write(os.path.join(pdir, SCOPE), _scope_txt(handle, host, seed, line or url_or_line, source))
-    _atomic_write(os.path.join(pdir, PROGRAM), _program_md(handle, host, seed, line or url_or_line, source))
+    _atomic_write(os.path.join(pdir, PROGRAM), _program_md(handle, host, seed, line or url_or_line, source,
+                                                           as_program=as_program))
     _atomic_write(os.path.join(pdir, META), json.dumps(data, indent=2, sort_keys=True) + "\n")
+    if as_program:
+        # the folders an intaken program has, so recon/the ledger/drafts write where they expect to
+        for sub in PROGRAM_SUBDIRS:
+            os.makedirs(os.path.join(pdir, sub), exist_ok=True)
     return {"ok": True, "program": handle, "host": host, "seed": seed, "path": path,
-            "existing": bool(old), "reason": ""}
+            "existing": bool(old), "as_program": bool(as_program), "reason": ""}
+
+
+def _program_handle(host: str, chosen: str = "") -> str:
+    """The handle for a PROGRAM made from this endpoint: his name for it, else the host itself.
+
+    A program handle may contain dots (`api.acme-labs.net` is legal and unambiguous), so there is no
+    clever abbreviation to collide by accident. A name in the `endpoint-` namespace is refused: that
+    prefix is the engagement namespace, and mixing them would let a program hide from the pickers.
+    """
+    h = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(chosen or "")).strip("-.")
+    if not h:
+        h = (host or "").lower()
+    if len(h) > 80:
+        h = h[:60].rstrip("-.") + "-" + hashlib.sha1((host or h).encode("utf-8")).hexdigest()[:8]
+    if not _HANDLE_OK.match(h) or h.startswith(PREFIX) or h.startswith("_"):
+        return ""
+    return h
+
+
+def args_handle_reason(chosen: str = "") -> str:
+    if chosen and str(chosen).startswith(PREFIX):
+        return (f"{chosen!r} starts with {PREFIX!r}, the endpoint-engagement namespace: pick another name so "
+                f"the program shows up with the others")
+    return "cannot make a program handle from that endpoint (pass one: /endpoint program <url> <handle>)"
+
+
+def promote(url_or_line: str, handle: str = "", line: str = "", ws: str | None = None,
+            source: str = "chat") -> dict:
+    """SET UP A PROGRAM FROM AN ENDPOINT: targets/<handle>/ with that exact host in scope.
+
+    The result is an ordinary program to everything else - the pickers and `gnoc status` list it,
+    hunt_brief/pay_check/rank_targets/the ledger read it, recon/poc/evidence/hunts exist, and the
+    hunt loop treats it like an intaken one - except that its authorization is the operator's line
+    (recorded verbatim), not a platform export, so nothing is filed from it.
+
+    Never widens: the floor runs first (internal IP, third-party, placeholder, credentials), an
+    intaken program that already covers the host is returned instead, and the scope row is `=host`.
+    """
+    ws = ws or WS
+    seed = _clean_url(url_or_line)
+    host = extract_host(seed)
+    why = _host_floor(host)
+    if why:
+        return {"ok": False, "reason": why, "host": host}
+    real = program_for_host(host, ws)
+    if real:
+        return {"ok": True, "program": real, "host": host, "seed": seed, "existing": True,
+                "as_program": True, "reason": f"{host} is already in scope for {real}"}
+    h = _program_handle(host, handle)
+    if not h:
+        return {"ok": False, "reason": args_handle_reason(handle)}
+    got = authorize(seed, line=line or f"set up a program from {seed}", source=source, ws=ws,
+                    handle=h, as_program=True)
+    if got.get("ok"):
+        got["as_program"] = True
+    return got
 
 
 def revoke(handle: str, ws: str | None = None, why: str = "") -> bool:
@@ -498,13 +622,15 @@ def summary(handle: str, ws: str | None = None) -> str:
     if not data:
         return f"{handle}: not an endpoint engagement"
     n = len(data.get("history") or [])
+    prog = "program made from an endpoint" if data.get("as_program") else "endpoint hunt"
     lines = [
-        f"endpoint hunt {handle}",
+        f"{prog} {handle}",
         f"  host: {data.get('host')}  (EXACT host only - no subdomains, no other asset)",
         f"  seed: {data.get('seed')}",
         f"  authorized: {data.get('created')} from {(data.get('consent') or {}).get('source') or '?'}"
         f"  ({n} instruction(s) on record)",
-        f"  profile: targets/{handle}/ (SCOPE.txt, PROGRAM.md, ENDPOINT.json)",
+        f"  profile: targets/{handle}/ (SCOPE.txt, PROGRAM.md, ENDPOINT.json"
+        + (", recon/, poc/, evidence/, hunts/)" if data.get("as_program") else ")"),
     ]
     if data.get("revoked"):
         lines.append(f"  REVOKED: {data.get('revoked')} - no host passes the gate")
@@ -542,6 +668,23 @@ def _main(argv: list[str]) -> int:
             print(f"{got['host']} is already in scope for {got['program']} - work it with "
                   f"program={got['program']!r}; no endpoint engagement was made")
         return 0
+    if action in ("program", "promote"):
+        if not rest:
+            print("usage: gnoc endpoint program <url> [handle]   (the handle defaults to the host)")
+            return 2
+        url = rest[0]
+        handle = rest[1] if len(rest) > 1 else ""
+        got = promote(url, handle, line=" ".join(rest), source="cli")
+        if not got.get("ok"):
+            print(f"refused: {got.get('reason')}")
+            return 1
+        if is_profile(got["program"]):
+            print(summary(got["program"]))
+            print(f"  it is a normal program now: gnoc chat then /hunt {got['program']}")
+        else:
+            print(f"{got['host']} is already in scope for {got['program']} - work it with "
+                  f"program={got['program']!r}; no program was made")
+        return 0
     if action in ("revoke", "rm", "remove"):
         if not rest:
             print("usage: gnoc endpoint revoke <handle>")
@@ -549,7 +692,7 @@ def _main(argv: list[str]) -> int:
         ok = revoke(rest[0], why=" ".join(rest[1:]) or "revoked by the operator")
         print(("revoked " + rest[0]) if ok else f"{rest[0]} is not an endpoint engagement")
         return 0 if ok else 1
-    print("usage: gnoc_endpoint.py status|list|add <url>|revoke <handle>")
+    print("usage: gnoc_endpoint.py status|list|add <url>|program <url> [handle]|revoke <handle>")
     return 2
 
 

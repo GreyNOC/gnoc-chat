@@ -3108,8 +3108,23 @@ def _directive(program, goal="", briefed=False, peek=False):
         if not peek:
             modify(program, lambda dd: dd.__setitem__("recon_turns", int(dd.get("recon_turns") or 0) + 1))
         steps = []
+        # AN ENDPOINT ENGAGEMENT (or a program made from one) has no apex to enumerate: its whole
+        # surface is the endpoint HE named. The generic recon step would sweep "/" and stop, so name
+        # the seed first and the routes its own body reveals - that is what "hunt this endpoint"
+        # means. lib_scope still refuses every host but this one.
+        try:
+            import gnoc_endpoint as _gnoc_endpoint
+            prof = _gnoc_endpoint.profile(program, WS) if _gnoc_endpoint else None
+        except Exception:  # noqa: BLE001 - no endpoint module: the normal steps below
+            prof = None
+        seed = str((prof or {}).get("seed") or "")
+        if seed:
+            steps.append(f"({len(steps) + 1}) BASELINE + SURFACE: http_request(url='{seed}') to capture the "
+                         "endpoint itself (status, headers, body, parameters), then js_mine on that page for "
+                         f"the API routes its bundles name, then sweep(one path list) on {str((prof or {}).get('host') or '')} "
+                         "for the routes the body and the bundles actually mention - all on this exact host")
         if apexes:
-            steps.append("(1) RECON: " + ", ".join(f"recon(domain='{a}')" for a in apexes) + ", one call each: "
+            steps.append(f"({len(steps) + 1}) RECON: " + ", ".join(f"recon(domain='{a}')" for a in apexes) + ", one call each: "
                          "passive names (certificate logs, subfinder when installed), filtered through the scope gate, "
                          f"written to targets/{program}/recon/")
         steps.append(f"({len(steps) + 1}) INVENTORY: host_sweep over the in-scope hosts "
