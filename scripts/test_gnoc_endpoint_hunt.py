@@ -786,13 +786,89 @@ class Mission(unittest.TestCase):
         self.assertEqual(res["rounds"], 7, "2 recon + 1 comprehend + 1 hypothesize + 3 probes")
         self.assertEqual(res["stopped"], "PROBE budget")
         self.assertTrue(os.path.isfile(res["report"]))
-        text = open(res["report"], encoding="utf-8").read()
+        with open(res["report"], encoding="utf-8") as fh:
+            text = fh.read()
         self.assertIn("hunt report: " + HOST, text)
         self.assertIn("stopped because: PROBE budget", text)
         self.assertIn("RECON → COMPREHEND → HYPOTHESIZE → PROBE", text)
         self.assertIn("nothing proven yet", text)
         self.assertIn("this is a HUNT report, not a filing", text)
         self.assertTrue(any("▶ RECON" in x for x in said))
+
+    def test_inventory_runs_in_code_and_writes_the_file(self):
+        from gnoc_core import mission
+        got = mission.inventory(
+            HOST,
+            seed=URL,
+            say=None,
+            sweep=lambda hosts: "200 https://" + HOST + "/  title: Acme\n302 https://www." + HOST + "/",
+            mine=lambda url: "routes:\n  /v1/orders\n  /v1/users/{id}\n  /health")
+        self.assertEqual(got["hosts"], [HOST])
+        self.assertIn("/v1/orders", got["routes"])
+        self.assertIn("/v1/users/{id}", got["routes"])
+        text = open(got["inventory"], encoding="utf-8").read()
+        self.assertIn("# inventory: " + HOST, text)
+        self.assertIn("## liveness", text)
+        self.assertIn("/v1/orders", text)
+        self.assertIn("no model involved", text)
+
+    def test_doctrine_moves_are_seeded_into_the_hypothesize_turn(self):
+        prompts = []
+        saved = self.hunt.directive
+        phases = ["PHASE HYPOTHESIZE"]
+        self.hunt.directive = lambda *a, **k: phases.pop(0) if phases else "PHASE VERDICT"
+        try:
+            from gnoc_core import mission
+            mission.run(type("C", (), {"s": {}})(), lambda _x: None,
+                        lambda p: prompts.append(p) or "NEXT: x", HOST, sleep=lambda _s: None)
+        finally:
+            self.hunt.directive = saved
+        self.assertTrue(prompts)
+        self.assertIn("ENGINE-SEEDED DOCTRINE", prompts[0])
+
+    def test_resume_continues_instead_of_restarting(self):
+        from gnoc_core import mission
+        seq = ["PHASE RECON", "PHASE RECON", "PHASE COMPREHEND", "PHASE COMPREHEND",
+               "PHASE HYPOTHESIZE", "PHASE HYPOTHESIZE", "PHASE PROBE", "PHASE PROBE",
+               "PHASE PROBE", "PHASE PROBE"]
+        saved = self.hunt.directive
+        self.hunt.directive = lambda *a, **k: seq.pop(0) if seq else "PHASE VERDICT"
+        try:
+            first = mission.run(type("C", (), {"s": {}})(), lambda _x: None, lambda _p: "NEXT: x",
+                                HOST, max_turns=3, sleep=lambda _s: None)
+        finally:
+            self.hunt.directive = saved
+        self.assertEqual(first["rounds"], 3)
+        state = mission.load_state(HOST)
+        self.assertEqual(state["rounds"], 3)
+        self.assertEqual(sum(state["turns"].values()), 3)
+        # the second run picks the spent budgets up and does not restart the phase sequence
+        seq2 = ["PHASE RECON"]
+        saved = self.hunt.directive
+        self.hunt.directive = lambda *a, **k: seq2.pop(0) if seq2 else "PHASE VERDICT"
+        try:
+            second = mission.run(type("C", (), {"s": {}})(), lambda _x: None, lambda _p: "NEXT: x",
+                                 HOST, max_turns=4, resume=True, sleep=lambda _s: None)
+        finally:
+            self.hunt.directive = saved
+        self.assertGreaterEqual(second["rounds"], 3)
+        self.assertEqual(second["turns"]["RECON"], 2, "the recon budget carried over")
+
+    def test_the_report_states_coverage_and_what_was_not_tested(self):
+        from gnoc_core import mission
+        saved = self.hunt.directive
+        self.hunt.directive = lambda *a, **k: "PHASE RECON"
+        try:
+            res = mission.run(type("C", (), {"s": {}})(), lambda _x: None, lambda _p: "NEXT: x",
+                              HOST, max_turns=1, sleep=lambda _s: None)
+        finally:
+            self.hunt.directive = saved
+        with open(res["report"], encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("- coverage:", text)
+        self.assertIn("## NOT tested", text, "an in-scope host with no capture must be named")
+        self.assertIn(HOST, text)
+        self.assertIn("/mission resume", text)
 
     def test_ready_ends_the_mission_at_once(self):
         res, _ = self._run(["PHASE PROBE"], answers=["found it\nREADY: reports/drafts/a/b/report.md"])

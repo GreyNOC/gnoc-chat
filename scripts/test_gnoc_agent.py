@@ -5019,7 +5019,7 @@ class CommandSurface(unittest.TestCase):
             self.calls.append(("hunt", prog, goal))
             print("[hunt]")
 
-        def mission(self, program="", goal="", max_turns=None):
+        def mission(self, program="", goal="", max_turns=None, resume=False):
             # the bounded run (recon -> report): the stub records the call and prints, like hunt
             self.calls.append(("mission", program, goal))
             print("[mission]")

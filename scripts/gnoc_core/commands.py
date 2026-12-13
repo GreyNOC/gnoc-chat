@@ -279,11 +279,11 @@ def mission_cmd(agent, arg):
     )
     import gnoc_endpoint
     text = str(arg or "").strip()
-    if not text:
+    if not text or text.lower() in ("resume", "continue"):
         if not agent.ctx.program:
             say(red("  usage: /mission <url|program> [goal]   (/mission alone runs the active program)"))
             return
-        agent.mission("", "")
+        agent.mission("", "", resume=bool(text))
         return
     first, _, goal = text.partition(" ")
     one = gnoc_endpoint.bare_endpoint(text)
@@ -309,9 +309,9 @@ def mission_cmd(agent, arg):
         goal = text.replace(first, "", 1).strip() if first in target["url"] else goal
         agent.mission(got["program"], goal)
         return
-    # a program name: /mission acme [goal]
+    # a program name: /mission acme [goal]  (first word "resume" continues the active one)
     goal = text[len(first):].strip()
-    agent.mission(first, goal)
+    agent.mission(first, goal, resume=first.lower() in ("resume", "continue"))
 
 
 def handle_slash(agent, line, legacy):

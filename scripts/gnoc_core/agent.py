@@ -3827,18 +3827,23 @@ class Agent:
             self.s["_hunting"] = False   # a /work or team turn after the hunt gets its dev tools back uncapped
         say(dim(f"  {rounds} hunt turn(s)"))
 
-    def mission(self, program="", goal="", max_turns=None):
+    def mission(self, program="", goal="", max_turns=None, resume=False):
         """A BOUNDED red-team run: recon, inventory, hypotheses, attack, STOP, report.
 
         `/hunt` never ends on its own; a mission does. It walks gnoc_hunt's own phase order with a
         fixed budget per phase, stops by itself, and leaves targets/<program>/HUNT-REPORT.md behind -
         so "hunt this endpoint" finishes with a document instead of a loop still running. Chaining
         (CHAIN/CONTROL/SHIP) is not part of a mission.
+
+        The RECON/INVENTORY step runs HERE, in code (in-scope hosts, one liveness sweep, the routes the
+        seed's bundles name, recon/INVENTORY.md), so a weak model cannot skip recon by forgetting a
+        tool call. `resume=True` continues the budgets the last mission spent instead of starting over.
         """
         (
-            WS, dim, green, gnoc_endpoint, os, red, say, t_set_program,
+            WS, dim, green, gnoc_endpoint, os, red, say, t_host_sweep, t_js_mine, t_set_program,
         ) = bind(
-            "WS", "dim", "green", "gnoc_endpoint", "os", "red", "say", "t_set_program",
+            "WS", "dim", "green", "gnoc_endpoint", "os", "red", "say", "t_host_sweep", "t_js_mine",
+            "t_set_program",
         )
         if program:
             for ln in t_set_program(self.ctx, program).splitlines()[:2]:
@@ -3852,18 +3857,26 @@ class Agent:
         self.s["stance"] = "hunt"
         self.s.setdefault("briefed", {})[prog] = False
         kind = "endpoint" if gnoc_endpoint.is_profile(prog, WS) else "program"
-        say(dim(f"  mission {prog} ({kind}): recon → inventory → hypotheses → attack → stop → report"))
+        seed = str((gnoc_endpoint.profile(prog, WS) or {}).get("seed") or "")
+        say(dim(f"  mission {prog} ({kind}): recon → inventory → hypotheses → attack → stop → report"
+                + ("  (resuming)" if resume else "")))
         say(dim(f"  bounded: {max_turns or mission.MAX_TURNS} turns, {mission.BUDGET}"))
         stop_f = os.path.join(WS, ".claude/state/hunt-loop/STOP")
         self.s["_hunting"] = True
         try:
-            res = mission.run(self.ctx, say, self.turn, prog, goal=goal,
-                              max_turns=max_turns or mission.MAX_TURNS, stop_file=stop_f)
+            res = mission.run(
+                self.ctx, say, self.turn, prog, goal=goal, max_turns=max_turns or mission.MAX_TURNS,
+                stop_file=stop_f, resume=resume, seed=seed,
+                # the engine's own probe tools: the inventory is facts on disk, not a prompt
+                sweep=lambda hosts: t_host_sweep(self.ctx, hosts, program=prog),
+                mine=lambda url: t_js_mine(self.ctx, url, program=prog))
         finally:
             self.s["_hunting"] = False
         say(green("● ") + f"mission stopped: {res['stopped']}  ({res['rounds']} turn(s): "
             + " → ".join(res["phases"]) + ")")
         say(dim(f"  report: {res['report']}"))
+        if res.get("inventory", {}).get("routes"):
+            say(dim(f"  routes the inventory found: {', '.join(res['inventory']['routes'][:6])}"))
         with __import__("contextlib").suppress(Exception):
             self.save()
         return res
