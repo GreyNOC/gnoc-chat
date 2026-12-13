@@ -306,9 +306,68 @@ def doctrine_moves(program, seed="", k=3):
         return []
 
 
+def untested_routes(program, limit=6):
+    """Routes the inventory named that NO capture shows answering yet, in inventory order.
+
+    "Untested" is decided the same way the hunt decides it: gnoc_hunt.norm_path() over the routes
+    the captures show, so /v1/orders/7 and /v1/orders/{id} are one route and a probed route is never
+    counted as untested.
+    """
+    import gnoc_hunt
+    named = []
+    for ln in _inventory_lines(program):
+        ln = ln.strip()
+        if ln.startswith("- /"):
+            route = ln[2:].strip().split(" ", 1)[0]
+            if route and route not in named:
+                named.append(route)
+    try:
+        touched = {gnoc_hunt.norm_path(r) for r in gnoc_hunt.captured_paths(program)}
+    except Exception:  # noqa: BLE001
+        touched = set()
+    todo = [r for r in named if gnoc_hunt.norm_path(r) not in touched]
+    return todo[:max(0, limit)]
+
+
+def attack_pass(program, seed="", say=None, http=None, limit=6):
+    """THE ENGINE'S ATTACK PASS: one GET at every untested route the inventory named.
+
+    This is the fan-out a weak model cannot do by itself: no turn per route, no forgotten call. Each
+    request still goes through http_request - the program gate, the policy/rate path, the
+    identification header and the raw capture are all the same ones a model's probe gets - and it is
+    a GET, which needs no approval. A refusal stops the pass (the gate's answer is not something to
+    route around). Returns [(route, first line of the answer)].
+    """
+    from urllib.parse import urlsplit
+    if not http:
+        return []
+    hosts = _scope_hosts(program)
+    if not hosts:
+        return []
+    host = hosts[0]
+    scheme = urlsplit(seed).scheme if seed and "://" in seed else "https"
+    out = []
+    for route in untested_routes(program, limit=limit):
+        url = f"{scheme}://{host}{route}"
+        try:
+            ans = str(http(url) or "")
+        except Exception as e:  # noqa: BLE001 - one dead route must not end the pass
+            out.append((route, f"(failed: {type(e).__name__}: {e})"))
+            continue
+        first = (ans.strip().splitlines() or ["(no answer)"])[0][:160]
+        out.append((route, first))
+        if say:
+            say(f"    → {route}  {first[:100]}")
+        if re.match(r"\s*(refused|not run|blocked)\b", first, re.I):
+            out[-1] = (route, first + "   [pass stopped: the gate refused]")
+            break
+    return out
+
+
+
 # ------------------------------------------------------------------ the bounded run
 def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=time.sleep,
-        resume=False, sweep=None, mine=None, seed="", deep=False, build=None):
+        resume=False, sweep=None, mine=None, seed="", deep=False, build=None, http=None):
     """Drive the bounded mission. Returns a dict; the only files it writes are report, state, draft.
 
     ctx     - the agent context (ctx.s["briefed"] is remembered, as /hunt does)
@@ -319,6 +378,7 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
     sweep/mine - the deterministic inventory steps (see inventory())
     deep    - the one-shot that means it: bigger attack/hypothesis budgets (BUDGET_DEEP)
     build   - the report-draft builder (t_build_report); called when a hypothesis is PROVEN
+    http    - one request through http_request (url) -> answer text; drives the engine's attack pass
     """
     import gnoc_hunt
     bud, top = budgets(deep), cap(deep)
@@ -337,6 +397,15 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
 
     inv = inventory(program, seed=seed, say=say, sweep=sweep, mine=mine, ctx=ctx) if not resume or not prior else {"hosts": [], "routes": [], "sweep": ""}
     moves = doctrine_moves(program, seed or (inv.get("routes") or [""])[0])
+    # THE ATTACK PASS runs before the first turn: the engine GETs every untested route the inventory
+    # named (through http_request, so gate/rate/capture are unchanged), and the model then reasons
+    # over the captures instead of spending a turn per route.
+    attack = []
+    if http and (not resume or not prior):
+        todo = untested_routes(program, limit=6 if deep else 3)
+        if todo and say:
+            say(f"  attack pass: {len(todo)} untested route(s) the inventory named")
+        attack = attack_pass(program, seed=seed, say=say, http=http, limit=6 if deep else 3)
     briefed = bool((state.get("briefed") or {}).get(program))
     stopped = "budget"
     while rounds < max(1, int(max_turns or top)):
@@ -360,6 +429,11 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
             # a concrete mandate instead of an empty "think of something" turn
             prompt += ("\nENGINE-SEEDED DOCTRINE (use these, do not invent a parallel set):\n"
                        + "\n".join("- " + m for m in moves) + "\n")
+        if phase == "PROBE" and attack and not used.get("_sweep_shown"):
+            used["_sweep_shown"] = 1
+            prompt += ("\nENGINE SWEEP - the engine already fired these GETs (the answers are in the"
+                       " captures); read them, do not re-fire them:\n"
+                       + "\n".join(f"- {r}  {ans}" for r, ans in attack[:8]) + "\n")
         # ANALYSIS IN CODE, every turn: what the wire and the ledger actually contain (parameters,
         # response keys, routes, hypothesis states), so the model reasons over facts, not memory
         digest = evidence_digest(program, seed=seed)
@@ -387,14 +461,14 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
     state.setdefault("briefed", {})[program] = True
     res = {"phases": order, "turns": used, "rounds": rounds, "stopped": stopped, "deep": deep,
            "started": started, "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-           "goal": goal[:300], "inventory": inv, "moves": moves, "draft": ""}
+           "goal": goal[:300], "inventory": inv, "moves": moves, "draft": "", "attack": attack}
     # FINDINGS: a proven hypothesis is the only reason to spend the draft builder here. It is the
     # same tool /report uses, so what it writes is a real draft (report.md + GATES.md + evidence),
     # and a refusal is reported as a refusal, never dressed up as a finding.
     if build:
         res["draft"] = auto_draft(program, say=say, build=build)
     res["report"] = write_report(program, order, used, rounds, stopped, goal, inv=inv, moves=moves,
-                                 draft=res["draft"])
+                                 draft=res["draft"], attack=attack)
     res["state"] = _state_path(program)
     save_state(program, {k: res[k] for k in ("phases", "turns", "rounds", "stopped", "started",
                                              "finished", "goal", "deep")})
@@ -458,7 +532,8 @@ def _not_tested(program, hosts):
     return [h for h in hosts if h and h.lower() not in seen]
 
 
-def write_report(program, order, used, rounds, stopped, goal="", inv=None, moves=None, draft=""):
+def write_report(program, order, used, rounds, stopped, goal="", inv=None, moves=None, draft="",
+                 attack=None):
     """targets/<program>/HUNT-REPORT.md: what was run, what was found, what is NOT tested.
 
     A file, because "did it find anything" must survive the terminal. It is a HUNT report, not a
@@ -514,6 +589,9 @@ def write_report(program, order, used, rounds, stopped, goal="", inv=None, moves
     if untested:
         lines += ["", f"## NOT tested ({len(untested)} in-scope host(s) with no capture)"]
         lines += [f"- {h}" for h in untested[:40]]
+    if attack:
+        lines += ["", f"## attack pass ({len(attack)} route(s) the engine probed itself)"]
+        lines += [f"- {r}  {ans}" for r, ans in attack[:20]]
     if moves:
         lines += ["", "## doctrine the engine seeded"] + [f"- {m}" for m in moves]
     if openish:

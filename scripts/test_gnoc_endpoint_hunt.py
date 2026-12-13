@@ -905,6 +905,70 @@ class Mission(unittest.TestCase):
         self.assertIn("draft written", out)
         self.assertEqual(calls, ["H1"], "the proven hypothesis is the one drafted")
 
+    def test_untested_routes_skip_what_the_captures_already_show(self):
+        import json as _json
+        from gnoc_core import mission
+        # the inventory names three routes; one of them is already answering in a capture
+        inv = os.path.join(self.ws, "targets", HOST, "recon")
+        os.makedirs(inv, exist_ok=True)
+        with open(os.path.join(inv, "INVENTORY.md"), "w", encoding="utf-8") as fh:
+            fh.write("# inventory\n\n## routes\n- /v1/orders\n- /v1/users/{id}\n- /health\n")
+        raw = os.path.join(self.ws, "targets", HOST, "hunts", "gnoc-agent-test", "raw")
+        os.makedirs(raw)
+        for name, path in (("a.json", "/v1/orders"), ("b.json", "/v1/orders/7")):
+            with open(os.path.join(raw, name), "w", encoding="utf-8") as fh:
+                _json.dump({"request": {"method": "GET", "url": "https://" + HOST + path},
+                            "response": {"status": 200, "headers": {}, "body": "{}"}}, fh)
+        todo = mission.untested_routes(HOST, limit=10)
+        self.assertEqual(todo, ["/v1/users/{id}", "/health"], "both answering routes are skipped")
+        self.assertEqual(len(mission.untested_routes(HOST, limit=1)), 1)
+
+    def test_the_attack_pass_fires_each_route_once_and_stops_on_a_refusal(self):
+        from gnoc_core import mission
+        inv = os.path.join(self.ws, "targets", HOST, "recon")
+        os.makedirs(inv, exist_ok=True)
+        with open(os.path.join(inv, "INVENTORY.md"), "w", encoding="utf-8") as fh:
+            fh.write("- /v1/orders\n- /v1/users\n- /health\n")
+        fired = []
+
+        def http(url):
+            fired.append(url)
+            return "HTTP 200 | 812 bytes" if "health" not in url else "refused: policy says no"
+
+        got = mission.attack_pass(HOST, seed="https://" + HOST + "/x", http=http, limit=5)
+        self.assertEqual([r for r, _ in got][:2], ["/v1/orders", "/v1/users"])
+        self.assertTrue(all(u.startswith("https://" + HOST + "/") for u in fired))
+        self.assertEqual(len(fired), 3, "the refusal stops the pass, it does not retry")
+        self.assertIn("gate refused", got[-1][1])
+
+    def test_run_probes_the_untested_routes_before_the_first_turn(self):
+        from gnoc_core import mission
+        order = []
+        saved = self.hunt.directive
+        phases = ["PHASE PROBE", "PHASE PROBE"]
+        self.hunt.directive = lambda *a, **k: phases.pop(0) if phases else "PHASE VERDICT"
+        prompts = []
+
+        def http(url):
+            order.append(("http", url))
+            return "HTTP 200 | 10 bytes"
+
+        try:
+            res = mission.run(type("C", (), {"s": {}})(), lambda _x: None,
+                              lambda p: prompts.append(p) or order.append(("turn", p[:20])) or "NEXT: x",
+                              HOST, seed=URL, mine=lambda _u: "\n/v1/orders\n/v1/users",
+                              http=http, max_turns=1, sleep=lambda _s: None)
+        finally:
+            self.hunt.directive = saved
+        self.assertEqual([k for k, _ in order][:2], ["http", "http"],
+                         "both untested routes are fired before the model's first turn")
+        self.assertIn("ENGINE SWEEP", prompts[0])
+        self.assertIn("/v1/orders", prompts[0])
+        self.assertEqual(len(res["attack"]), 2)
+        with open(res["report"], encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("## attack pass (2 route(s) the engine probed itself)", text)
+
     def test_slash_deep_is_a_flag_not_a_program_named_deep(self):
         agent = _FakeAgent()
         G.handle_slash(agent, "/mission deep", {})

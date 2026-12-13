@@ -3840,10 +3840,11 @@ class Agent:
         tool call. `resume=True` continues the budgets the last mission spent instead of starting over.
         """
         (
-            WS, dim, green, gnoc_endpoint, os, red, say, t_build_report, t_host_sweep, t_js_mine, t_set_program,
+            WS, dim, green, gnoc_endpoint, os, red, say, t_build_report, t_host_sweep, t_http_request, t_js_mine,
+            t_set_program,
         ) = bind(
             "WS", "dim", "green", "gnoc_endpoint", "os", "red", "say", "t_build_report", "t_host_sweep",
-            "t_js_mine", "t_set_program",
+            "t_http_request", "t_js_mine", "t_set_program",
         )
         if program:
             for ln in t_set_program(self.ctx, program).splitlines()[:2]:
@@ -3869,6 +3870,8 @@ class Agent:
                 self.ctx, say, self.turn, prog, goal=goal, max_turns=max_turns or mission.cap(deep),
                 stop_file=stop_f, resume=resume, seed=seed, deep=deep,
                 build=lambda slug: t_build_report(self.ctx, slug=slug),
+                # the engine's attack pass: GETs through the same gate/rate/capture a model probe gets
+                http=lambda url: t_http_request(self.ctx, url, program=prog),
                 # the engine's own probe tools: the inventory is facts on disk, not a prompt
                 sweep=lambda hosts: t_host_sweep(self.ctx, hosts, program=prog),
                 mine=lambda url: t_js_mine(self.ctx, url, program=prog))
