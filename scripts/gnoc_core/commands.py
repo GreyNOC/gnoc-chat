@@ -1185,6 +1185,29 @@ def handle_slash(agent, line, legacy):
                 if len(models) > 1:
                     say(dim("      models: " + ", ".join(models)))
             say(dim("  /cloud <name> on [model] makes one the lead · /cloud add registers any endpoint"))
+        elif cmd != "cloud" and len(args) in (1, 2) and gnoc_cloud.pasted_key(provider, args[0]):
+            # /deepseek <key> [model]: save the key, prove it, and make that provider the lead, in one line
+            # (asked for by name: "make /deepseek (key) so i can use deepseek with the gui", 2026-12-14)
+            ok, msg = gnoc_cloud.save_key(provider, args[0])
+            say(green("  " + msg) if ok else red("  " + msg))
+            if not ok:
+                return
+            say(dim("  checking the key against the live API ..."))
+            live, detail = gnoc_cloud.check(provider)
+            say(green("  " + detail) if live else red("  " + detail))
+            if not live:
+                say(dim(f"  the key is saved; once it works, /{provider} on makes it the lead"))
+                return
+            base, env, default, models = gnoc_cloud.providers()[provider]
+            model = args[1] if len(args) > 1 else default
+            err = set_role("lead", f"{model}@{provider}")
+            if err:
+                say(red("  " + err))
+                return
+            say(green(f"  lead -> {model}@{provider}"))
+            say(yellow("  OFF-MACHINE MODEL: this hunt's conversation - captured bytes, hostnames, account "
+                       "names, draft findings - now leaves this machine on every turn."))
+            say(dim(f"  secrets are scrubbed from each message first; /{provider} off puts the lead back local"))
         elif sub in ("api", "key", "set"):
             ok, msg = gnoc_cloud.save_key(provider, " ".join(args[1:]))
             say(green("  " + msg) if ok else red("  " + msg))

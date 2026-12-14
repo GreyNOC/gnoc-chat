@@ -311,6 +311,19 @@ def remove_provider(name):
     return True, (f"{name} removed" + (f"; the builtin {name} is back in force" if name in PROVIDERS else ""))
 
 
+# A key pasted straight after the command (/deepseek sk-...): the providers' own key prefixes, or a long
+# mixed-case token. Stricter than KEY_SHAPE on purpose: "deepseek-reasoner" is a model name, not a key.
+PASTED_KEY = re.compile(r"^(sk|pk|rk|xai|gsk|key|pplx|or)[-_][A-Za-z0-9_\-]{12,}$|^AIza[0-9A-Za-z_\-]{20,}$|"
+                        r"^(?=[A-Za-z0-9_\-]*[0-9])(?=[A-Za-z0-9_\-]*[a-z])(?=[A-Za-z0-9_\-]*[A-Z])[A-Za-z0-9_\-]{40,}$")
+
+
+def pasted_key(provider, word):
+    """True when `word`, typed as /<provider> <word>, is an API key rather than a subcommand or model name."""
+    w = str(word or "").strip().strip('"').strip("'")
+    cfg = providers().get(canonical(provider)) or (None, None, "", ())
+    return bool(PASTED_KEY.match(w)) and w not in cfg[3] and w != cfg[2]
+
+
 def save_key(provider, key):
     """Write the key: builtins keep their secrets.env entry; custom providers store it inline in
     cloud-providers.json. Returns (ok, message)."""

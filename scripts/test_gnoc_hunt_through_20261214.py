@@ -392,6 +392,47 @@ class RateCommand(unittest.TestCase):
         self.assertTrue(any("4 request(s) per second" in x for x in out), out)
 
 
+class PasteAKeyToUseAProvider(unittest.TestCase):
+    """'can you make /deepseek (key) so i can use deepseek with the gui' (2026-12-14): one line saves the key, checks
+    it against the live API and makes the provider the lead. A model name is never taken for a key."""
+
+    def _run(self, line, live=True):
+        import gnoc_cloud
+        agent = G.Agent.__new__(G.Agent)
+        agent.s = {}
+        agent.ctx = type("C", (), {"program": "", "s": agent.s})()
+        agent.save = lambda *a, **k: None
+        out, saved, roles = [], [], []
+        with mock.patch.object(G, "say", lambda *a, **k: out.append(" ".join(str(x) for x in a))), \
+                mock.patch.object(gnoc_cloud, "save_key", lambda p, k: saved.append((p, k)) or (True, "saved")), \
+                mock.patch.object(gnoc_cloud, "check", lambda p, model=None: (live, "answered" if live else "rejected")), \
+                mock.patch.object(G, "set_role", lambda role, spec: roles.append((role, spec)) or ""):
+            G.handle_slash(agent, line, {})
+        return out, saved, roles
+
+    KEY = "sk-" + "0123456789abcdef" * 2
+
+    def test_deepseek_and_a_key_makes_deepseek_the_lead(self):
+        out, saved, roles = self._run("/deepseek " + self.KEY)
+        self.assertEqual(saved, [("deepseek", self.KEY)])
+        self.assertEqual(roles, [("lead", "deepseek-chat@deepseek")])
+        self.assertTrue(any("OFF-MACHINE" in x for x in out), out)
+        self.assertFalse(any(self.KEY in x for x in out), "the key is never printed")
+        _, _, roles = self._run(f"/deepseek {self.KEY} deepseek-reasoner")
+        self.assertEqual(roles, [("lead", "deepseek-reasoner@deepseek")])
+
+    def test_a_key_that_does_not_work_is_kept_but_not_made_the_lead(self):
+        out, saved, roles = self._run("/deepseek " + self.KEY, live=False)
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(roles, [])
+        self.assertTrue(any("/deepseek on" in x for x in out), out)
+
+    def test_a_model_name_or_subcommand_is_not_a_key(self):
+        for line in ("/deepseek deepseek-reasoner", "/deepseek on", "/deepseek models", "/deepseek"):
+            _, saved, _ = self._run(line)
+            self.assertEqual(saved, [], line)
+
+
 class AFreshInstallCanHunt(unittest.TestCase):
     """2026-12-14, a customer's DGX Spark, gnoc chat 2026.12.14.5 on a fresh install: the line became a model turn, the
     lead looked for SPINE.md and Manual/ the prompt promised, tried a HackerOne intake with no token, found the hunt

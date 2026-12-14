@@ -5,6 +5,13 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Paste a key to use a cloud model
+
+- **`/deepseek <key>`** (and `/gpt <key>`, `/claude <key>`, any provider): saves the key, checks it against the live
+  API and, when it answers, makes that provider the model, in one line. A second word picks the model
+  (`/deepseek <key> deepseek-reasoner`). A key that does not answer is kept but not switched to. A model name is never
+  taken for a key. Works the same in gnoc code's window, which hides the key.
+
 ### A fresh install hunts; a hunt goes to the end; persistent hunting and a rate you set
 
 - **A fresh install hunts.** "red team <host>", "look for bugs on <host>", "find vulnerabilities in <host>", "start
