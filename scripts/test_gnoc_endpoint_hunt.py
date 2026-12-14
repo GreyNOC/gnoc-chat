@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import re
 import unittest
 from unittest import mock
 
@@ -33,11 +34,19 @@ URL = "https://" + HOST + "/v1/users/42"
 HANDLE = "endpoint-" + HOST
 
 
+def _ws_name():
+    """The folder name the bash hook derives its workspace root from (its own sed rule). Read from the hook, so the
+    fixture and the hook agree in this tree and in the public copy, where the release renames the folder."""
+    with open(os.path.join(HERE, "..", ".claude", "hooks", "scope-gate.sh"), encoding="utf-8") as fh:
+        m = re.search(r"\.\*/([A-Za-z_.]+)\\\)", fh.read())
+    return m.group(1) if m else "the workspace"
+
+
 def _ws():
-    """A throwaway workspace. The folder is named .gnoc on purpose: the real bash hook derives the workspace
-    root from the payload's cwd (`.../.gnoc`), so a copy of it only resolves the temp tree when the path ends
-    that way. (It was named "the workspace" until the hook's root rule was written against .gnoc.)"""
-    root = os.path.join(tempfile.mkdtemp(prefix="gnoc-endpoint-"), ".gnoc")
+    """A throwaway workspace. The folder is named after the workspace, as the hook expects: the real bash hook
+    derives the workspace root from the payload's cwd, so a copy of it only resolves the temp tree when the path
+    ends that way."""
+    root = os.path.join(tempfile.mkdtemp(prefix="gnoc-endpoint-"), _ws_name())
     os.makedirs(os.path.join(root, "targets"))
     os.makedirs(os.path.join(root, ".claude", "hooks"))
     shutil.copy(os.path.join(HERE, "..", ".claude", "hooks", "scope-gate.sh"),
@@ -819,9 +828,9 @@ class Mission(unittest.TestCase):
         self.hunt.directive = lambda *a, **k: phases.pop(0) if phases else "PHASE VERDICT"
         try:
             from gnoc_core import mission
-            # The doctrine is the operator's own patterns/REASONING-DOCTRINE.md, which the repo does not carry. This
-            # test checks the seeding, not the doctrine's text, so it supplies its own moves (a test that needs the
-            # operator's private file passes only on the operator's machine).
+            # The doctrine is the operator's own patterns/REASONING-DOCTRINE.md, which the public repo does not carry.
+            # This test checks the seeding, not the doctrine's text, so it supplies its own moves; without this the
+            # test passes only on a machine that holds the private file.
             with mock.patch.object(mission, "doctrine_moves", return_value=["test move: a rule the engine seeds"]):
                 mission.run(type("C", (), {"s": {}})(), lambda _x: None,
                             lambda p: prompts.append(p) or "NEXT: x", HOST, sleep=lambda _s: None)
