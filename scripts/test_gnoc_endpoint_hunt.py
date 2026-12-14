@@ -34,10 +34,10 @@ HANDLE = "endpoint-" + HOST
 
 
 def _ws():
-    """A throwaway workspace. The folder is named the workspace on purpose: the real bash hook derives
-    the workspace root from the payload's cwd, so a copy of it only resolves the temp tree when the
-    path ends that way."""
-    root = os.path.join(tempfile.mkdtemp(prefix="gnoc-endpoint-"), "the workspace")
+    """A throwaway workspace. The folder is named .gnoc on purpose: the real bash hook derives the workspace
+    root from the payload's cwd (`.../.gnoc`), so a copy of it only resolves the temp tree when the path ends
+    that way. (It was named "the workspace" until the hook's root rule was written against .gnoc.)"""
+    root = os.path.join(tempfile.mkdtemp(prefix="gnoc-endpoint-"), ".gnoc")
     os.makedirs(os.path.join(root, "targets"))
     os.makedirs(os.path.join(root, ".claude", "hooks"))
     shutil.copy(os.path.join(HERE, "..", ".claude", "hooks", "scope-gate.sh"),
@@ -819,8 +819,12 @@ class Mission(unittest.TestCase):
         self.hunt.directive = lambda *a, **k: phases.pop(0) if phases else "PHASE VERDICT"
         try:
             from gnoc_core import mission
-            mission.run(type("C", (), {"s": {}})(), lambda _x: None,
-                        lambda p: prompts.append(p) or "NEXT: x", HOST, sleep=lambda _s: None)
+            # The doctrine is the operator's own patterns/REASONING-DOCTRINE.md, which the repo does not carry. This
+            # test checks the seeding, not the doctrine's text, so it supplies its own moves (a test that needs the
+            # operator's private file passes only on the operator's machine).
+            with mock.patch.object(mission, "doctrine_moves", return_value=["test move: a rule the engine seeds"]):
+                mission.run(type("C", (), {"s": {}})(), lambda _x: None,
+                            lambda p: prompts.append(p) or "NEXT: x", HOST, sleep=lambda _s: None)
         finally:
             self.hunt.directive = saved
         self.assertTrue(prompts)

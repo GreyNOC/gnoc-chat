@@ -6517,7 +6517,11 @@ class EngineHardening(unittest.TestCase):
             for _ in range(G.REPEAT_LIMIT):
                 out = G.run_tools(sig_calls, a.ctx, False)
             out = G.run_tools(sig_calls, a.ctx, False)
-            self.assertIn("refused: you already made this exact read_file call", out[0]["content"])
+            # Either refusal is right here: the near-repeat rule switches read_file off on the third call (a loop
+            # breaker fired), and the exact-repeat note is what the fourth call gets when the tool is still on.
+            refusal = out[0]["content"]
+            self.assertTrue("refused: you already made this exact read_file call" in refusal
+                            or "read_file is switched off for the rest of this turn" in refusal, refusal)
             # a new turn starts: the per-turn bookkeeping is popped the way Agent._turn does it
             for k in ("_turn_off", "_refusals", "_ghost", "_calls"):
                 a.s.pop(k, None)
