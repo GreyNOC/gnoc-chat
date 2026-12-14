@@ -199,9 +199,11 @@ class AChatMessageThatHandsOverScopeFiles(Workspace):
 
     def test_both_entry_points_check_for_an_intake_first(self):
         from gnoc_core import cli
-        src = inspect.getsource(cli.repl)
+        src = inspect.getsource(cli.handle_line)
         self.assertLess(src.index("elif intake_req:"), src.index("elif auto_hunt_request(line):"))
         self.assertLess(src.index("else intake_request(line)"), src.index("expand_mentions(line)"))
+        src = inspect.getsource(cli.repl)
+        self.assertIn("handle_line(agent, line, legacy)", src)
         self.assertLess(src.index("elif intake_request(one_shot):"), src.index("elif auto_hunt_request(one_shot):"))
 
 
@@ -353,7 +355,7 @@ class TheHuntWorkspaceCanBeChosen(unittest.TestCase):
 
     def test_the_chat_and_the_model_can_set_it(self):
         from gnoc_core import cli
-        src = inspect.getsource(cli.repl)
+        src = inspect.getsource(cli.handle_line)
         self.assertLess(src.index("elif ws_req:"), src.index("elif intake_req:"))
         self.assertIn("workspace", G.TOOLS)
         self.assertIn("workspace", G.HUNT_TOOLS)

@@ -3064,12 +3064,25 @@ def directive(program, goal="", briefed=False, peek=False):
 RECON_TURNS = 2   # a fresh program gets at most this many RECON turns, then COMPREHEND whatever recon produced
 
 
-def _recon_todo(program):
-    """(wildcard apexes, exact hosts) of a program with NOTHING under targets/<p>/recon yet, else None. The order
+def _recon_output(program):
+    """True when the engine's recon wrote a result under targets/<p>/recon/gnoc-*/.
+
+    An INVENTORY.md or a note a model wrote by hand is not recon output: treating any file as "recon done"
+    skipped the RECON phase forever after a model wrote its plan there, so recon never ran and an endpoint
+    engagement never adopted the subdomains the certificate logs named (2026-12-14 transcript).
+    """
+    rdir = os.path.join(WS, "targets", program, "recon")
+    for here, _dirs, files in os.walk(rdir):
+        if os.path.basename(here).startswith("gnoc-") and ({"in-scope.txt", "subdomains-all.txt"} & set(files)):
+            return True
+    return False
+
+
+def _recon_todo(program, force=False):
+    """(wildcard apexes, exact hosts) of a program with NO engine recon output yet, else None. The order
     the user hunts in is recon, inventory, theorize, test, verdict; a freshly intaken program went straight to
     COMPREHEND with nothing on disk to fingerprint, and a small lead guessed at hosts (Windows drive 2026-12-11)."""
-    rdir = os.path.join(WS, "targets", program, "recon")
-    if any(fns for _, _, fns in os.walk(rdir)):
+    if not force and _recon_output(program):
         return None
     try:
         from bbtools import lib_scope
@@ -3089,7 +3102,8 @@ def _directive(program, goal="", briefed=False, peek=False):
         import gnoc_ident
         names = sorted(gnoc_ident.load(program).keys())
         head += (f"IDENTITIES: {', '.join(names)}. " if names else
-                 "IDENTITIES: none saved (hunt unauth; provision action=pair mints one; never pass as_identity). ")
+                 "IDENTITIES: none saved (hunt unauth; provision action=pair mints one; never pass as_identity "
+                 "or identities). ")
     except Exception:  # noqa: BLE001
         pass
     tail = ("\nEnd the turn with one line: NEXT: <what you will do>. Start a line with READY: only when a draft is "
@@ -3103,8 +3117,20 @@ def _directive(program, goal="", briefed=False, peek=False):
     if walls:
         head += ("WALLED ROUTES (refused before the wire for any hypothesis and any method past the cap; pick other routes): "
                  + "; ".join(f"{r} ({s.replace(':', ' len=')} x{n})" for r, (s, n) in list(walls.items())[:6]) + ". ")
-    todo = None if (d["model"].get("boundaries") or H or int(d.get("recon_turns") or 0) >= RECON_TURNS) \
-        else _recon_todo(program)
+    # An endpoint engagement with no recon yet (no output, or an older version's recon before the
+    # recon_at marker existed) still needs its one recon pass even when an earlier chat left a model
+    # or hypotheses behind: that pass is what adopts the subdomains recon finds.
+    endpoint_recon = False
+    try:
+        import gnoc_endpoint as _ge
+        _prof = _ge.profile(program, WS) or {}
+        endpoint_recon = bool(_ge.adopts_subdomains(program, WS)
+                              and (not _recon_output(program) or not _prof.get("recon_at")))
+    except Exception:  # noqa: BLE001
+        endpoint_recon = False
+    at_cap = int(d.get("recon_turns") or 0) >= RECON_TURNS
+    skip_recon = bool(d["model"].get("boundaries") or H or at_cap) and not (endpoint_recon and not at_cap)
+    todo = None if skip_recon else _recon_todo(program, force=endpoint_recon)
     if todo and (todo[0] or todo[1]):
         apexes, exact = todo
         if not peek:

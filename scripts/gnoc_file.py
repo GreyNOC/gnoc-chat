@@ -493,17 +493,17 @@ def show_payload(out, payload, vector, weakness, scope, att, panels, creds):
 # ---------------------------------------------------------------- confirmation, POST, receipt, read-back
 
 def _default_confirm(prompt):
-    """A fresh line from a real terminal, or None. Anything typed or pasted before the prompt is discarded."""
-    try:
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
-            return None
-    except (AttributeError, ValueError):
+    """A fresh line from a real terminal, or the person's answer in gnoc code's window (gnoc_core.asking), or None.
+    Anything typed or pasted at the terminal before the prompt is discarded."""
+    from gnoc_core.asking import ASKER, ask, can_ask
+    if not can_ask():
         return None
-    with contextlib.suppress(Exception):
-        import termios
-        termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+    if ASKER[0] is None:
+        with contextlib.suppress(Exception):
+            import termios
+            termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
     try:
-        return input(prompt)
+        return ask(prompt)
     except (EOFError, KeyboardInterrupt):
         return None
 

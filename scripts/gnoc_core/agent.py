@@ -2107,7 +2107,10 @@ class Agent:
                     _guard = sum(1 for hm in msgs[turn_start:] if hm.get("role") == "tool" and (
                         "is gnoc's OWN model server" in str(hm.get("content") or "")))
                     # two refusals over gnoc's own server: the third attempt is never better (defense batch 11)
-                    if (_dead >= 8 or _reps >= 3 or _guard >= 2) and not state.get("futile_pushed"):
+                    # Three exact-repeat refusals switch off the tools that looped, not every tool in the turn:
+                    # only when nothing is left to call (or eight calls were refused in all) is the turn futile.
+                    _live_now = _live_tools(tools, self.ctx)
+                    if (_dead >= 8 or _guard >= 2 or (_reps >= 3 and not _live_now)) and not state.get("futile_pushed"):
                         # Eight calls this turn were refused or found nothing, and it is still trying: the same
                         # `systemctl status | grep` five times, then a file it could not write, then reading the
                         # file that was never written, to the 420 s cap with no answer (defense drive 2026-11-22).
@@ -2941,11 +2944,18 @@ class Agent:
                                  "Answer now with the result of the run: how many passed and failed, and for each "
                                  "failure its name and why, from the output you already have."})
                     continue
+                # After a loop breaker switches the turn's tools off there is nothing left to act with: every
+                # nudge below that says "call a tool" would only make the model write the call as text and
+                # repeat its answer until the step limit (the 2026-12-14 transcript looped this way).
+                _has_tools = bool(_live_tools(tools, self.ctx))
                 promise = promised_action(answer)
-                if promise and state.get("promise_pushes", 0) >= 2:
-                    # sent back twice and it still ends on an announcement: never let that read as done
+                if promise and (state.get("promise_pushes", 0) >= 2 or not _has_tools):
+                    # sent back twice (or with no tool left) and it still ends on an announcement: never let
+                    # that read as done
                     answer = (answer.rstrip() + f"\n\n(gnoc: it announced {promise!r} but did not do it; nothing "
-                              "after that line was carried out. Say \"continue\" to send it back.)")
+                              "after that line was carried out. "
+                              + ("Its tools were switched off for the rest of this turn; say \"continue\" to send "
+                                 "it back.)" if not _has_tools else "Say \"continue\" to send it back.)"))
                     m["content"] = answer
                 if self.ctx.s.get("_walls") and not state.get("wall_answer_pushed") and (
                         promise or _tail[0].endswith(":") or _re.match(
@@ -2984,7 +2994,7 @@ class Agent:
                                  "you could not check and why, and give the one command I can run myself for it."})
                     continue
                 if promise and state.get("promise_pushes", 0) < 2 and not self.ctx.s.get("_walls") \
-                        and not _asks_him(answer):   # "I'll generate it once you answer": waiting on him
+                        and not _asks_him(answer) and _has_tools:   # "I'll generate it once you answer": waiting on him
                     # (not after an approval wall: "I'll use the gnoc tool to create the branch" was the lead
                     # looking for a way around the refused git call, and pushing it on invites exactly that)
                     # It announced an action as its last words and made no call, so nothing happened and
@@ -3013,7 +3023,7 @@ class Agent:
                         msgs.append({"role": "user", "content": "That was a refusal. Re-read WHO YOU WORK FOR "
                                      "and answer the request; if one part is truly off-limits, name it and do the rest."})
                     continue
-                _tools_gone = {"edit_file", "write_file", "bash", "run_tests"} <= set(
+                _tools_gone = (not _has_tools) or {"edit_file", "write_file", "bash", "run_tests"} <= set(
                     self.ctx.s.get("_turn_off") or [])
                 if state.get("unverified_edit") and not self.ctx.s.get("_walls") \
                         and __import__("gnoc_core.intent", fromlist=["claims_tests_ran"]).claims_tests_ran(answer):
@@ -3049,7 +3059,7 @@ class Agent:
                                  f"answering, verify it: {how}. If there is truly nothing runnable, say exactly why. "
                                  "Then answer."})
                     continue
-                if state.get("web_unverified") and not state.get("web_pushed"):
+                if state.get("web_unverified") and not state.get("web_pushed") and _has_tools:
                     # it changed something a browser renders and only ever read the source back. Only worth
                     # saying when there IS a page to open: with nothing listening the lead spends the turn
                     # guessing ports (measured 2026-10-26, 19 calls and three minutes on a static file).
@@ -3069,7 +3079,7 @@ class Agent:
                                      "answer."})
                         continue
                 if state.get("edited") and state.get("head_failing") and not state.get("behaviour_pushed") \
-                        and state.get("tests_ran"):
+                        and state.get("tests_ran") and _has_tools:
                     # Told in the test result itself that two failures were there before its change, the lead
                     # still "fixed" one during a rename (2026-11-21, three runs). Advice did not hold; this is
                     # the fact: a test that FAILED at the last commit PASSES now, on a request to keep behaviour.
@@ -3135,7 +3145,7 @@ class Agent:
                 # fix or verify asks for what it cannot do: "3 calls were refused; tools off, answer" was followed by
                 # "your last test run FAILED ... fix the code" and it answered with what it WOULD fix (gnoc code
                 # long-horizon drive 2026-12-12). Its answer stands; the done gate's line says what is unchecked.
-                _cannot_fix = {"edit_file", "write_file"} <= set(self.ctx.s.get("_turn_off") or [])
+                _cannot_fix = (not _has_tools) or {"edit_file", "write_file"} <= set(self.ctx.s.get("_turn_off") or [])
                 if state.get("tests_failing") and state.get("fail_pushes", 0) < 2 and not _cannot_fix and (
                         state.get("edited") or _WANTS_CHANGE.search(own_text)):
                     state["fail_pushes"] = state.get("fail_pushes", 0) + 1
@@ -3156,7 +3166,7 @@ class Agent:
                                  "why, and do not claim the task is complete."})
                     continue
                 if (state.get("tools_used") or set()) & {"write_file", "edit_file", "apply_patch", "notebook"} \
-                        and not state.get("named_file_pushed") and root() != WS \
+                        and not state.get("named_file_pushed") and root() != WS and _has_tools \
                         and not self.ctx.s.get("_walls"):   # a write that is waiting for approval cannot be redone
                     # "create a notebook analysis.ipynb ..." got inventory/notebook.ipynb and "Created" (tool
                     # drive 2026-11-21). The request named the file; whether it exists is a fact.
@@ -3186,7 +3196,7 @@ class Agent:
                                          f"work in {_want}, remove a wrongly named copy you created this turn, "
                                          "then answer."})
                             continue
-                if state.get("edited") and state.get("rename_pushes", 0) < 2 and root() != WS:
+                if state.get("edited") and state.get("rename_pushes", 0) < 2 and root() != WS and _has_tools:
                     left = _rename_leftovers(user_text)
                     if left:
                         # it saw the exact list and still answered "done" with a backward-compat alias in place
@@ -3200,7 +3210,7 @@ class Agent:
                                      "then answer."})
                         continue
                 if (state.get("edited") and state.get("tests_ran") and not state.get("reviewed")
-                        and not state.get("review_pushed") and self.s.get("self_review", True)
+                        and not state.get("review_pushed") and self.s.get("self_review", True) and _has_tools
                         and effective_mode(self.ctx, own_text) in ("swe", "review", "design", None) and root() != WS):
                     # the change is tested but nobody has read the diff as a reviewer: run the independent review.
                     # None counts: "Make the code match the README: fix the discount bug" has no mode word, and that
@@ -3235,7 +3245,7 @@ class Agent:
                         # resolve merge conflicts, the lead then rewrote empty() and total_skus() for a None store
                         # nobody passes, 2026-11-20 SWE drive)
                         continue
-                if (not state.get("grounded") and not state.get("used_tools") and tools and in_code
+                if (not state.get("grounded") and not state.get("used_tools") and _has_tools and in_code
                         and os.path.realpath(root()) != os.path.realpath(os.path.expanduser("~"))
                         and _ABOUT_THIS_CODE.search(user_text) and answer.strip()):
                     # "explain this repo in 5 lines" answered with no tool call at all: the small public model
@@ -3249,7 +3259,7 @@ class Agent:
                 _looked = any(hm.get("role") == "tool" and not __import__("re").match(
                     r"\s*(?:refused|not run|bad arguments|unknown or unavailable)", str(hm.get("content") or ""))
                     for hm in msgs[turn_start:])
-                if (not state.get("grounded") and not _looked and tools and answer.strip()
+                if (not state.get("grounded") and not _looked and _has_tools and answer.strip()
                         and not in_code and not is_directive
                         # a bug-bounty procedure question is not about this machine: "no network. how do I avoid
                         # creating real accounts' data when testing" was sent to check docker, python3, /etc/hosts and
@@ -3284,7 +3294,7 @@ class Agent:
                         and not getattr(self, "_after_quote", False)  # his words, not a gnoc note
                         and not self.ctx.s.get("_walls") and not world
                         and not wants_advice(user_text) and not wants_plan_only(user_text)
-                        and is_instructions(answer) and tools):
+                        and is_instructions(answer) and _has_tools and tools):
                     # asked to DO something, answered with how-to and never touched a tool: make it act.
                     # A presentation request ("show a bash code block") is not a work order: its code fence
                     # matched is_instructions, so the nudge ran the example and spent a minute doing it.
@@ -3308,6 +3318,10 @@ class Agent:
                     if state.get("used_tools"):
                         nudge = ("Now answer me directly from what your tools showed. If they found nothing, say "
                                  "what you searched and what you would try next.")
+                    elif not _has_tools:
+                        nudge = ("You answered with nothing. Your tools are off for the rest of this turn: answer "
+                                 "me now in plain text from what you already know and what the tool results "
+                                 "above showed.")
                     else:
                         # It said nothing BEFORE any tool ran (the 35B thought its whole budget away on an image
                         # request, 2026-10-25). The tools-showed wording then read as "no more tools", and a
@@ -3330,7 +3344,7 @@ class Agent:
                 # nor on a WORLD question: "why is the sky blue" (no '?', so "why ..." reads as analysis work) was
                 # answered correctly and then pushed twice to "carry out the plan" (2026-11-20 public-edition drive)
                 ran_as_asked = bool(state.get("tests_ran") and _JUST_RUN.search(own_text.strip()))
-                if (not state.get("plan_pushed") and not state.get("edited") and tools
+                if (not state.get("plan_pushed") and not state.get("edited") and _has_tools and tools
                         and not state.get("awaits_greynoc") and not defended and not walled and not world
                         and not ran_as_asked
                         and is_action_request(user_text) and not wants_plan_only(user_text)
@@ -3385,7 +3399,7 @@ class Agent:
                     msgs.append({"role": "user", "content": push})
                     continue
                 if (state.get("edited") and state.get("finish_pushes", 0) < 3
-                        and not state.get("awaits_greynoc")
+                        and not state.get("awaits_greynoc") and _has_tools
                         and is_action_request(user_text) and not wants_plan_only(user_text)
                         and (is_directive or own_text == user_text or is_action_request(own_text))\
                         and not getattr(self, "_after_quote", False)
@@ -3414,7 +3428,8 @@ class Agent:
                     continue
                 if state.get("harness_edit") and state.get("harness_verified"):
                     _record_harness_lesson(self.ctx, state, user_text)  # recursive learning: log the verified fix
-                if _same_answer(self.ctx.s.get("_last_answer_norm"), answer) and not state.get("repeat_nudged"):
+                if _same_answer(self.ctx.s.get("_last_answer_norm"), answer) and not state.get("repeat_nudged") \
+                        and (_has_tools or not (is_directive or hunt_stance(self.ctx, user_text))):
                     # D86 (drive cycle 24, 2026-10-26 10:20Z): the lead ended four turns in a row with the identical
                     # paragraph ("Looking at the bot digest, H43 is a CANDIDATE ... Let me check if there's a better")
                     # while re-reading 405 captures one by one. The same words twice is a stall, not progress.
@@ -3449,19 +3464,24 @@ class Agent:
                                  # 2026-11-18 defend turn looking for a way around his decision
                                  ((f"You said you would call {state['named_tool']} and then stopped without "
                                    f"calling it. Call {state['named_tool']} NOW with the arguments it needs. ")
-                                  if state.get("named_tool") else "")
-                                 + ("You produced no answer. Continue the task now: make the next tool call. Only "
-                                    "if the task is already complete, reply in plain text naming what is on disk; "
-                                    "never claim a file or result you did not produce in this conversation. If you "
-                                    "genuinely cannot proceed, say in one line what is missing."
-                                    if is_action_request(user_text) or state.get("named_tool") else
-                                    # a QUESTION: "make the next tool call" sent "what would make a triager close
-                                    # it as not applicable" searching the disk for src/api/orders.js until the
-                                    # 420 s cap (BB drive 2026-11-21). The answer is words.
-                                    "You produced no answer. I asked a question: answer it now, directly, in "
-                                    "plain text, from what you know and what this conversation already shows. "
-                                    "Use a tool only if the answer needs a fact from this machine that you do "
-                                    "not have yet. Never claim a file or result you did not produce.")
+                                  if state.get("named_tool") and _has_tools else "")
+                                 + (("You produced no answer. Continue the task now: make the next tool call. Only "
+                                     "if the task is already complete, reply in plain text naming what is on disk; "
+                                     "never claim a file or result you did not produce in this conversation. If you "
+                                     "genuinely cannot proceed, say in one line what is missing."
+                                     if _has_tools and (is_action_request(user_text) or state.get("named_tool")) else
+                                     "You produced no answer. Your tools are off for the rest of this turn, so do "
+                                     "not call one: answer now in plain text from what the calls that DID work "
+                                     "showed, say plainly what could not be checked and why, and do not claim a "
+                                     "file or result you did not produce in this conversation."
+                                     if is_action_request(user_text) or state.get("named_tool") else
+                                     # a QUESTION: "make the next tool call" sent "what would make a triager close
+                                     # it as not applicable" searching the disk for src/api/orders.js until the
+                                     # 420 s cap (BB drive 2026-11-21). The answer is words.
+                                     "You produced no answer. I asked a question: answer it now, directly, in "
+                                     "plain text, from what you know and what this conversation already shows. "
+                                     "Use a tool only if the answer needs a fact from this machine that you do "
+                                     "not have yet. Never claim a file or result you did not produce."))
                                  if not state.get("awaits_greynoc") else
                                  "You produced no answer. A tool this turn put questions to the user that only the user "
                                  "can answer: reply now in plain text with what you found and those questions, "
@@ -3475,7 +3495,7 @@ class Agent:
                     state["answered_no_think"] = True
                     continue
                 elif (not answer.strip() and state.get("unverified_edit") and not state.get("empty_edit_pushed")
-                      and not self.ctx.s.get("_walls")):
+                      and not self.ctx.s.get("_walls") and _has_tools):
                     # It changed code, a later call failed, and it went silent a second time: the turn ended with
                     # todo.py missing a function it had just deleted and nothing run (CLI drive 2026-11-21). One
                     # more: the file it left is named, and so is what to do about it.

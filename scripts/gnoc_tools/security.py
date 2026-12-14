@@ -61,7 +61,8 @@ def t_recon(ctx, domain, crawl=None, program=None):
     try:
         import gnoc_endpoint
         # program='chat.acme.test' (the target where the handle belongs) is that engagement, as the gate reads it
-        program = gnoc_endpoint.for_host(program, WS) or program
+        # (and a unique abbreviation like 'endpoint' resolves to the one endpoint engagement)
+        program = gnoc_endpoint.resolve_handle(program, WS) or program
         if gnoc_endpoint.adopts_subdomains(program, WS):
             # an endpoint hunt (the host the user named): the subdomains of it recon finds join its scope, each
             # past the engagement's own floor (gnoc_endpoint.adopt_subdomains). Never an intaken program's scope.
@@ -780,6 +781,9 @@ def t_provision(ctx, action="register", program=None, signup_url=None, tag="A", 
         if st in ("needs-captcha", "needs-sms"):
             line += ("\n   a wall, not a dead end (T-163): try the other storefront/locale or role signup, a different "
                      "egress, or the email path; if it is truly phone/KYC-only say ONE NEEDS: line and keep hunting unauth")
+        if st == "no-form":
+            line += ("\n   that URL is not a signup form: pass the actual signup page URL, or use action=inbox and "
+                     "drive the signup with http_request; do not retry the same URL")
         lines.append(line)
     if action == "inbox":
         return (f"inbox {res.get('address')} (token for action=wait: {res.get('token')}); stored as "

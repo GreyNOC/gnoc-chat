@@ -33,11 +33,12 @@ def _plan_request(agent, request):
     if not plan:
         say(red("  no plan was proposed") + dim("  (tell it to propose one with plan(action=set, ...))"))
         return
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+    from gnoc_core.asking import ask, can_ask
+    if not can_ask():
         say(dim("  plan ready. Implement it with: go ahead, implement the plan  (or /plan go)"))
         return
     try:
-        ans = input(T.byellow("  enter = implement · e = edit the plan · q = leave it for later > ")).strip().lower()
+        ans = ask(T.byellow("  enter = implement · e = edit the plan · q = leave it for later > ")).strip().lower()
     except (EOFError, KeyboardInterrupt):
         say("")
         return
@@ -53,7 +54,7 @@ def _plan_request(agent, request):
             say(gnoc_plan.panel(revised))
             say(dim("  enter to implement · q to leave it for later"))
             try:
-                ans = input(T.byellow("  > ")).strip().lower()
+                ans = ask(T.byellow("  > ")).strip().lower()
             except (EOFError, KeyboardInterrupt):
                 say("")
                 return

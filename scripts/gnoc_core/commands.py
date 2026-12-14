@@ -11,9 +11,19 @@ _SLASH_KEPT = {"defender": None, "ledger": None, "chains": None, "report": None,
 _SLASH_KEEP_CHARS = 3000
 
 
+# A front door whose lines are a person's keystrokes although stdin is not a terminal: gnoc code's window. Its worker
+# reads each line from its signed-in page and sets this in its own process (2026-12-14: gnoc code is gnoc chat's
+# window, with the terminal's rules). A model's `gnoc chat "/schedule ..."` runs in a process of its own, where this
+# stays False, and the typed-line identity check still has to pass as well.
+KEYBOARD_ELSEWHERE = [False]
+
+
 def _from_terminal(sys_mod):
-    """True when stdin is a terminal. A tool's subprocess (bash, bg) gets /dev/null, so a one-shot `gnoc chat
-    "/schedule ..."` started by a model is refused even though that launcher marks its own argv as typed."""
+    """True when stdin is a terminal, or this process is a window whose lines are typed (KEYBOARD_ELSEWHERE). A
+    tool's subprocess (bash, bg) gets /dev/null, so a one-shot `gnoc chat "/schedule ..."` started by a model is
+    refused even though that launcher marks its own argv as typed."""
+    if KEYBOARD_ELSEWHERE[0]:
+        return True
     try:
         return bool(sys_mod.stdin and sys_mod.stdin.isatty())
     except (AttributeError, ValueError, OSError):
@@ -137,7 +147,8 @@ def _repair_kit(yellow):
     from gnoc_core.state import STATE
 
     def ask(prompt):
-        return input(yellow(prompt))
+        from gnoc_core.asking import ask as _ask
+        return _ask(yellow(prompt))
 
     def repaired(name, host):
         gnoc_repair.forget_broken(STATE.broken_model, STATE.broken_at, name, host)
@@ -808,7 +819,8 @@ def handle_slash(agent, line, legacy):
                 # no window here (an ssh session, no desktop): ask in the terminal
                 default = os.path.join(gnoc_export.downloads_dir(), os.path.basename(src))
                 try:
-                    typed = input(f"  save {os.path.basename(src)} to [{default}]: ").strip()
+                    from gnoc_core.asking import ask as _ask
+                    typed = _ask(f"  save {os.path.basename(src)} to [{default}]: ").strip()
                 except (EOFError, KeyboardInterrupt):
                     typed = None
                 dest = default if typed == "" else typed
@@ -1085,7 +1097,7 @@ def handle_slash(agent, line, legacy):
         _w = rest.split(maxsplit=1)
         gnoc_repair.chat_command(_w[1] if len(_w) > 1 else "", engine=gnoc_engine, endpoints=llm_endpoints,
                                  role_spec=role_spec, say=say, ask=_ask_yes, spin=SPIN, color=T,
-                                 interactive=sys.stdin.isatty() and sys.stdout.isatty(), on_repaired=_repaired)
+                                 interactive=__import__("gnoc_core.asking", fromlist=["can_ask"]).can_ask(), on_repaired=_repaired)
     elif cmd in ("model", "lead", "worker"):
         # "model" is the lead: the model you are talking to. It used to fall through to the legacy
         # simple-chat handler, which writes a different file than the agent routes from, so it reported
@@ -1101,7 +1113,7 @@ def handle_slash(agent, line, legacy):
                 # a model whose files were deleted is still listed (marked FILES MISSING): picking it offers them back
                 gnoc_repair.chat("picked", engine=gnoc_engine, endpoints=llm_endpoints, role_spec=role_spec, say=say,
                                  ask=_ask_yes, spin=SPIN, privacy=gnoc_privacy, color=T, state_path="",
-                                 interactive=sys.stdin.isatty() and sys.stdout.isatty(), roles=(picked[0],),
+                                 interactive=__import__("gnoc_core.asking", fromlist=["can_ask"]).can_ask(), roles=(picked[0],),
                                  on_repaired=_repaired)
             say(routing_text() + _cloud_text())
         else:
@@ -1121,7 +1133,7 @@ def handle_slash(agent, line, legacy):
             if _role_set(role, spec):
                 gnoc_repair.chat("picked", engine=gnoc_engine, endpoints=llm_endpoints, role_spec=role_spec, say=say,
                                  ask=_ask_yes, spin=SPIN, privacy=gnoc_privacy, color=T, state_path="",
-                                 interactive=sys.stdin.isatty() and sys.stdout.isatty(), roles=(role,),
+                                 interactive=__import__("gnoc_core.asking", fromlist=["can_ask"]).can_ask(), roles=(role,),
                                  on_repaired=_repaired)
     elif cmd in ("cloud", "claude", "anthropic", "openai", "gpt", "chatgpt", "gemini", "google", "xai", "grok",
                  "meta", "llama", "mistral", "deepseek", "moonshot", "kimi", "qwen", "alibaba"):
@@ -1684,7 +1696,8 @@ def handle_slash(agent, line, legacy):
             say(gnoc_comms.show(d))
             shown = gnoc_comms.fingerprint(d)
             try:
-                ans = input(yellow(f"  send this exact {d['channel']} message now? type yes > ")).strip().lower()
+                from gnoc_core.asking import ask as _ask
+                ans = _ask(yellow(f"  send this exact {d['channel']} message now? type yes > ")).strip().lower()
             except EOFError:
                 ans = ""
             if ans != "yes":
@@ -1882,8 +1895,9 @@ def handle_slash(agent, line, legacy):
         agent._typed_line = None   # one use
 
         def _ask(prompt):
+            from gnoc_core.asking import ask as _person
             try:
-                return input(yellow(prompt))
+                return _person(yellow(prompt))
             except EOFError:
                 return ""
         gnoc_skills.command(root(), rest, say, _ask, typed)

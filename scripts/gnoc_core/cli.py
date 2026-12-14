@@ -837,7 +837,8 @@ def _ask_collab(preview):
     ) = bind(
         "T", "dim", "say", "sys", "yellow",
     )
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+    from gnoc_core.asking import ask, can_ask
+    if not can_ask():
         return None
     hosts = preview.get("hosts") or []
     say(yellow("  a partner handoff document is here: ") + T.byellow(preview["handoff"]))
@@ -851,7 +852,7 @@ def _ask_collab(preview):
     if preview.get("out"):
         say(dim("  out of scope: " + ", ".join(preview["out"][:10])))
     try:
-        ans = input(yellow("  Is this a real engagement you are authorized to test? [y/N] > ")).strip().lower()
+        ans = ask(yellow("  Is this a real engagement you are authorized to test? [y/N] > ")).strip().lower()
     except (EOFError, OSError):
         return False
     return ans in ("y", "yes")
@@ -987,12 +988,13 @@ def _repair_offer(when, failures=()):
     import gnoc_repair
     import gnoc_theme
     import llm_endpoints
+    from gnoc_core.asking import ask, can_ask
     from gnoc_core.state import STATE
     return gnoc_repair.chat(when, engine=gnoc_engine, endpoints=llm_endpoints, role_spec=gnoc_agent.role_spec,
-                            say=gnoc_agent.say, ask=lambda p: input(gnoc_theme.yellow(p)), spin=gnoc_agent.SPIN,
+                            say=gnoc_agent.say, ask=lambda p: ask(gnoc_theme.yellow(p)), spin=gnoc_agent.SPIN,
                             privacy=gnoc_privacy, color=gnoc_theme,
                             state_path=os.path.join(gnoc_agent.AGENT_DIR, "model-repair.json"),
-                            interactive=sys.stdin.isatty() and sys.stdout.isatty(), failures=failures,
+                            interactive=can_ask(), failures=failures,
                             on_repaired=lambda n, h: gnoc_repair.forget_broken(STATE.broken_model, STATE.broken_at,
                                                                                n, h))
 
@@ -1056,6 +1058,91 @@ def _adopt_hunt_pin(agent):
     except Exception:  # noqa: BLE001 - a save failure must not stop the pinned turn
         pass
     return pin
+
+
+def handle_line(agent, line, legacy=None):
+    """One line the person entered at gnoc chat's prompt, run the way the prompt runs it. The terminal's input loop
+    (repl) and gnoc code's window both call this, so a line typed into either does the same thing: a workspace move,
+    a scope intake, a named endpoint, a slash command (typed-only ones included), a hunt order, plan mode, and
+    otherwise a turn, with a live goal picking itself back up after it (the user 2026-12-14: gnoc code is gnoc
+    chat's window, not a copy of its rules; a "hunt <host>" the window sent straight to the model made no scope).
+
+    Only for a line a person typed: it is marked as theirs (agent._typed_line for the typed-only commands,
+    s["_typed"] for the turn). Text a person did not type, a model's or a crew's, goes to agent.turn instead.
+    Keyboard and screen habits (q, clear, Ctrl-O, a stray approval key) stay with the front door that reads keys.
+    Returns "exit" when the line leaves the chat (/exit), else None. KeyboardInterrupt and errors reach the caller.
+    """
+    (
+        INTERRUPT, NEXT_SUGGESTION, WS, _CHAT_SID, _goal_reenter, _last_answer, _plan_request, auto_hunt_request,
+        expand_mentions, goal_after_turn, green, handle_slash, red, say, suggest_next_prompt,
+    ) = bind(
+        "INTERRUPT", "NEXT_SUGGESTION", "WS", "_CHAT_SID", "_goal_reenter", "_last_answer", "_plan_request",
+        "auto_hunt_request", "expand_mentions", "goal_after_turn", "green", "handle_slash", "red", "say",
+        "suggest_next_prompt",
+    )
+    import contextlib
+    line = str(line or "").strip()
+    if not line:
+        return None
+    # scope files handed over with "intake / hunt": spotted on the line as typed, before @-mentions append
+    # the files' content to it
+    ws_req = None if line.startswith("/") else __import__("gnoc_wspointer").request(line)
+    intake_req = None if line.startswith("/") or ws_req else intake_request(line)
+    # an endpoint HE names in an order ("hunt https://host/path", a pasted raw request): spotted on
+    # the line as typed, before @-mentions append a file's content to it
+    ep_req = None if line.startswith("/") or ws_req or intake_req else endpoint_hunt_request(line)
+    # @-mentions attach file content to GreyNOC's own message; slash commands never get expanded.
+    if not line.startswith("/"):
+        line = expand_mentions(line)
+    if line.startswith("/"):
+        # A Ctrl-C at the prompt or in a picker sets INTERRUPT and only agent.turn cleared it, so every
+        # later slash command's _parallel fetch returned nothing: /model's model_rows() came back empty
+        # and "/model nonexistent-model-xyz" became the lead (drive 2026-12-10). The Ctrl-C is spent once
+        # a new line is typed, exactly as a new turn treats it; per-work cancel events stay set (B-02).
+        INTERRUPT.clear()
+        agent._typed_line = line   # read from the keyboard: the typed-only marker /file checks (identity)
+        try:
+            slash_rv = handle_slash(agent, line, legacy)
+        finally:
+            agent._typed_line = None
+        if slash_rv == "exit":
+            return "exit"
+        _CHAT_SID[0] = agent.s.get("sid")  # /resume or /reset may have switched the conversation
+    elif ws_req:
+        # "set up the hunt workspace in Hunting on drive B": nothing the model can do moves the workspace,
+        # and the lead walked to B:\ five times instead (Windows drive, 2026-12-11)
+        agent.s["_typed"] = line
+        say_ws = __import__("gnoc_wspointer").save(ws_req, current=WS)
+        say((green("● ") if say_ws[0] else red("  ")) + say_ws[1])
+    elif intake_req:
+        intake_then_hunt(agent, intake_req)
+    elif ep_req:
+        # CHAT-INPUT HUNTING: the endpoint he named becomes an exact-host scope, then the line
+        # either starts the continuous hunt ("hunt <url>") or takes a normal turn with it.
+        endpoint_then_hunt(agent, ep_req)
+    elif auto_hunt_request(line):
+        prog, goal = auto_hunt_request(line)
+        agent.hunt(prog or agent.ctx.program, goal)
+    elif agent.s.get("plan_mode"):
+        _plan_request(agent, line)   # plan mode: propose first, GreyNOC decides, then implement
+    else:
+        agent.s["_typed"] = line      # HIS words this turn (the question gate tells them from gnoc's prompts)
+        import gnoc_notify
+        import time as _time
+        gnoc_notify.TURN_START[0] = _t0 = _time.time()
+        agent.turn(line)
+        with contextlib.suppress(Exception):   # a long answer while he looked away (Hermes review)
+            gnoc_notify.turn_done(_time.time() - _t0, _last_answer(agent))
+        gnoc_notify.TURN_START[0] = None
+        _goal_reenter(agent)   # F9: a goal turn killed by a transient lead error resumes instead of idling
+        goal_after_turn(agent, line)   # a live goal does not wait at the prompt after his message
+        with contextlib.suppress(Exception):
+            NEXT_SUGGESTION[0] = suggest_next_prompt(agent, _last_answer(agent))
+    _goal_reenter(agent)   # F9: a goal turn killed by a transient lead error resumes instead of idling
+    _failed = __import__("gnoc_repair").pending()
+    if _failed:   # the turn ended because a model's files are gone: offer them back before the prompt
+        _repair_offer("failed", _failed)
+    return None
 
 
 def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False, resume=None, plain=False,
@@ -1374,72 +1461,16 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                 continue
             line = (rest_before_file + " " if rest_before_file else "") \
                 + (pick if pick.startswith("@") else "@" + pick)
-        # scope files handed over with "intake / hunt": spotted on the line as typed, before @-mentions append
-        # the files' content to it
-        ws_req = None if line.startswith("/") else __import__("gnoc_wspointer").request(line)
-        intake_req = None if line.startswith("/") or ws_req else intake_request(line)
-        # an endpoint HE names in an order ("hunt https://host/path", a pasted raw request): spotted on
-        # the line as typed, before @-mentions append a file's content to it
-        ep_req = None if line.startswith("/") or ws_req or intake_req else endpoint_hunt_request(line)
-        # @-mentions attach file content to GreyNOC's own message; slash commands never get expanded.
-        if not line.startswith("/"):
-            line = expand_mentions(line)
         # Nothing a command does may kill the chat: a Ctrl-C that lands outside turn()'s own handler (the
         # ultra planner's first model call, /review, /report, /hf ...) comes back to the prompt, and any
         # other error is printed. Only q / Ctrl-D / Ctrl-C at the prompt itself end the session.
         try:
-            if line.startswith("/"):
-                # A Ctrl-C at the prompt or in a picker sets INTERRUPT and only agent.turn cleared it, so every
-                # later slash command's _parallel fetch returned nothing: /model's model_rows() came back empty
-                # and "/model nonexistent-model-xyz" became the lead (drive 2026-12-10). The Ctrl-C is spent once
-                # a new line is typed, exactly as a new turn treats it; per-work cancel events stay set (B-02).
-                INTERRUPT.clear()
-                agent._typed_line = line   # read from the keyboard: the typed-only marker /file checks (identity)
-                try:
-                    slash_rv = handle_slash(agent, line, legacy)
-                finally:
-                    agent._typed_line = None
-                if slash_rv == "exit":  # /exit: the same leave as q
-                    with contextlib.suppress(Exception):
-                        closing = goal_before_stop("leaving the chat")
-                        if closing:
-                            say(closing)
-                    break
-                _CHAT_SID[0] = agent.s.get("sid")  # /resume or /reset may have switched the conversation
-            elif ws_req:
-                # "set up the hunt workspace in Hunting on drive B": nothing the model can do moves the workspace,
-                # and the lead walked to B:\ five times instead (Windows drive, 2026-12-11)
-                agent.s["_typed"] = line
-                say_ws = __import__("gnoc_wspointer").save(ws_req, current=WS)
-                say((green("● ") if say_ws[0] else red("  ")) + say_ws[1])
-            elif intake_req:
-                intake_then_hunt(agent, intake_req)
-            elif ep_req:
-                # CHAT-INPUT HUNTING: the endpoint he named becomes an exact-host scope, then the line
-                # either starts the continuous hunt ("hunt <url>") or takes a normal turn with it.
-                endpoint_then_hunt(agent, ep_req)
-            elif auto_hunt_request(line):
-                prog, goal = auto_hunt_request(line)
-                agent.hunt(prog or agent.ctx.program, goal)
-            elif agent.s.get("plan_mode"):
-                _plan_request(agent, line)   # plan mode: propose first, GreyNOC decides, then implement
-            else:
-                agent.s["_typed"] = line      # HIS words this turn (the question gate tells them from gnoc's prompts)
-                import gnoc_notify
-                import time as _time
-                gnoc_notify.TURN_START[0] = _t0 = _time.time()
-                agent.turn(line)
-                with contextlib.suppress(Exception):   # a long answer while he looked away (Hermes review)
-                    gnoc_notify.turn_done(_time.time() - _t0, _last_answer(agent))
-                gnoc_notify.TURN_START[0] = None
-                _goal_reenter(agent)   # F9: a goal turn killed by a transient lead error resumes instead of idling
-                goal_after_turn(agent, line)   # a live goal does not wait at the prompt after his message
+            if handle_line(agent, line, legacy) == "exit":  # /exit: the same leave as q
                 with contextlib.suppress(Exception):
-                    NEXT_SUGGESTION[0] = suggest_next_prompt(agent, _last_answer(agent))
-            _goal_reenter(agent)   # F9: a goal turn killed by a transient lead error resumes instead of idling
-            _failed = __import__("gnoc_repair").pending()
-            if _failed:   # the turn ended because a model's files are gone: offer them back before the prompt
-                _repair_offer("failed", _failed)
+                    closing = goal_before_stop("leaving the chat")
+                    if closing:
+                        say(closing)
+                break
         except KeyboardInterrupt:
             INTERRUPT.set()
             SPIN.stop()

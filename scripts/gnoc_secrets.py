@@ -86,8 +86,54 @@ def register_extra(name, value):
         _EXTRA_VER[0] += 1
 
 
-# credential files OUTSIDE the store whose values are redacted too (QAQC r2: Claude Code's own login token)
-EXTRA_SECRET_FILES = tuple(os.path.expanduser(f) for f in ("~/.claude/.credentials.json",))
+def _gnoc_code_server_files():
+    """gnoc code's server.json, where its launch token lives (gnoccode/paths.py server_file: GNOC_CODE_HOME, else
+    gnoc-code under %LOCALAPPDATA% / XDG_DATA_HOME / ~/.local/share). The token signs in to gnoc code's local API,
+    which can switch a session to auto-accept and answer its approvals: a model that read it could approve its own
+    actions (2026-12-14). Only this one file: the rest of that folder holds each session's gnoc chat state, spill
+    files included, which the model must still read."""
+    bases = [os.environ.get("XDG_DATA_HOME") or "", os.environ.get("LOCALAPPDATA") or "",
+             os.path.expanduser("~/.local/share"), os.path.expanduser("~/AppData/Local"),
+             os.path.expanduser("~/Library/Application Support")]
+    out = [os.path.join(b, "gnoc-code", "server.json") for b in bases if b]
+    if os.environ.get("GNOC_CODE_HOME"):
+        out.insert(0, os.path.join(os.path.abspath(os.path.expanduser(os.environ["GNOC_CODE_HOME"])), "server.json"))
+    return tuple(dict.fromkeys(os.path.realpath(f) for f in out))
+
+
+GNOC_CODE_SERVER_FILES = _gnoc_code_server_files()
+
+
+def gnoc_code_ports():
+    """The ports a running gnoc code server listens on (read from its server.json by this code, never by a model)."""
+    import json
+    ports = set()
+    for f in GNOC_CODE_SERVER_FILES:
+        try:
+            with open(f, encoding="utf-8") as fh:
+                port = json.load(fh).get("port")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(port, int) and 0 < port < 65536:
+            ports.add(port)
+    return ports
+
+
+def reaches_gnoc_code(text):
+    """Does this command or URL talk to gnoc code's own API? Its write calls carry the X-Gnoc-Code header, and the
+    server listens on 127.0.0.1:<port>. A model that reached it with the launch token could switch its own session to
+    auto-accept or answer its own approvals, so nothing a model runs may talk to it (2026-12-14)."""
+    t = str(text or "")
+    if re.search(r"(?i)x-gnoc-code", t):
+        return True
+    for port in gnoc_code_ports():
+        if re.search(r"(?i)(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|::1)\]?:" + str(port) + r"(?!\d)", t):
+            return True
+    return False
+
+# credential files OUTSIDE the store whose values are redacted too (QAQC r2: Claude Code's own login token; gnoc
+# code's launch token)
+EXTRA_SECRET_FILES = tuple(os.path.expanduser(f) for f in ("~/.claude/.credentials.json",)) + GNOC_CODE_SERVER_FILES
 
 
 # folders in the store that hold a BROWSER, not credentials: a Chrome profile is thousands of cache, locale and
@@ -400,6 +446,8 @@ def is_secret_path(p):
     rp = os.path.realpath(os.path.expanduser(p or ""))
     if any(rp == d or rp.startswith(d + os.sep) for d in SECRET_DIRS):
         return True
+    if rp in GNOC_CODE_SERVER_FILES:   # gnoc code's launch token (see _gnoc_code_server_files)
+        return True
     if rp in SYSTEM_SECRET_FILES:   # password hashes: `sudo cat /etc/shadow` would put them in the model's context
         return True
     if SECRET_FILE.search(os.path.basename(rp)):
@@ -422,6 +470,8 @@ SHELL_SECRET = re.compile(r"(\.config/bb[^ /]*|bb-hun|secrets?\.env|\.env\b|\.to
                           # each confirmed ALLOWED on 2026-10-22): another coding agent's token, the Cloudflare
                           # tunnel cert, and the pm2 dump, which carries every process env var.
                           r"\.codex/|\.cloudflared/|\.pm2/dump|\.pm2/module_conf|\.config/gcloud/|"
+                          # gnoc code's launch token: it signs in to the API that answers approvals (2026-12-14)
+                          r"gnoc-code[/\\]+server\.json|"
                           r"\.azure/|\.terraform\.d/|\.netlify/|\.vercel/|\.config/op/|\.1password/|"
                           r"/proc/[^ ]*/env|\bps\s+(?:[a-zA-Z]*e[a-zA-Z]*)(?=\s|$)|\bps\b[^|;&\n]*\s-[a-zA-Z]*E|"
                           r"\b(?:declare|typeset)\s+-[a-zA-Z]*p|\bcompgen\s+-e|"
@@ -464,7 +514,7 @@ def shell_reads_secret(cmd, cwd=None):
     every path the command names after glob/quote/backslash/~ expansion: `cat ~/.config/[b]b-hunt/*.e*`,
     `cat ~/.s*h/id_ed25519` and `xxd ~/.a?s/credentials` named no store literally (QAQC r2)."""
     cmd = str(cmd or "")
-    if SHELL_SECRET.search(cmd):
+    if SHELL_SECRET.search(cmd) or reaches_gnoc_code(cmd):
         return True
     flat = re.sub(r"\\(.)", r"\1", cmd).replace('"', "").replace("'", "")
     # a function, never the path itself, as the replacement: on Windows the home folder is C:\Users\..., and as a

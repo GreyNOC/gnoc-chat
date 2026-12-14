@@ -5381,7 +5381,7 @@ class CommandSurface(unittest.TestCase):
         model_rows() came back empty and "/model nonexistent-model-xyz" became the lead."""
         import inspect
         import gnoc_core.cli as C
-        src = inspect.getsource(C.repl)
+        src = inspect.getsource(C.handle_line)
         i = src.index("slash_rv = handle_slash(agent, line, legacy)")
         self.assertIn("INTERRUPT.clear()", src[max(0, i - 900):i], "cleared right before the slash dispatch")
         self.addCleanup(G.INTERRUPT.clear)

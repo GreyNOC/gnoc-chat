@@ -37,7 +37,10 @@ except ImportError:                            # pragma: no cover
     _IMP = {}
 
 MAILTM = "https://api.mail.tm"
-ROOT = Path(__file__).resolve().parents[2]     # scripts/bbtools/ -> workspace root
+# scripts/bbtools/ -> the workspace root; the launcher sets GNOC_WORKSPACE when the installed code lives
+# outside the workspace (Windows install), so accounts land in targets/<handle>/accounts where the chat
+# looks for them and not in the program folder.
+ROOT = Path(os.environ.get("GNOC_WORKSPACE") or os.environ.get("WS") or Path(__file__).resolve().parents[2])
 
 
 def _ensure_bbtools_path():
@@ -78,8 +81,15 @@ def _retry(fn, tries=3, backoff=1.5):
 
 
 def _members(data):
-    # mail.tm answers a bare array for Accept: application/json, Hydra otherwise
-    return data if isinstance(data, list) else data.get("hydra:member", [])
+    # mail.tm answers a bare array for Accept: application/json, Hydra otherwise. A 429 or an empty
+    # body can decode as null/non-dict: return [] instead of dying on None.get (both accounts reported
+    # "NoneType object has no attribute 'get'" in the 2026-12-14 provision pair).
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        got = data.get("hydra:member")
+        return got if isinstance(got, list) else []
+    return []
 
 
 class TempInbox:
@@ -87,7 +97,9 @@ class TempInbox:
 
     def __init__(self, addr=None, prefix="dav"):
         doms = _retry(lambda: _members(_get(MAILTM + "/domains").json()))
-        dom = doms[0]["domain"]
+        dom = str(doms[0].get("domain") or "") if doms and isinstance(doms[0], dict) else ""
+        if not dom:
+            raise RuntimeError("mail.tm returned no domain (inbox service refused or rate-limited)")
         self.addr = addr or f"{prefix}{int(time.time())}{os.getpid() % 1000}@{dom}"
         self.password = "Prov!" + str(int(time.time()))
         _retry(lambda: _post(MAILTM + "/accounts",
@@ -107,10 +119,12 @@ class TempInbox:
         end = time.time() + timeout
         while time.time() < end:
             for m in self.messages():
-                if m["id"] in self._seen:
+                if not isinstance(m, dict) or not m.get("id") or m["id"] in self._seen:
                     continue
                 self._seen.add(m["id"])
-                yield _get(MAILTM + f"/messages/{m['id']}", headers=self.auth).json()
+                got = _get(MAILTM + f"/messages/{m['id']}", headers=self.auth).json()
+                if isinstance(got, dict):
+                    yield got
             time.sleep(interval)
 
     def wait_for(self, pred, timeout=150):
@@ -132,6 +146,8 @@ _LINK_RE = re.compile(r'https?://[^\s"\'<>)]+')
 
 
 def msg_body(msg):
+    if not isinstance(msg, dict):
+        return ""
     html = msg.get("html") or []
     # a provider can return a null HTML part - str-coerce and drop falsy so join never crashes
     joined = "\n".join(str(x) for x in html if x) if isinstance(html, list) else str(html)
@@ -300,7 +316,11 @@ _FORM_JS = r"""() => {
       : /turnstile|challenges\.cloudflare/i.test(h) ? 'turnstile'
       : /recaptcha|gstatic\.com\/recaptcha/i.test(h) ? 'recaptcha'
       : /arkose|funcaptcha/i.test(h) ? 'arkose' : null;
-  return {fields, submit: sub, captcha};
+  // A multi-step signup can open with a "Continue / Sign up / Get started" button and no inputs yet;
+  // that is not a dead landing page. action_btn is true when a form or such a button exists.
+  const action_btn = [...document.querySelectorAll('button,input[type=submit],[role=button]')].some(el =>
+      /sign|register|create|join|continue|next|submit|start/i.test((el.innerText || el.value || '').trim()));
+  return {fields, submit: sub, captcha, form: !!document.querySelector('form') || action_btn};
 }"""
 
 _PHONE_RE = re.compile(r"phone|mobile|\btel\b|whatsapp|sms", re.I)
@@ -389,6 +409,28 @@ def _submit(page, sel):
         return False
 
 
+def _form_probe(page):
+    """The page's form description, or None when the page did not yield a dict.
+
+    A page that navigated, closed or returned undefined made pg.evaluate() return None and the next
+    rec.get() died as "'NoneType' object has no attribute 'get'" - both provision pair attempts did that
+    on the 2026-12-14 transcript. Wait once, retry, then let the caller report no-form cleanly.
+    """
+    for attempt in range(2):
+        try:
+            rec = page.evaluate(_FORM_JS)
+        except Exception:
+            rec = None
+        if isinstance(rec, dict):
+            return rec
+        if attempt == 0:
+            try:
+                page.wait_for_timeout(1000)
+            except Exception:
+                return None
+    return None
+
+
 def _fill_steps(page, email, password, username, overrides=None, submit_sel=None,
                 max_steps=3, settle_ms=2000):
     """Fill + submit across up to max_steps wizard pages (a modern signup splits email -> details
@@ -397,15 +439,17 @@ def _fill_steps(page, email, password, username, overrides=None, submit_sel=None
     (proceed to verify) | 'needs-captcha' | 'needs-sms' if a wall appears on any step."""
     ov, attempted, steps = overrides or {}, set(), 0
     for step in range(max_steps):
-        try:
-            rec = page.evaluate(_FORM_JS)
-        except Exception:
-            page.wait_for_timeout(1000); rec = page.evaluate(_FORM_JS)
+        rec = _form_probe(page)
+        if rec is None:
+            return {"steps": steps, "status": "no-form", "captcha": None}
         if rec.get("captcha"):
             return {"steps": steps, "status": "needs-captcha", "captcha": rec["captcha"]}
-        plan, phone = _plan_fields(rec.get("fields", []), email, password, username)
+        fields = rec.get("fields") if isinstance(rec.get("fields"), list) else []
+        plan, phone = _plan_fields(fields, email, password, username)
         if phone:
             return {"steps": steps, "status": "needs-sms", "captcha": None}
+        if not plan and not rec.get("submit") and not rec.get("form") and not ov:
+            return {"steps": steps, "status": "no-form", "captcha": None}
         new = [(a, s, n, v) for (a, s, n, v) in plan if s not in attempted]
         if not new and step > 0:
             break                                              # no fresh field -> flow complete or stuck
@@ -460,29 +504,45 @@ def browser_register(signup_url, handle=None, tag=None, inbox=None, headless=Tru
             pg = ctx.new_page()
             clear_wall(pg, signup_url, scope_file=scope_file)
             pg.wait_for_timeout(settle_ms)                     # let a CSR form paint
-            try:
-                rec = pg.evaluate(_FORM_JS)
-            except Exception:
-                pg.wait_for_timeout(1000); rec = pg.evaluate(_FORM_JS)   # a late client redirect killed the ctx
-            out["fields"], out["captcha"] = rec.get("fields", []), rec.get("captcha")
+            rec = _form_probe(pg)
+            if rec is None:
+                out["status"] = "no-form"
+                out["note"] = (f"no signup form could be read at {signup_url} (the page navigated away, "
+                               "closed or returned no form); pass the actual signup page URL")
+                return out
+            fields = rec.get("fields") if isinstance(rec.get("fields"), list) else []
+            out["fields"], out["captcha"] = fields, rec.get("captcha")
             if rec.get("captcha"):
                 out["status"] = "needs-captcha"
                 out["note"] = f"captcha={rec['captcha']} on signup; solve in-browser if trivial, else NEEDS"
                 return out
-            _, phone_needed = _plan_fields(rec.get("fields", []), "placeholder", password, username)
+            plan0, phone_needed = _plan_fields(fields, "placeholder", password, username)
             if phone_needed:
                 out["status"] = "needs-sms"
                 out["note"] = "required phone/OTP field and no free temp-SMS -> NEEDS a number"
+                return out
+            if not plan0 and not rec.get("submit") and not rec.get("form") and not overrides:
+                # A landing/app page with no fillable form and no sign-up action is not a signup page.
+                # Submitting nothing and waiting 150 s for a verify email only burned the turn and
+                # returned a fake "submitted". A multi-step form's first "Continue" button sets form=true
+                # in _FORM_JS, so it is still driven.
+                out["status"] = "no-form"
+                out["note"] = (f"no signup form fields found at {signup_url}; pass the actual signup page URL "
+                               "(or provision action=simple / inbox + http_request)")
                 return out
             ib = inbox or TempInbox()                          # mint only once we know we can proceed
             out["email"], out["password"], out["username"] = ib.addr, password, username
             r = _fill_steps(pg, ib.addr, password, username, overrides=overrides,
                             submit_sel=submit_sel, max_steps=max_steps, settle_ms=settle_ms)
             out["steps"] = r["steps"]
-            if r["status"] in ("needs-captcha", "needs-sms"):  # a wall surfaced on a later wizard step
+            if r["status"]:                                    # a wall or no form surfaced on a later step
                 out["status"] = r["status"]
                 out["captcha"] = r.get("captcha") or out["captcha"]
-                out["note"] = f"mid-signup {r['status']} on step {r['steps'] + 1}"
+                if r["status"] == "no-form":
+                    out["note"] = (f"no signup form fields found at {signup_url}; pass the actual signup page "
+                                   "URL (or provision action=simple / inbox + http_request)")
+                else:
+                    out["note"] = f"mid-signup {r['status']} on step {r['steps'] + 1}"
                 return out
             if verify and verify != "none":
                 msg = ib.wait_for(lambda m: bool(links(m)) or bool(codes(m)), timeout=verify_timeout)

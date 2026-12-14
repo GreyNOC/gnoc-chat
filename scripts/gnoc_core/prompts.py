@@ -780,6 +780,12 @@ def _endpoint_block(ctx):
         return ""
     host = str(data.get("host") or "")
     seed = str(data.get("seed") or "")
+    no_ids = False
+    try:
+        import gnoc_ident
+        no_ids = not gnoc_ident.load(prog)
+    except Exception:  # noqa: BLE001 - the identity store is optional for the prompt
+        pass
     lines = [
         "",
         "ENDPOINT HUNT - the endpoint below is the one THE USER named, and it is the whole scope. There is no bug",
@@ -787,6 +793,9 @@ def _endpoint_block(ctx):
         "no policy page and no filing. Do not ask for any of those; the authorization is their instruction,",
         f"recorded verbatim in targets/{prog}/PROGRAM.md.",
         f"Pass program={prog!r} on every tool that takes a program (it is already the active program).",
+        ("NO RESEARCH ACCOUNTS ARE SAVED YET: do not pass identities= or as_identity= (A/B do not exist); omit "
+         "them so http_request and probe_matrix run their unauth arms. Provision only if the work truly needs "
+         "a logged-in account." if no_ids else ""),
         (f"IN SCOPE: {host}  - this EXACT host (they asked for the one host). Subdomains of it are NOT in scope, "
          "and no other asset is." if data.get("subdomains") == "exact" else
          f"IN SCOPE: {host}, and the subdomains of it that recon finds: recon(domain={host!r}) adds each one that "

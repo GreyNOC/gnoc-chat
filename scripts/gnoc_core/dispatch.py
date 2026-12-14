@@ -1255,10 +1255,10 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
     """Approve serially (prompts), then run the approved calls in parallel. Returns tool messages, exactly one
     per call in order, whatever happens: a call with no matching tool message corrupts the history."""
     (
-        DECISION_TOOLS, REPEAT_LIMIT, SPIN, T, _act_arg, _act_run, _activity, _advance_edit_epoch, _args, _brief,
+        DECISION_TOOLS, REPEAT_LIMIT, SPIN, T, WS, _act_arg, _act_run, _activity, _advance_edit_epoch, _args, _brief,
         _cap_turn_tools, _parallel, _plan_call, root_scope, _take_osc_note, _tool_limit, dim, green, re, say, show_result,
     ) = bind(
-        "DECISION_TOOLS", "REPEAT_LIMIT", "SPIN", "T", "_act_arg", "_act_run", "_activity", "_advance_edit_epoch",
+        "DECISION_TOOLS", "REPEAT_LIMIT", "SPIN", "T", "WS", "_act_arg", "_act_run", "_activity", "_advance_edit_epoch",
         "_args", "_brief", "_cap_turn_tools", "_parallel", "_plan_call", "root_scope", "_take_osc_note", "_tool_limit", "dim",
         "green", "re", "say", "show_result",
     )
@@ -1290,6 +1290,20 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
                     rewrites[-1] = f"[plugin {', '.join(p_by)} rewrote this call to {p_name}({_brief(p_args)})]"
                     if len(prefix) <= 2:
                         say(dim("  " + rewrites[-1]))
+                if isinstance(p_args, dict) and isinstance(p_args.get("program"), str):
+                    # The model abbreviates or names the host where the handle belongs ("endpoint" for
+                    # endpoint-chat.grey-noc.com). Resolve to an EXISTING handle before the tool uses the
+                    # name for its ledger/identity paths; its scope gate still checks the URL.
+                    try:
+                        import gnoc_endpoint
+                        _old = p_args["program"]
+                        _new = gnoc_endpoint.resolve_handle(_old, WS)
+                        if _new and _new != _old:
+                            p_args = dict(p_args, program=_new)
+                            _rn = f"program {_old!r} resolved to {_new!r}"
+                            rewrites[-1] = ((rewrites[-1] + " ") if rewrites[-1] else "") + f"[{_rn}]"
+                    except Exception:  # noqa: BLE001 - a resolver failure leaves the gate to refuse or run as before
+                        pass
                 plan.append(_plan_call(p_name, p_args, ctx, interactive, allowed, force_approval=force))
         except Exception as e:  # a policy check that raised on odd arguments: refuse this call, keep the turn
             plan.append((name, args, f"not run: checking {name} failed ({type(e).__name__}: {e})"))

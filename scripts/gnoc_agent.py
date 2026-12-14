@@ -2319,7 +2319,7 @@ from gnoc_core.cli import (  # noqa: E402,F401
     AGENT_HELP, HELP_SECTIONS, _HELP_SECTION_BY_KEY, _agent_help_blocks, _help_wrap, _help_block_lines, help_text,
     set_repo, launch_dir, _SYSTEM_ROOTS, _system_root, resolve_launch_root, copy_cmd,
     nth_answer, page_answer, note_program_source, attach_collab, program_origin, DEFENDER_USAGE, defender_cmd,
-    repl
+    repl, handle_line
 )
 last_answer = _last_answer   # one implementation (gnoc_core.intent); /copy and /page read it by this name
 # the /cd aliases: WS is the facade's, so this stays here (gnoc_core.cli binds it from the facade)

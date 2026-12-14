@@ -138,14 +138,28 @@ def _program_gate(program, url, leg=None, method="GET"):
     # round 19 calls trying to open its own file, every one refused OUT_OF_SCOPE. Loopback is allowed here and
     # nowhere else; a real target is never 127.0.0.1 (lib_scope refuses internal IPs for exactly that reason).
     if _LOOPBACK.match(str(url or "")):
+        try:
+            import gnoc_secrets
+            ours = gnoc_secrets.reaches_gnoc_code(url)
+        except Exception:  # noqa: BLE001 - the check cannot run: the loopback stays refused rather than open
+            ours = True
+        if ours:
+            # gnoc code's own API answers approvals and switches modes: a model that reached it could approve
+            # its own actions (2026-12-14). The rest of loopback stays open for the dev server.
+            return None, ("refused: that is gnoc code's own server on this machine. Its API changes approvals and "
+                          "modes, so no tool may call it.")
         return {"network_ok": True, "status": "loopback", "rate": 0}, None
     if not program:
         program = _endpoint_program(lib_scope.extract_host(url), WS)
     if program:
-        # A model often passes the TARGET where the handle belongs ("api.acme.test"). When that name is
-        # the exact host of an endpoint engagement it is the same scope, resolved the same way; a real
-        # programme's handle is left untouched (its slug names no engagement).
-        program = _endpoint_program(program, WS) or program
+        # A model often passes the TARGET where the handle belongs ("api.acme.test") or abbreviates the
+        # handle ("endpoint" for endpoint-chat.grey-noc.com). Resolve to an EXISTING targets/<handle>/SCOPE.txt
+        # (exact, endpoint host, or one unique separator-prefix); the URL is still gated by that handle.
+        try:
+            import gnoc_endpoint
+            program = gnoc_endpoint.resolve_handle(program, WS) or program
+        except Exception:  # noqa: BLE001 - no endpoint module: keep the gate as it was
+            program = _endpoint_program(program, WS) or program
     if not program:
         near = _endpoint_subdomain_refusal(lib_scope.extract_host(url), WS)
         if near:
@@ -153,7 +167,15 @@ def _program_gate(program, url, leg=None, method="GET"):
         return None, ("refused: no program named and none active: pass program=<handle>, call set_program first, "
                       "or name the endpoint itself (/endpoint https://host/path makes that exact host the scope)")
     if not valid_handle(program) or not os.path.isfile(os.path.join(WS, "targets", program, "SCOPE.txt")):
-        return None, f"refused: no targets/{program}/SCOPE.txt (pass a program handle that has been intaken)"
+        known = []
+        try:
+            tdir = os.path.join(WS, "targets")
+            known = sorted(e for e in os.listdir(tdir) if not e.startswith(("_", "."))
+                           and os.path.isfile(os.path.join(tdir, e, "SCOPE.txt")))[:8]
+        except OSError:
+            pass
+        hint = ("; known handles: " + ", ".join(known)) if known else ""
+        return None, f"refused: no targets/{program}/SCOPE.txt (pass a program handle that has been intaken{hint})"
     if not re.match(r"^https?://[^/\s]+", str(url or ""), re.I):
         hosts = ", ".join(gnoc_hunt.scope_hosts(program)[:6]) or "see SCOPE.txt"   # D72: bots sent '/web/v1/'
         return None, (f"bad arguments: url must be a full http(s) URL like https://host/path, got {str(url)[:80]!r}; "
@@ -965,25 +987,46 @@ def t_probe_matrix(ctx, url, program=None, method="GET", headers=None, body=None
                    allow_writes=False, hypothesis=None, thin=False):
     """Fire the variant matrix for one seam and return only what differs (gnoc_probe)."""
     (
-        _first_touch, _ghost_strict, _identity_arms, _identity_premise_refusal,
+        WS, _first_touch, _ghost_strict, _identity_arms, _identity_premise_refusal,
         _lead_probe_gate, _lead_probe_note, _lead_share_cap, _matrix_budget_left,
-        _matrix_wall, _program_gate, _send, contextlib, gnoc_hunt, gnoc_probe,
+        _matrix_wall, _program_gate, _send, contextlib, gnoc_hunt, gnoc_ident, gnoc_probe,
     ) = bind(
-        "_first_touch", "_ghost_strict", "_identity_arms", "_identity_premise_refusal",
+        "WS", "_first_touch", "_ghost_strict", "_identity_arms", "_identity_premise_refusal",
         "_lead_probe_gate", "_lead_probe_note", "_lead_share_cap", "_matrix_budget_left",
-        "_matrix_wall", "_program_gate", "_send", "contextlib", "gnoc_hunt", "gnoc_probe",
+        "_matrix_wall", "_program_gate", "_send", "contextlib", "gnoc_hunt", "gnoc_ident", "gnoc_probe",
     )
     program = program or ctx.program
+    try:
+        import gnoc_endpoint
+        program = gnoc_endpoint.resolve_handle(program, WS) or program
+    except Exception:  # noqa: BLE001 - no endpoint module: the gate below gives its usual answer
+        pass
     pol, err = _program_gate(program, url)
     if err:
         return err
     strict = _ghost_strict(ctx, program, url)
     if strict:
         return strict
+    id_note = ""
     try:
         named = _identity_arms(program, identities)
     except KeyError as e:
-        return str(e).strip("'\"") + " (identities action=list shows the saved names)"
+        # A fresh hunt has no accounts yet and a small lead often passes its remembered A/B arms anyway.
+        # The matrix always carries the unauth and junk-bearer arms; when NOTHING is saved there is no
+        # authed arm to lose, so run what can run and say so instead of refusing the same call until the
+        # loop breaker takes the tool away (the 2026-12-14 transcript stalled on "no saved identity A, B").
+        try:
+            have_any = bool(gnoc_ident.load(program))
+        except Exception:  # noqa: BLE001 - cannot tell: keep the strict refusal
+            have_any = True
+        if have_any or not identities:
+            return str(e).strip("'\"") + " (identities action=list shows the saved names)"
+        asked = identities if isinstance(identities, (list, tuple)) else [str(identities)]
+        named = {}
+        id_note = ("note: no research identities are saved for " + str(program) + " yet, so the requested "
+                   "identities (" + ", ".join(str(x) for x in asked)[:120] + ") were ignored; the matrix ran "
+                   "its unauth arms only. Call identities action=list, or provision action=pair, before asking "
+                   "for an authed arm.\n")
     needs_id = _identity_premise_refusal(program, gnoc_hunt.canonical_hyp_id(program, hypothesis) if hypothesis
                                          else None, headers if isinstance(headers, dict) else {}, named)   # F4
     if needs_id:
@@ -1035,7 +1078,7 @@ def t_probe_matrix(ctx, url, program=None, method="GET", headers=None, body=None
     if hyp_c and raws and _lead_share_cap() > 0:   # T1.4: with the cap on, a matrix's sends count toward the lead share
         with contextlib.suppress(Exception):
             thin_note += _lead_probe_note(ctx, program, hyp_c, len(raws))
-    return thin_note + _first_touch(ctx, program, url) + (table + f"\nbaseline raw={raws.get('baseline')}  control raw={raws.get('control:nonsense')}"
+    return id_note + thin_note + _first_touch(ctx, program, url) + (table + f"\nbaseline raw={raws.get('baseline')}  control raw={raws.get('control:nonsense')}"
             + (f"\ncounted {len(raws)} probes against {hypothesis}" if hypothesis else ""))
 
 

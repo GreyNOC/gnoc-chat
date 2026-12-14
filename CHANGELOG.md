@@ -5,6 +5,47 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### A refused-call loop ends instead of talking to switched-off tools
+
+- After a loop breaker switched the turn's tools off, the "it planned but did not act", "it ended on an action it
+  never took" and "same answer as last turn" nudges still told the model to make a tool call. A small lead answered by
+  writing the same `<tool_call>` as text for the rest of the turn (2026-12-14 hunt). Those nudges, and the plan,
+  verification, review and "make the next call" pushes, now require at least one live tool; when every tool is off the
+  answer stands with the refusal already recorded.
+- Three exact-repeat refusals switch off the tools that looped, not every tool in the turn: the full "futile turn"
+  shutdown waits for eight refused calls in all or for no live tool to remain. A hunt that wasted one probe on a
+  missing identity keeps `recon`, `hunt_brief` and the other tools available.
+
+### A fresh endpoint hunt works with no accounts and a natural order
+
+- "hello, please hunt chat.example.com", "hi, can you hunt chat.example.com?" and the same line with a greeting
+  before `probe`/`test` are now endpoint orders: the line starts the hunt for a bare host instead of reaching the
+  model as ordinary chat, where it called the local site tools. A question or mention with no request verb still
+  mints nothing.
+- `probe_matrix` with `identities=["A", "B"]` on a program that has no saved identities now runs its unauth arms and
+  says A/B were ignored, instead of refusing the same call until the loop breaker takes the tool away. A missing name
+  among identities that do exist is still refused. The endpoint prompt and hunt directive also say not to pass
+  `identities`/`as_identity` before an account is saved.
+- A unique abbreviated handle (`program="endpoint"` for `endpoint-chat.example.com`) resolves to the existing
+  handle before a tool uses it for its ledger, identity and scope paths; an ambiguous prefix is not guessed and the
+  gate names the real handles.
+- An endpoint engagement with no engine recon output gets its RECON phase even when an earlier chat left a model or
+  hypotheses behind, and a model-written `recon/INVENTORY.md` no longer counts as recon having run. That is what
+  adopts the subdomains recon finds.
+- `provision action=pair` reported both accounts as `NoneType` when the form probe returned nothing: the probe is
+  guarded, mail.tm's null payloads yield an empty list, and a landing/app page with no signup form returns
+  `status=no-form` with the next step instead of submitting nothing and waiting for a verification email. Accounts
+  also land under the configured `GNOC_WORKSPACE` when the installed scripts live elsewhere.
+
+### No tool can reach gnoc code's own API
+
+- gnoc code keeps its launch token in `server.json` in its data folder, and that token signs in to its local API,
+  which can switch a session to auto-accept and answer pending approvals. The file was not a secret path and loopback
+  HTTP was open to the model's tools, so a model could read the token and approve its own actions. The file is now a
+  secret path (read, grep and shell reads refuse it, and its token is redacted from tool output), and a shell
+  command or HTTP call aimed at gnoc code's port or carrying its `X-Gnoc-Code` header is refused. Other loopback
+  ports, a dev server for one, stay open.
+
 ### An endpoint hunt takes in the subdomains recon finds
 
 - "hunt chat.example.com", `/redteam <url>` and a `/mission` one-shot used to cover the one host they named and

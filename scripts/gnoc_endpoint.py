@@ -92,9 +92,18 @@ _URL = re.compile(r"https?://[^\s<>'\"`)\]]+", re.I)
 # scraped out of prose, because "acme.test" in a sentence is a mention, not an instruction.
 _HOSTISH = re.compile(r"(?<![\w@.-])((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24})"
                       r"(?::\d{1,5})?(/[^\s'\"`<>)\]]*)?")
-_ORDER = re.compile(r"(?i)^\s*(?:(?:ok(?:ay)?|cool|nice|great|thanks?|please|go|yes|now|then)[\s,.!;:-]+)*"
-                    r"(?:auto[- ]?hunt|live[- ]?hunt|hunt|probe|fuzz|attack|pentest|pen-test|test|check|scan|"
-                    r"recon|look\s+at|go\s+after|poke|assess|try)\b\s+(.+)$")
+# Natural lead-ins do not change the order: "hello, please hunt chat.example.com" is the same instruction
+# as "hunt chat.example.com" (the 2026-12-14 transcript became a general chat turn because the bare host
+# was only read after a line that STARTED with the verb). A question without a request verb still does not
+# match: "what does chat.example.com return?" has no verb in _ORDER_VERBS.
+_LEAD_IN = (r"(?:(?:hello|hi|hey|hiya|howdy|greetings|good\s+(?:morning|afternoon|evening)|"
+            r"ok(?:ay)?|cool|nice|great|thanks?(?:\s+you)?|please|pls|kindly|go|yes|now|then|"
+            r"can\s+you|could\s+you|would\s+you|will\s+you|i(?:'d| would)\s+like\s+you\s+to|"
+            r"i\s+want\s+you\s+to|let'?s|go\s+ahead\s+and|help\s+me)[\s,.!;:\-]+)*")
+_ORDER_VERBS = (r"(?:auto[- ]?hunt|live[- ]?hunt|hunt|probe|fuzz|attack|pentest|pen-test|test|check|scan|"
+                r"recon|look\s+at|go\s+after|poke|assess|try)")
+_ORDER = re.compile(r"(?i)^\s*" + _LEAD_IN + _ORDER_VERBS + r"\b\s+(.+)$")
+_LOOP_ORDER = re.compile(r"(?i)^\s*" + _LEAD_IN + r"(?:auto[- ]?hunt|live[- ]?hunt|hunt)\b")
 
 # A raw request pasted out of Burp / a proxy: the request line plus the Host header are enough.
 _RAW_REQ = re.compile(r"(?m)^\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)\s+HTTP/[\d.]+\s*$")
@@ -240,7 +249,10 @@ def endpoints(text: str, limit: int = MAX_URLS) -> list[dict]:
         if host:
             add(host, u, path)
     if not out:
-        m = _ORDER.match((text or "").strip())
+        probe = (text or "").strip()
+        if probe.endswith("?"):
+            probe = probe[:-1].rstrip()
+        m = _ORDER.match(probe)
         if m:
             for hm in _HOSTISH.finditer(m.group(1)):
                 host = hm.group(1).lower()
@@ -256,17 +268,25 @@ def is_hunt_order(text: str) -> bool:
     IDOR"), a line shaped as an order with a bare host ("probe host/login"), and a raw request
     pasted out of a proxy (request line + Host header) - that paste IS the instruction, even with
     no verb in front of it.
+
+    A natural lead-in ("hello, please hunt host") is part of the order, not a different sentence.
+    A trailing question mark is still a question unless the line itself is an order ("can you hunt
+    host?"), so "what does host return?" never mints scope.
     """
     line = (text or "").strip()
-    if not line or line.startswith("/") or "?" in line.rstrip()[-1:]:
+    if not line or line.startswith("/"):
         return False
-    if _NEGATED.search(line):
+    asked = line.endswith("?")
+    probe = line[:-1].rstrip() if asked else line
+    if _NEGATED.search(probe):
         return False
-    if not endpoints(line):
+    if not endpoints(probe):
         return False
-    if raw_request_endpoint(line):
+    if raw_request_endpoint(probe):
         return True
-    return bool(_HUNT_WORD.search(line[:120]) or _ORDER.match(line))
+    if asked:
+        return bool(_ORDER.match(probe))          # a polite question is an order only in an order's shape
+    return bool(_HUNT_WORD.search(probe[:120]) or _ORDER.match(probe))
 
 
 def wants_loop(text: str) -> bool:
@@ -278,12 +298,13 @@ def wants_loop(text: str) -> bool:
     setup would leave him to type /hunt. A plain "test this endpoint" still takes one turn.
     """
     line = (text or "").strip()
+    if line.endswith("?"):
+        line = line[:-1].rstrip()
     if is_promote_order(line) and re.search(r"(?i)\bhunt\b", line):
         return True
     if not _ORDER.match(line):
         return False
-    return bool(re.match(r"(?i)^\s*(?:(?:ok(?:ay)?|cool|nice|great|thanks?|please|go|yes|now|then)[\s,.!;:-]+)*"
-                         r"(?:auto[- ]?hunt|live[- ]?hunt|hunt)\b", line))
+    return bool(_LOOP_ORDER.match(line))
 
 
 def is_promote_order(text: str) -> bool:
@@ -449,6 +470,34 @@ def for_host(host: str, ws: str | None = None) -> str:
     return ""
 
 
+def resolve_handle(name: str, ws: str | None = None) -> str:
+    """The real target handle `name` means: an existing handle, an endpoint host, or a unique prefix alias.
+
+    A small lead passed program='endpoint' for endpoint-chat.grey-noc.com (the 2026-12-14 transcript).
+    This only ever resolves to an existing targets/<handle>/SCOPE.txt, and every caller still runs its URL
+    through that handle's own scope gate, so it cannot widen scope. Two handles sharing the prefix stay
+    ambiguous and return "" (the gate then names them).
+    """
+    ws = ws or WS
+    n = str(name or "").strip()
+    if not n:
+        return ""
+    try:
+        tdir = os.path.join(ws, "targets")
+        names = sorted(e for e in os.listdir(tdir) if not e.startswith(("_", "."))
+                       and os.path.isfile(os.path.join(tdir, e, SCOPE)))
+    except OSError:
+        names = []
+    if n in names:
+        return n
+    by_host = for_host(n, ws)
+    if by_host:
+        return by_host
+    nl = n.lower()
+    hits = [h for h in names if h.lower().startswith((nl + "-", nl + ".", nl + "_"))]
+    return hits[0] if len(hits) == 1 else ""
+
+
 def adopted_hosts(data: dict | None) -> list[str]:
     """The subdomains recon added to this engagement (none when it is kept to the one host or revoked)."""
     if not data or data.get("revoked") or data.get("subdomains") == "exact":
@@ -591,11 +640,15 @@ def adopt_subdomains(handle: str, names, ws: str | None = None, resolve=None) ->
             skipped[n] = f"an alias of {canon}, another party's host"
             continue
         added.append(n)
+    fresh = profile(handle, ws) or data        # re-read: another recon may have added rows meanwhile
+    at = _now()
+    # A recon that found no new subdomain still ran: the marker keeps an upgraded endpoint hunt from
+    # forcing the RECON phase on every later turn (and lets the first recon after upgrade run once even
+    # when an earlier version left recon files behind).
+    fresh["recon_at"] = at
     if added:
-        fresh = profile(handle, ws) or data        # re-read: another recon may have added rows meanwhile
         rows = [r for r in (fresh.get("adopted") or []) if isinstance(r, dict) and r.get("host")]
         known = {str(r["host"]).lower() for r in rows}
-        at = _now()
         rows += [{"host": n, "at": at, "via": "recon"} for n in added if n not in known]
         fresh["adopted"] = rows[:MAX_ADOPTED]
         fresh["updated"] = at
@@ -605,7 +658,8 @@ def adopt_subdomains(handle: str, names, ws: str | None = None, resolve=None) ->
                                                             str(consent.get("line") or ""),
                                                             str(consent.get("source") or "chat"),
                                                             adopted=fresh["adopted"]))
-        _atomic_write(os.path.join(pdir, META), json.dumps(fresh, indent=2, sort_keys=True) + "\n")
+    fresh.pop("program", None)
+    _atomic_write(os.path.join(pdir, META), json.dumps(fresh, indent=2, sort_keys=True) + "\n")
     return {"added": added, "kept": kept, "skipped": skipped, "reason": ""}
 
 
