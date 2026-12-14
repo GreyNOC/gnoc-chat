@@ -3900,7 +3900,12 @@ class Agent:
                 add=lambda kw: t_hunt_hypothesis(self.ctx, action="add", **kw),
                 # the engine's own probe tools: the inventory is facts on disk, not a prompt
                 sweep=lambda hosts: t_host_sweep(self.ctx, hosts, program=prog),
-                mine=lambda url: t_js_mine(self.ctx, url, program=prog))
+                mine=lambda url: t_js_mine(self.ctx, url, program=prog),
+                # an endpoint hunt grows into the subdomains of its host that recon finds (adopt_subdomains),
+                # before the sweep, so the one-shot covers them too; an intaken program's scope never changes
+                recon=((lambda: __import__("gnoc_agent").TOOLS["recon"][0](
+                    self.ctx, domain=str(gnoc_endpoint.profile(prog, WS).get("host")), program=prog))
+                    if gnoc_endpoint.adopts_subdomains(prog, WS) else None))
         finally:
             self.s["_hunting"] = False
         say(green("● ") + f"mission stopped: {res['stopped']}  ({res['rounds']} turn(s): "

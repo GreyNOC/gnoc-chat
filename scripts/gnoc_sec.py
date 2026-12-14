@@ -145,9 +145,12 @@ def sast_text(rows, notes, root, limit=60):
 
 # ---------------------------------------------------------------- recon (scope enforced in code)
 
-def recon(program, gate, domain, crawl=None, rps=5, timeout=900, ct=None):
+def recon(program, gate, domain, crawl=None, rps=5, timeout=900, ct=None, adopt=None):
     """Passive subdomains of `domain`, kept only where gate() allows, probed live with httpx at <= rps; optionally a
-    shallow katana crawl of ONE allowed URL. Everything is written under targets/<program>/recon/gnoc-<ts>/."""
+    shallow katana crawl of ONE allowed URL. Everything is written under targets/<program>/recon/gnoc-<ts>/.
+
+    adopt(names) -> text: an endpoint engagement's scope takes in the subdomains of its host that were found
+    (gnoc_endpoint.adopt_note), BEFORE the gate filters them, so they are probed in this same recon."""
     out = os.path.join(WS, "targets", program, "recon", f"gnoc-{_now()}")
     os.makedirs(out, exist_ok=True)
     pol, err = gate(f"https://{domain}/")
@@ -171,6 +174,13 @@ def recon(program, gate, domain, crawl=None, rps=5, timeout=900, ct=None):
         sources.append(f"ct logs {len(found)} ({', '.join(answered) or 'no log answered'})")
     except Exception as e:  # noqa: BLE001 - a dead log costs its names, not the recon
         sources.append(f"ct logs failed ({str(e)[:60]})")
+    if adopt:
+        try:
+            note = adopt(sorted(hosts))
+        except Exception as e:  # noqa: BLE001 - the scope stays as it was; recon goes on with it
+            note = f"scope: subdomains not added ({type(e).__name__}: {str(e)[:80]})"
+        if note:
+            summary.append(note)
     allowed = sorted(h for h in hosts if not gate(f"https://{h}/")[1])
     dropped = len(hosts) - len(allowed)
     with open(os.path.join(out, "subdomains-all.txt"), "w") as fh:

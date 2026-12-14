@@ -787,7 +787,14 @@ def _endpoint_block(ctx):
         "no policy page and no filing. Do not ask for any of those; the authorization is their instruction,",
         f"recorded verbatim in targets/{prog}/PROGRAM.md.",
         f"Pass program={prog!r} on every tool that takes a program (it is already the active program).",
-        f"IN SCOPE: {host}  - this EXACT host. Subdomains of it are NOT in scope, and no other asset is.",
+        (f"IN SCOPE: {host}  - this EXACT host (they asked for the one host). Subdomains of it are NOT in scope, "
+         "and no other asset is." if data.get("subdomains") == "exact" else
+         f"IN SCOPE: {host}, and the subdomains of it that recon finds: recon(domain={host!r}) adds each one that "
+         "passes the safety floor to this engagement's scope, and its answer names them"
+         + (f" (in scope now: {', '.join(gnoc_endpoint.adopted_hosts(data)[:12])}"
+            + (" ..." if len(gnoc_endpoint.adopted_hosts(data)) > 12 else "") + ")"
+            if gnoc_endpoint.adopted_hosts(data) else "")
+         + ". A subdomain recon has not found, a sibling, the parent domain and every other asset stay out."),
         f"START HERE: {seed}",
         "Work it like a hunt: a baseline request first, then the parameters, authz checks, state and",
         "replay shapes that fit this endpoint and this host. Every probe still goes through http_request",

@@ -9,7 +9,8 @@ URL typed in the chat was answered with "no program named and none active".
 
 This module turns the operator's own words into that missing scope, and nothing else:
 
-    targets/endpoint-<host>/SCOPE.txt      =<host>          (EXACT host, no subdomain, no other asset)
+    targets/endpoint-<host>/SCOPE.txt      =<host>          (the host itself; below it, one =<sub> row per
+                                                            subdomain that recon found and adopt_subdomains kept)
     targets/endpoint-<host>/PROGRAM.md     who authorized it, when, and the line verbatim
     targets/endpoint-<host>/ENDPOINT.json  the profile: host, seed URL, path, consent, history
 
@@ -20,7 +21,13 @@ limited and as auditable as a program hunt. What it does NOT do is widen anythin
   * only the operator can mint one: the callers are the chat's own input handling (a line the user typed,
     /endpoint, /hunt-endpoint, `gnoc chat --endpoint`, `gnoc code --endpoint`). It is not a model
     tool, and SCOPE.txt/ENDPOINT.json stay in _GATE_OWNED, so the agent cannot write its own scope.
-  * one exact host. `=host` means the host itself; subdomains are NOT in scope.
+  * one host, and the subdomains of it that RECON finds (adopt_subdomains, 2026-12-14). `=host` means the host
+    itself; a subdomain joins only as its own `=sub.host` row, only after recon saw it in the certificate logs or
+    subfinder, and only past the same floor as the host plus two more: it must resolve, to a public address,
+    under the engagement's own site (an alias of another party's host - a SaaS, a CDN, a hosting platform - is
+    not theirs to authorize). Never a sibling or the parent: "hunt chat.acme.test" can grow into
+    api.chat.acme.test, never into api.acme.test (they name acme.test for that). A line that says "exact host"
+    or "no subdomains" keeps the engagement to the one host.
   * the safety floor is unchanged and checked here too: internal / private / loopback addresses,
     IP literals, third-party platform hosts, public suffixes, placeholder domains, credentials in
     the URL and NOSCOPE.txt rows are refused before any file is written.
@@ -54,6 +61,12 @@ NOSCOPE = "NOSCOPE.txt"
 PROGRAM = "PROGRAM.md"
 
 MAX_URLS = 8            # one typed line never mints an unbounded arcade of engagements
+MAX_ADOPTED = 300       # subdomains recon may add to one engagement, in all
+ADOPT_DNS_S = 20.0      # the whole DNS check of one recon's names; a name not answered by then is not added
+# "hunt https://x exact host" / "only this host" / "no subdomains": the subdomains recon finds stay out
+_EXACT_ORDER = re.compile(r"(?i)\b(exact(?:ly)?(?:\s+(?:host|this\s+host|that\s+host))?\s+only|exact\s+host|"
+                          r"only\s+(?:this|that|the(?:\s+one)?)\s+host|no\s+sub-?domains?|"
+                          r"(?:without|not|excluding)\s+(?:its\s+|the\s+)?sub-?domains?)\b")
 HISTORY_MAX = 20        # consent lines kept per engagement
 # the folders an intaken program has, so a program MADE FROM AN ENDPOINT behaves like one everywhere
 # (recon writes here, the ledger and drafts live here, and the pickers/hunt phases expect them)
@@ -429,12 +442,199 @@ def for_host(host: str, ws: str | None = None) -> str:
     for data in all_profiles(ws):
         if not data.get("revoked") and str(data.get("host") or "").lower() == h:
             return str(data.get("program") or "")
+    for data in all_profiles(ws):
+        # a subdomain recon added is that engagement's host too: a call that names no program resolves to it
+        if not data.get("revoked") and h in adopted_hosts(data):
+            return str(data.get("program") or "")
     return ""
+
+
+def adopted_hosts(data: dict | None) -> list[str]:
+    """The subdomains recon added to this engagement (none when it is kept to the one host or revoked)."""
+    if not data or data.get("revoked") or data.get("subdomains") == "exact":
+        return []
+    return [str(r.get("host")).lower() for r in (data.get("adopted") or []) if isinstance(r, dict) and r.get("host")]
+
+
+def adopts_subdomains(handle: str, ws: str | None = None) -> bool:
+    """Does recon on this engagement add the subdomains it finds? Every endpoint-derived scope does, unless the
+    line that made it asked for the exact host only."""
+    data = profile(handle, ws)
+    return bool(data) and not data.get("revoked") and data.get("subdomains") != "exact"
+
+
+def _site(host: str) -> str:
+    """The registrable-ish site of a host: the last two labels, three under a two-label public suffix."""
+    parts = [p for p in (host or "").lower().rstrip(".").split(".") if p]
+    n = 3 if len(parts) >= 3 and ".".join(parts[-2:]) in _PUBLIC_SUFFIX_LOCAL else 2
+    return ".".join(parts[-n:])
+
+
+def _dns(names, timeout: float = ADOPT_DNS_S) -> dict:
+    """name -> (canonical name, [addresses]) for each name answered within `timeout` in all; a name that did not
+    resolve maps to None, and one not answered in time is left out."""
+    import concurrent.futures as cf
+    import socket
+    out: dict = {}
+    if not names:
+        return out
+
+    def one(n):
+        try:
+            canon, _aliases, ips = socket.gethostbyname_ex(n)
+            return n, (str(canon).lower().rstrip("."), list(ips))
+        except (OSError, UnicodeError):
+            return n, None
+    pool = cf.ThreadPoolExecutor(max_workers=min(16, len(names)))
+    try:
+        futs = [pool.submit(one, n) for n in names]
+        try:
+            for f in cf.as_completed(futs, timeout=timeout):
+                n, got = f.result()
+                out[n] = got
+        except cf.TimeoutError:
+            pass
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return out
+
+
+def _public(ip: str) -> bool:
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if getattr(a, "ipv4_mapped", None) is not None:
+        a = a.ipv4_mapped
+    return a.is_global
+
+
+def adopt_subdomains(handle: str, names, ws: str | None = None, resolve=None) -> dict:
+    """Add to this engagement's scope the SUBDOMAINS of its host among `names` (what recon found).
+
+    -> {"added": [...], "kept": n already in scope, "skipped": {name: why}, "reason": why nothing could be added}.
+    Each name must be a subdomain of the engagement's own host (not a sibling, not the parent), pass the same
+    floor the host passed (_host_floor), not be listed in NOSCOPE.txt, and resolve - within ADOPT_DNS_S, to public
+    addresses only, with any alias (CNAME) inside the engagement's own site: an alias of another party's host is a
+    SaaS or hosting platform's machine, not something the operator can authorize. Each one is written as its own
+    `=sub` row, so nothing below it comes along. Never for an intaken program (no profile), a revoked engagement,
+    or one the operator kept to the exact host. resolve(names) -> _dns's shape; injected by tests.
+    """
+    ws = ws or WS
+    data = profile(handle, ws)
+    if not data:
+        return {"added": [], "kept": 0, "skipped": {}, "reason": f"{handle} is not an endpoint engagement"}
+    if data.get("revoked"):
+        return {"added": [], "kept": 0, "skipped": {}, "reason": f"{handle} was revoked"}
+    if data.get("subdomains") == "exact":
+        return {"added": [], "kept": 0, "skipped": {},
+                "reason": f"{handle} was set up for the exact host only, so its subdomains stay out"}
+    host = str(data.get("host") or "").lower()
+    have = set(adopted_hosts(data))
+    pdir = _profile_dir(handle, ws)
+    noscope = os.path.join(pdir, NOSCOPE)
+    skipped: dict = {}
+    todo: list[str] = []
+    seen: set = set()
+    kept = 0
+    for raw in names or ():
+        n = str(raw or "").strip().lower().rstrip(".")
+        if n.startswith("*."):
+            n = n[2:]                       # a wildcard certificate names the zone, not a host: try the zone itself
+        if not n or n == host or n in seen:
+            continue
+        seen.add(n)
+        if n in have:
+            kept += 1
+            continue
+        if not n.endswith("." + host) or not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", n) \
+                or ".." in n or any(len(lbl) > 63 for lbl in n.split(".")):
+            if n.endswith("." + host):
+                skipped[n] = "not a valid host name"
+            continue                        # not below the host he named: never his to add, and not worth a line
+        why = _host_floor(n)
+        if why:
+            skipped[n] = why
+            continue
+        if os.path.isfile(noscope):
+            try:
+                from bbtools import lib_scope as _ls
+                if _ls.host_in_scope(n, noscope):
+                    skipped[n] = "listed in NOSCOPE.txt"
+                    continue
+            except Exception:  # noqa: BLE001 - NOSCOPE cannot be read: add nothing rather than guess
+                skipped[n] = "NOSCOPE.txt could not be checked"
+                continue
+        todo.append(n)
+    room = MAX_ADOPTED - len(have)
+    if len(todo) > room:
+        for n in todo[max(room, 0):]:
+            skipped[n] = f"this engagement already holds {MAX_ADOPTED} subdomains"
+        todo = todo[:max(room, 0)]
+    answers = (resolve or _dns)(todo) if todo else {}
+    site = _site(host)
+    added = []
+    for n in todo:
+        if n not in answers:
+            skipped[n] = "DNS did not answer in time"
+            continue
+        got = answers[n]
+        if not got:
+            skipped[n] = "does not resolve"
+            continue
+        canon, ips = got
+        if not ips or not all(_public(ip) for ip in ips):
+            skipped[n] = "resolves to an internal or non-public address"
+            continue
+        canon = str(canon or n).lower().rstrip(".")
+        if canon != n and not (canon == site or canon.endswith("." + site)):
+            skipped[n] = f"an alias of {canon}, another party's host"
+            continue
+        added.append(n)
+    if added:
+        fresh = profile(handle, ws) or data        # re-read: another recon may have added rows meanwhile
+        rows = [r for r in (fresh.get("adopted") or []) if isinstance(r, dict) and r.get("host")]
+        known = {str(r["host"]).lower() for r in rows}
+        at = _now()
+        rows += [{"host": n, "at": at, "via": "recon"} for n in added if n not in known]
+        fresh["adopted"] = rows[:MAX_ADOPTED]
+        fresh["updated"] = at
+        fresh.pop("program", None)
+        consent = fresh.get("consent") or {}
+        _atomic_write(os.path.join(pdir, SCOPE), _scope_txt(handle, host, str(fresh.get("seed") or ""),
+                                                            str(consent.get("line") or ""),
+                                                            str(consent.get("source") or "chat"),
+                                                            adopted=fresh["adopted"]))
+        _atomic_write(os.path.join(pdir, META), json.dumps(fresh, indent=2, sort_keys=True) + "\n")
+    return {"added": added, "kept": kept, "skipped": skipped, "reason": ""}
+
+
+def adopt_note(handle: str, names, ws: str | None = None, resolve=None) -> str:
+    """adopt_subdomains, said in the lines a recon result carries."""
+    got = adopt_subdomains(handle, names, ws, resolve=resolve)
+    if got["reason"]:
+        return f"scope: no subdomains added ({got['reason']})"
+    data = profile(handle, ws) or {}
+    host = data.get("host") or handle
+    lines = []
+    if got["added"]:
+        lines.append(f"scope: {len(got['added'])} subdomain(s) of {host} found by recon are now in scope for "
+                     f"{handle}: {', '.join(got['added'][:20])}" + (" ..." if len(got["added"]) > 20 else ""))
+    elif not got["kept"]:
+        lines.append(f"scope: recon found no new subdomain of {host} that could be added")
+    if got["kept"]:
+        lines.append(f"scope: {got['kept']} subdomain(s) found were already in scope")
+    if got["skipped"]:
+        lines.append(f"scope: {len(got['skipped'])} left out: " + "; ".join(
+            f"{n} ({why})" for n, why in list(got["skipped"].items())[:10])
+            + (" ..." if len(got["skipped"]) > 10 else "")
+            + " - name one yourself (/endpoint https://<host>/) if it is yours to test")
+    return "\n".join(lines)
 
 
 def scope_hosts(handle: str, ws: str | None = None) -> list[str]:
     data = profile(handle, ws)
-    return [str(data.get("host") or "")] if data and data.get("host") else []
+    return ([str(data.get("host") or "")] + adopted_hosts(data)) if data and data.get("host") else []
 
 
 def near_miss(host: str, ws: str | None = None) -> tuple[str, str]:
@@ -450,7 +650,7 @@ def near_miss(host: str, ws: str | None = None) -> tuple[str, str]:
         return "", ""
     for data in all_profiles(ws):
         eng = str(data.get("host") or "").lower()
-        if eng and not data.get("revoked") and h.endswith("." + eng):
+        if eng and not data.get("revoked") and h.endswith("." + eng) and h not in adopted_hosts(data):
             return str(data.get("program") or ""), eng
     return "", ""
 
@@ -485,11 +685,17 @@ def program_for_host(host: str, ws: str | None = None) -> str:
     return ""
 
 
-def _scope_txt(handle: str, host: str, seed: str, line: str, source: str) -> str:
-    return (f"# endpoint hunt {handle} - minted from an operator instruction ({source})\n"
-            f"# {_now()}: {str(line or '').strip()[:300]}\n"
-            f"# EXACT host only: this engagement covers {host} itself, not its subdomains and nothing else.\n"
-            f"={host}\n")
+def _scope_txt(handle: str, host: str, seed: str, line: str, source: str, adopted=()) -> str:
+    rows = [r for r in (adopted or ()) if isinstance(r, dict) and r.get("host")]
+    out = (f"# endpoint hunt {handle} - minted from an operator instruction ({source})\n"
+           f"# {_now()}: {str(line or '').strip()[:300]}\n"
+           f"# this engagement covers {host} itself, the subdomains of it listed below (each one found by recon\n"
+           f"# and checked: resolves publicly, under the same site, not another party's host) and nothing else.\n"
+           f"={host}\n")
+    if rows:
+        out += f"# {len(rows)} subdomain(s) of {host} found by recon:\n"
+        out += "".join(f"={r['host']}\n" for r in rows)
+    return out
 
 
 def _program_md(handle: str, host: str, seed: str, line: str, source: str, as_program: bool = False) -> str:
@@ -502,9 +708,11 @@ def _program_md(handle: str, host: str, seed: str, line: str, source: str, as_pr
             f"Seed endpoint: {seed}\n\n"
             f"The instruction as typed (verbatim):\n\n"
             f"> {str(line or '').strip()[:2000]}\n\n"
-            f"In scope: `{host}` only - one exact host. Subdomains of it are NOT in scope, and no other\n"
-            f"asset of any kind is. Every probe still goes through the normal gate, capture, rate and\n"
-            f"approval path (`http_request`, `probe_matrix`, `sweep`, `browser`).\n\n"
+            f"In scope: `{host}`, and each subdomain of it that recon finds (written to SCOPE.txt as its own\n"
+            f"row, after the same safety floor: it resolves publicly, under the same site, and is not another\n"
+            f"party's host). No sibling, no parent domain and no other asset of any kind is in scope. Every\n"
+            f"probe still goes through the normal gate, capture, rate and approval path (`http_request`,\n"
+            f"`probe_matrix`, `sweep`, `browser`).\n\n"
             f"Nothing is filed from here: this engagement has no bug bounty program behind it, so a\n"
             f"confirmed bug is written up for the operator by hand, not submitted to a platform.\n")
 
@@ -582,8 +790,12 @@ def authorize(url_or_line: str, line: str = "", source: str = "chat", ws: str | 
         "created": old.get("created") or consent["at"], "updated": consent["at"],
         "consent": consent, "history": history[-HISTORY_MAX:], "revoked": "",
         "as_program": bool(as_program or old.get("as_program")),
+        # his latest line decides: "exact host" keeps it to the one host, any other order lets recon add subdomains
+        "subdomains": "exact" if _EXACT_ORDER.search(consent["line"]) else "recon",
+        "adopted": [] if _EXACT_ORDER.search(consent["line"]) else list(old.get("adopted") or [])[:MAX_ADOPTED],
     }
-    _atomic_write(os.path.join(pdir, SCOPE), _scope_txt(handle, host, seed, line or url_or_line, source))
+    _atomic_write(os.path.join(pdir, SCOPE), _scope_txt(handle, host, seed, line or url_or_line, source,
+                                                        adopted=data["adopted"]))
     _atomic_write(os.path.join(pdir, PROGRAM), _program_md(handle, host, seed, line or url_or_line, source,
                                                            as_program=as_program))
     _atomic_write(os.path.join(pdir, META), json.dumps(data, indent=2, sort_keys=True) + "\n")
@@ -689,7 +901,10 @@ def summary(handle: str, ws: str | None = None) -> str:
     prog = "program made from an endpoint" if data.get("as_program") else "endpoint hunt"
     lines = [
         f"{prog} {handle}",
-        f"  host: {data.get('host')}  (EXACT host only - no subdomains, no other asset)",
+        f"  host: {data.get('host')}  " + (
+            "(EXACT host only - kept to the one host, no subdomains, no other asset)"
+            if data.get("subdomains") == "exact" else
+            f"(+ {len(adopted_hosts(data))} subdomain(s) recon found; recon(domain='{data.get('host')}') adds more)"),
         f"  seed: {data.get('seed')}",
         f"  authorized: {data.get('created')} from {(data.get('consent') or {}).get('source') or '?'}"
         f"  ({n} instruction(s) on record)",

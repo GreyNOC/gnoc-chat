@@ -242,7 +242,7 @@ def save_state(program, res):
 
 
 # ------------------------------------------------------------------ the deterministic inventory
-def inventory(program, seed="", say=None, sweep=None, mine=None, ctx=None):
+def inventory(program, seed="", say=None, sweep=None, mine=None, ctx=None, recon=None):
     """RECON + INVENTORY in code, before any model turn. Best effort, never raising.
 
     sweep(hosts)   -> the liveness text (t_host_sweep)
@@ -250,7 +250,16 @@ def inventory(program, seed="", say=None, sweep=None, mine=None, ctx=None):
     Both are injected so a test (and an offline chat) runs the same step without the network. The
     result is written to targets/<program>/recon/INVENTORY.md, which is what "inventory" means here:
     a file the next turn and the report both read.
+
+    recon()        -> the recon text (t_recon on an endpoint engagement's host): run FIRST, because on an endpoint
+                      hunt it adds the subdomains it finds to the scope, and the sweep below then covers them
     """
+    recon_text = ""
+    if recon:
+        try:
+            recon_text = str(recon() or "")
+        except Exception as e:  # noqa: BLE001
+            recon_text = f"(recon failed: {type(e).__name__}: {e})"
     hosts = _scope_hosts(program)
     routes, sweep_text, mine_text = [], "", ""
     if sweep and hosts:
@@ -273,6 +282,9 @@ def inventory(program, seed="", say=None, sweep=None, mine=None, ctx=None):
         "",
         f"## in scope ({len(hosts)})",
     ] + [f"- {h}" for h in hosts] or ["- none on disk"]
+    added = [ln for ln in recon_text.splitlines() if ln.startswith("scope:")]
+    if added:
+        lines += ["", "## scope from recon"] + ["- " + ln[len("scope:"):].strip() for ln in added]
     if sweep_text:
         lines += ["", "## liveness"] + ["- " + ln.strip() for ln in sweep_text.splitlines() if ln.strip()][:40]
     if routes:
@@ -292,6 +304,7 @@ def inventory(program, seed="", say=None, sweep=None, mine=None, ctx=None):
     if say:
         say(f"  inventory: {len(hosts)} in-scope host(s)"
             + (f", {len(routes)} route(s) from the seed's bundles" if routes else "")
+            + (" (recon ran first)" if recon_text else "")
             + (", sweep done" if sweep_text else ""))
     return {"hosts": hosts, "routes": routes, "sweep": sweep_text, "inventory": p}
 
@@ -573,7 +586,7 @@ def attack_pass(program, seed="", say=None, http=None, limit=6):
 
 # ------------------------------------------------------------------ the bounded run
 def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=time.sleep,
-        resume=False, sweep=None, mine=None, seed="", deep=False, build=None, http=None, add=None):
+        resume=False, sweep=None, mine=None, seed="", deep=False, build=None, http=None, add=None, recon=None):
     """Drive the bounded mission. Returns a dict; the only files it writes are report, state, draft.
 
     ctx     - the agent context (ctx.s["briefed"] is remembered, as /hunt does)
@@ -581,7 +594,7 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
     turn    - the model turn (prompt) -> answer text
     stop_file - a STOP marker: appearing mid-mission stops it, exactly as it stops a hunt
     resume  - continue the last mission instead of starting its budgets from zero
-    sweep/mine - the deterministic inventory steps (see inventory())
+    sweep/mine/recon - the deterministic inventory steps (see inventory())
     deep    - the one-shot that means it: bigger attack/hypothesis budgets (BUDGET_DEEP)
     build   - the report-draft builder (t_build_report); called when a hypothesis is PROVEN
     http    - one request through http_request (url, method) -> answer text; drives attack/OPTIONS
@@ -602,7 +615,7 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
         say(f"  resuming the mission on {program}: {rounds} turn(s) already spent "
             f"({', '.join(f'{k}×{v}' for k, v in used.items()) or 'none'})")
 
-    inv = inventory(program, seed=seed, say=say, sweep=sweep, mine=mine, ctx=ctx) if not resume or not prior else {"hosts": [], "routes": [], "sweep": ""}
+    inv = inventory(program, seed=seed, say=say, sweep=sweep, mine=mine, ctx=ctx, recon=recon) if not resume or not prior else {"hosts": [], "routes": [], "sweep": ""}
     moves = doctrine_moves(program, seed or (inv.get("routes") or [""])[0])
     # THE ATTACK PASS runs before the first turn: the engine GETs every untested route the inventory
     # named (through http_request, so gate/rate/capture are unchanged), and the model then reasons

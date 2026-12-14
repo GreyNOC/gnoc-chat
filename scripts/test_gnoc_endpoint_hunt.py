@@ -462,7 +462,9 @@ class Prompt(unittest.TestCase):
         self.assertIn(HOST, text)
         self.assertIn(URL, text)
         self.assertIn(HANDLE, text)
-        self.assertIn("EXACT host", text)
+        # 2026-12-14: the host, and the subdomains of it recon finds (test_gnoc_endpoint_subdomains_20261214)
+        self.assertIn("the subdomains of it that recon finds", text)
+        self.assertIn(f"recon(domain={HOST!r})", text)
         self.assertNotIn("ask for a bug-bounty program", text.lower())
 
     def test_block_states_the_point_and_shoot_posture(self):

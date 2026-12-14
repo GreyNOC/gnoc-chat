@@ -3125,13 +3125,26 @@ def _directive(program, goal="", briefed=False, peek=False):
                          "endpoint itself (status, headers, body, parameters), then js_mine on that page for "
                          f"the API routes its bundles name, then sweep(one path list) on {str((prof or {}).get('host') or '')} "
                          "for the routes the body and the bundles actually mention - all on this exact host")
+        # ... and its subdomains: recon on the engagement's host adds the ones it finds to the scope
+        # (gnoc_endpoint.adopt_subdomains), so a one-host hunt can move on to api.<host> once recon has seen it
+        sub_host = ""
+        try:
+            if prof and not apexes and _gnoc_endpoint.adopts_subdomains(program, WS):
+                sub_host = str(prof.get("host") or "")
+        except Exception:  # noqa: BLE001
+            sub_host = ""
+        if sub_host:
+            steps.append(f"({len(steps) + 1}) RECON: recon(domain='{sub_host}', program='{program}') once: the "
+                         f"subdomains of {sub_host} it finds in the certificate logs (and subfinder) are added to "
+                         f"this engagement's scope when they pass the safety floor, and its answer lists them")
         if apexes:
             steps.append(f"({len(steps) + 1}) RECON: " + ", ".join(f"recon(domain='{a}')" for a in apexes) + ", one call each: "
                          "passive names (certificate logs, subfinder when installed), filtered through the scope gate, "
                          f"written to targets/{program}/recon/")
         steps.append(f"({len(steps) + 1}) INVENTORY: host_sweep over the in-scope hosts "
                      + ("recon wrote (recon/gnoc-*/in-scope.txt, up to 40, most app-like names first: api, app, "
-                        "auth, account, admin, dev, staging)" if apexes else "of the program: " + ", ".join(exact[:12]))
+                        "auth, account, admin, dev, staging)" if apexes or sub_host
+                        else "of the program: " + ", ".join(exact[:12]))
                      + "; it says which are live and what they answer")
         steps.append(f"({len(steps) + 1}) write targets/{program}/recon/INVENTORY.md: one line per live host with "
                      "status, title or stack, and why it is worth a look; nothing else this turn")

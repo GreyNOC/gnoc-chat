@@ -113,6 +113,15 @@ def _endpoint_subdomain_refusal(host, ws):
         return ""
     if not handle:
         return ""
+    try:
+        grows = gnoc_endpoint.adopts_subdomains(handle, ws)
+    except Exception:  # noqa: BLE001
+        grows = False
+    if grows:
+        return (f"OUT_OF_SCOPE {host}: the endpoint hunt {handle} covers {eng} and the subdomains of it that recon "
+                f"found, and {host} is not one of them. recon(domain='{eng}', program='{handle}') adds the ones the "
+                f"certificate logs name; if {host} is authorized and recon does not find it, the user names it: "
+                f"/endpoint https://{host}/")
     return (f"OUT_OF_SCOPE {host}: the endpoint hunt {handle} covers {eng} EXACTLY - not its subdomains. "
             f"If {host} is authorized too, name it: /endpoint https://{host}/path")
 

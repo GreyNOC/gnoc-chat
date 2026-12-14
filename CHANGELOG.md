@@ -5,6 +5,20 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### An endpoint hunt takes in the subdomains recon finds
+
+- "hunt chat.example.com", `/redteam <url>` and a `/mission` one-shot used to cover the one host they named and
+  nothing else: recon found `api.chat.example.com` in the certificate logs, the scope gate dropped it, and the hunt
+  stopped at the first host. Now recon on an endpoint engagement adds each subdomain of the named host that it
+  finds, as its own exact row in the engagement's `SCOPE.txt` (recorded in `ENDPOINT.json`), and probes it in the
+  same recon. The hunt's recon phase asks for that recon, and a mission runs it before its inventory sweep.
+- Each name must be below the host that was named (never a sibling or the parent domain: name `example.com` to
+  cover its subdomains), pass the same floor the host did, not be listed in `NOSCOPE.txt`, and resolve to public
+  addresses only, with any alias inside the same site: a subdomain that is an alias of a SaaS, CDN or hosting
+  platform's host is left out, and recon's answer lists what was left out and why. Up to 300 per engagement.
+- An intaken program's scope never changes. A line that says "exact host", "only this host" or "no subdomains"
+  keeps the engagement to the one host, and saying so later takes the added subdomains back out.
+
 ### A trimmed test run still says what failed
 
 - To keep a long turn inside the model's window, older tool output is cut to its first lines. For a test run that

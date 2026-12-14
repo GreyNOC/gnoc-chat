@@ -44,9 +44,9 @@ def t_sast(ctx, path=".", scanners=None):
 
 def t_recon(ctx, domain, crawl=None, program=None):
     (
-        _program_gate, gnoc_sec, re, subprocess,
+        WS, _program_gate, gnoc_sec, re, subprocess,
     ) = bind(
-        "_program_gate", "gnoc_sec", "re", "subprocess",
+        "WS", "_program_gate", "gnoc_sec", "re", "subprocess",
     )
     program = program or ctx.program
     if not program:
@@ -57,8 +57,19 @@ def t_recon(ctx, domain, crawl=None, program=None):
         return "bad arguments: recon needs domain=<an in-scope domain like api.example.com>"
     if crawl and "://" not in str(crawl):
         crawl = "https://" + str(crawl).strip()
+    adopt = None
+    try:
+        import gnoc_endpoint
+        # program='chat.acme.test' (the target where the handle belongs) is that engagement, as the gate reads it
+        program = gnoc_endpoint.for_host(program, WS) or program
+        if gnoc_endpoint.adopts_subdomains(program, WS):
+            # an endpoint hunt (the host the user named): the subdomains of it recon finds join its scope, each
+            # past the engagement's own floor (gnoc_endpoint.adopt_subdomains). Never an intaken program's scope.
+            adopt = lambda names: gnoc_endpoint.adopt_note(program, names, WS)  # noqa: E731
+    except Exception:  # noqa: BLE001 - no endpoint module: recon keeps to the scope as it is
+        adopt = None
     try:  # subfinder / httpx / katana each run under gnoc_sec's 900s cap
-        return gnoc_sec.recon(program, lambda u: _program_gate(program, u), domain, crawl)
+        return gnoc_sec.recon(program, lambda u: _program_gate(program, u), domain, crawl, adopt=adopt)
     except subprocess.TimeoutExpired as e:
         return f"recon TIMED OUT after {e.timeout:.0f}s in {e.cmd[0] if e.cmd else 'a tool'}: re-run on a narrower domain"
 
