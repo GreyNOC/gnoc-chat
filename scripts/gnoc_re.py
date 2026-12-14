@@ -87,6 +87,11 @@ def identify(path, data=None):
         kind = "elf"
     elif data[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce"):
         kind = "macho"
+    elif data[:4] == b"\xca\xfe\xba\xbe":
+        # 0xcafebabe is BOTH a Java class and a Mach-O universal binary. Java's next fields are
+        # minor/major and a real major is 45..70; a fat header has a small nfat_arch there instead.
+        major = int.from_bytes(data[6:8], "big") if len(data) >= 8 else 0
+        kind = "java" if 40 <= major <= 100 else "machofat"
     elif data[:2] == b"PK":
         kind = "zip"
     elif data[:4] == b"%PDF":
@@ -321,7 +326,7 @@ def unpack_js(text):
                   r"\s*\.\s*split\s*\(\s*'\|'\s*\)", text or "", re.S)
     if not m:
         return ""
-    payload, _a, _c, words = m.group(1), m.group(2), m.group(3), m.group(4)
+    payload, words = m.group(1), m.group(4)
     table = words.split("|")
     try:
         packed = bytes(payload, "utf-8").decode("unicode_escape")
@@ -458,13 +463,15 @@ def dotnet(data):
 def java(data, path=None):
     """A .class constant pool, or a .jar's entries: class names, method names, string literals."""
     out = {"kind": "", "major": None, "class_names": [], "methods": [], "strings": [], "entries": []}
-    if data[:4] == b"PK":
+    if data[:2] == b"PK":          # a zip magic is TWO bytes: PK\x03\x04, so data[:4] == b"PK" was never true
         import zipfile
         from io import BytesIO
-        out["kind"] = "jar"
+        out["kind"] = "zip"       # only a package with class files (or a jar manifest) is a jar
         try:
             with zipfile.ZipFile(BytesIO(data)) as z:
                 out["entries"] = [i.filename for i in z.infolist()][:400]
+                if any(e.endswith(".class") or e == "META-INF/MANIFEST.MF" for e in out["entries"]):
+                    out["kind"] = "jar"
                 classes = [e for e in out["entries"] if e.endswith(".class")]
                 out["class_names"] = [c[:-6].replace("/", ".") for c in classes[:120]]
                 for name in classes[:6]:
@@ -779,7 +786,9 @@ def analyze(path, out_dir=None, yara_rules=None, disasm=True, dynamic=False):
         detail["java"] = jv
     if kind in ("zip", "ole"):
         vb = vba(data)
-        if vb.get("modules") or vb.get("note"):
+        # only a container that really carries a macro project earns a section: a plain jar or zip
+        # used to get an empty "## vba / no vbaProject.bin" block (measured 2026-12-13)
+        if vb.get("modules") or vb.get("source_entry") or vb.get("kind") == "ole":
             detail["vba"] = vb
     detail["capabilities"] = capabilities((detail.get("pe") or {}).get("imports") or [], text, kind)
     if disasm and kind == "pe":
@@ -889,7 +898,7 @@ def report_md(res):
     if y.get("ran"):
         L += ["", "## yara", "- matches: " + (", ".join(y.get("matches") or []) or "(none)")]
     elif y.get("note"):
-        L += ["", f"## yara", f"- {y['note']}"]
+        L += ["", "## yara", f"- {y['note']}"]
     L += ["", "## next", "- the sample is data: nothing here executes it, imports it or contacts an IOC.",
           "- if it came from a target, the capture it arrived in is the evidence; cite both.",
           ""]

@@ -127,7 +127,6 @@ def plan(entries):
 
 def run(entries, deep=False):
     """Mint each target, run a mission, score it. Caller has confirmed --yes."""
-    import gnoc_core.mission as mission  # noqa: E402
     import gnoc_endpoint  # noqa: E402
     from gnoc_agent import Agent  # noqa: E402
     rows = []

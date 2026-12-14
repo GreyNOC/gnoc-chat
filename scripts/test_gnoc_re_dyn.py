@@ -106,6 +106,29 @@ class Sandbox(unittest.TestCase):
         finally:
             D.runtime, D.images = old_rt, old_img
 
+    def test_a_short_image_name_resolves_to_the_local_tag(self):
+        cat = ["docker.io/searxng/searxng:latest", "localhost/greyeye:q"]
+        self.assertEqual(D.resolve_image("searxng/searxng:latest", cat), "docker.io/searxng/searxng:latest")
+        self.assertEqual(D.resolve_image("localhost/greyeye:q", cat), "localhost/greyeye:q")
+        self.assertEqual(D.resolve_image("ghost:1", cat), "")
+        old_rt, old_img, old_run = D.runtime, D.images, D.subprocess.run
+
+        class R:
+            returncode = 0
+            stdout = b"ok\n"
+            stderr = b""
+
+        D.runtime = lambda: ("docker", "")
+        D.images = lambda rt=None: cat
+        D.subprocess.run = lambda cmd, *a, **kw: R()
+        try:
+            res = D.sandbox(self.sample, image="searxng/searxng:latest", consent="fixture",
+                            out_dir=os.path.join(self.dir, "out2"))
+        finally:
+            D.runtime, D.images, D.subprocess.run = old_rt, old_img, old_run
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["image"], "docker.io/searxng/searxng:latest")
+
     def test_the_isolation_flags_are_all_there_and_the_sample_is_read_only(self):
         old_rt, old_img, old_run = D.runtime, D.images, D.subprocess.run
         calls = []
@@ -131,11 +154,13 @@ class Sandbox(unittest.TestCase):
         argv = res["argv"]
         joined = " ".join(argv)
         for flag in ("--network none", "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges",
-                     "--memory 256m", "--pids-limit 128", "--tmpfs /tmp:rw,noexec,nosuid,size=64m"):
+                     "--memory 256m", "--pids-limit 128", "--ipc none", "--ulimit nofile=1024:1024",
+                     "--tmpfs /tmp:rw,noexec,nosuid,size=64m"):
             self.assertIn(flag, joined, flag)
         self.assertIn(f"{self.sample}:/sample:ro", joined)
         self.assertIn(":/out:rw", joined)
-        self.assertEqual(argv[-2:], ["alpine:3.20", "/sample"])
+        self.assertEqual(argv[-1], "alpine:3.20")
+        self.assertIn("--entrypoint /sample", joined, "the image's ENTRYPOINT must not win")
         self.assertEqual(res["returncode"], 0)
         self.assertEqual(res["stdout"], "hello\n")
         self.assertTrue(calls)

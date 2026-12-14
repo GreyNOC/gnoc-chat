@@ -59,6 +59,24 @@ def images(rt=None):
     return names
 
 
+def resolve_image(image, catalog):
+    """The local image this name means, or "".
+
+    docker lists `docker.io/searxng/searxng:latest` while a person types `searxng/searxng:latest`;
+    refusing that read as "not on this machine" for an image that plainly was (measured 2026-12-13
+    on the first real sandbox run). A short name matches a local tag that ends with "/<name>".
+    """
+    name = str(image or "").strip()
+    if not name:
+        return ""
+    if name in catalog:
+        return name
+    for c in catalog:
+        if c.endswith("/" + name):
+            return c
+    return ""
+
+
 def _sandbox_argv(rt, image, sample, out_dir, timeout=60):
     """The isolation, spelled out. A test asserts every one of these flags is present."""
     return [
@@ -68,6 +86,8 @@ def _sandbox_argv(rt, image, sample, out_dir, timeout=60):
         "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
         "--memory", "256m", "--memory-swap", "256m",
         "--pids-limit", "128",
+        "--ipc", "none",                          # no shared memory with the host
+        "--ulimit", "nofile=1024:1024",
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges",
         "-w", "/out",
@@ -75,7 +95,11 @@ def _sandbox_argv(rt, image, sample, out_dir, timeout=60):
         "-e", "HOME=/out",
         "-v", f"{sample}:/sample:ro",
         "-v", f"{out_dir}:/out:rw",
-        image, "/sample",
+        # the SAMPLE must be the process: without this the image's own ENTRYPOINT runs and the
+        # argument is merely appended to it (measured 2026-12-13: searxng's entrypoint started
+        # instead of the fixture)
+        "--entrypoint", "/sample",
+        image,
     ]
 
 
@@ -101,9 +125,11 @@ def sandbox(path, image=None, consent="", timeout=60, out_dir=None, rt=None):
         return {"ok": False, "note": "refused: no image given and GNOC_SANDBOX_IMAGE is unset. Local "
                                      f"images: {', '.join(cat[:8]) or '(none)'} - nothing is pulled "
                                      "automatically"}
-    if image not in cat:
+    resolved = resolve_image(image, cat)
+    if not resolved:
         return {"ok": False, "note": f"refused: image {image!r} is not on this machine (no pulls). "
                                      f"Local images: {', '.join(cat[:8]) or '(none)'}"}
+    image = resolved
     out = os.path.abspath(out_dir or os.path.join(os.path.dirname(p), "sandbox-out"))
     os.makedirs(out, exist_ok=True)
     before = {f: os.path.getsize(os.path.join(out, f)) for f in os.listdir(out)

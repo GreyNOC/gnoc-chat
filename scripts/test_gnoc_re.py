@@ -225,6 +225,55 @@ class Unpack(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class IdentifyEdges(unittest.TestCase):
+    def test_a_class_file_is_java_not_data(self):
+        # magic only: the constant pool is parsed elsewhere, this is what kind= says
+        blob = b"\xca\xfe\xba\xbe" + b"\x00\x00\x00\x45" + b"\x00" * 40
+        d = tempfile.mkdtemp(prefix="gnoc-re-id-")
+        try:
+            p = os.path.join(d, "A.class")
+            with open(p, "wb") as fh:
+                fh.write(blob)
+            self.assertEqual(R.identify(p)["kind"], "java")
+            fat = b"\xca\xfe\xba\xbe" + b"\x00\x00\x00\x02" + b"\x00" * 40   # nfat_arch = 2
+            p2 = os.path.join(d, "fat.bin")
+            with open(p2, "wb") as fh:
+                fh.write(fat)
+            self.assertEqual(R.identify(p2)["kind"], "machofat")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_docm_is_not_reported_as_a_jar(self):
+        import zipfile
+        d = tempfile.mkdtemp(prefix="gnoc-re-docm2-")
+        try:
+            p = os.path.join(d, "m.docm")
+            with zipfile.ZipFile(p, "w") as z:
+                z.writestr("word/document.xml", "<doc/>")
+                z.writestr("word/vbaProject.bin", b"\xd0\xcf\x11\xe0" + b"\x00" * 32)
+            with open(p, "rb") as fh:
+                self.assertEqual(R.java(fh.read())["kind"], "zip")
+            res = R.analyze(p, disasm=False)
+            self.assertNotIn("java", res["detail"], "a docm is a zip, not a java archive")
+            self.assertIn("vba", res["detail"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_plain_jar_gets_no_vba_section(self):
+        import zipfile
+        d = tempfile.mkdtemp(prefix="gnoc-re-jar-")
+        try:
+            p = os.path.join(d, "app.jar")
+            with zipfile.ZipFile(p, "w") as z:
+                z.writestr("com/x/A.class", b"\xca\xfe\xba\xbe" + b"\x00" * 8)
+                z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
+            res = R.analyze(p, disasm=False)
+            self.assertNotIn("vba", res["detail"], "a jar is not a macro container")
+            self.assertEqual(res["detail"]["java"]["kind"], "jar")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 class DotNet(unittest.TestCase):
     def _managed(self, names):
         blob = b"".join(b"\x00" + n.encode() for n in names) + b"\x00"
@@ -301,7 +350,6 @@ class Vba(unittest.TestCase):
 
     def test_ovba_raw_chunks_roundtrip(self):
         plain = b"this is the project dir stream, plain and long enough to matter"
-        chunks = b""
         i = 0
         out = bytearray(b"\x01")
         while i < len(plain):
