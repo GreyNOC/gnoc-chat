@@ -41,7 +41,15 @@ def jl(p):
     return json.loads(rd(p))
 
 
-TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+def today():
+    """The UTC day the economy is writing into RIGHT NOW.
+
+    This used to be TODAY, computed once at import. A suite that crossed UTC midnight then wrote mint
+    rows stamped with the NEW day while the test filtered the old one, so the day's mint came out 0
+    and the bonus pool with it (measured 2026-12-13T00:0xZ on the release suite: two company tests
+    red in the whole run, green alone). Reading the clock at call time removes the race.
+    """
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
 class Base(unittest.TestCase):
@@ -170,7 +178,7 @@ class Bonus(Base):
         E.mint("dead-floor", "reflector", 5, "outcome:k1", "floor-met honest DEAD", settler=self.tok)
         t0 = E.balance(E.TREASURY)
         c = {}
-        b = C.bonus(c, day=TODAY)
+        b = C.bonus(c, day=today())
         self.assertEqual(b["minted"], 5005)
         self.assertEqual(b["pool"], 100)                            # int(5005 * 0.02)
         cats = {(p["category"], p["bot"]): p["amount"] for p in b["paid"]}
@@ -179,12 +187,12 @@ class Bonus(Base):
         self.assertEqual(E.balance(E.TREASURY), t0 - 99)
         self.assertIn("conservation OK", E.audit_text())
         self.assertTrue(E.verify_chain()[0])
-        again = C.bonus(c, day=TODAY)                               # once per day
+        again = C.bonus(c, day=today())                               # once per day
         self.assertEqual(again, b)
         self.assertEqual(E.balance(E.TREASURY), t0 - 99)
 
     def test_no_mint_no_pool(self):
-        b = C.bonus({}, day=TODAY)
+        b = C.bonus({}, day=today())
         self.assertEqual(b["pool"], 0)
         self.assertEqual(b["paid"], [])
 
@@ -432,7 +440,7 @@ class Retro(Base):
         self.touch(C.OUTCOMES, json.dumps({"ts": C._now(), "lane": "x", "target": "shopco", "vector": "v",
                                            "verdict": "DEAD", "probes": 40}) + "\n")
         path = C.retro({})
-        self.assertTrue(os.path.basename(path).startswith(f"RETRO-{TODAY}"))
+        self.assertTrue(os.path.basename(path).startswith(f"RETRO-{today()}"))
         text = rd(path)
         self.assertEqual(text.count("\n### P"), 3)
         self.assertEqual(text.count("Kill byte:"), 3)

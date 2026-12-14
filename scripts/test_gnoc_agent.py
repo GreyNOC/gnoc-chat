@@ -9575,7 +9575,11 @@ class DefendAndScanGate20261024(unittest.TestCase):
     # ---- the tool list has to FIT the host, or the fallback model overflows before it starts
     def test_the_whole_registry_does_not_fit_the_fallback_model(self):
         # a machine on a 16k window (`gnoc engine context 16k`); the local default became 32k on 2026-12-10
-        with unittest.mock.patch.dict(G.CTX, {"local": 16384}):
+        # _CTX_LIVE holds the window LEARNED from a real answer, and ctx_for() lets that win over the table
+        # by design - an earlier test in a full-file run had cached one, so the patch below never applied
+        # (found 2026-12-13). The premise is about the 16k FALLBACK, so the learned cache is cleared too.
+        with unittest.mock.patch.dict(G.CTX, {"local": 16384}), \
+                unittest.mock.patch.dict(G._CTX_LIVE, {}, clear=True):
             self._test_the_whole_registry_does_not_fit_the_fallback_model()
 
     def _test_the_whole_registry_does_not_fit_the_fallback_model(self):
@@ -10119,7 +10123,9 @@ class DefendAndScanGate20261024(unittest.TestCase):
 
     def test_a_long_hunt_still_fits_the_fallback_model(self):
         # a machine on a 16k window (`gnoc engine context 16k`); the local default became 32k on 2026-12-10
-        with unittest.mock.patch.dict(G.CTX, {"local": 16384}):
+        # (the learned-window cache must be empty too: see the note on the registry test above)
+        with unittest.mock.patch.dict(G.CTX, {"local": 16384}), \
+                unittest.mock.patch.dict(G._CTX_LIVE, {}, clear=True):
             self._test_a_long_hunt_still_fits_the_fallback_model()
 
     def _test_a_long_hunt_still_fits_the_fallback_model(self):
