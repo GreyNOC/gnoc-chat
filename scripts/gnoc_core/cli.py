@@ -65,6 +65,8 @@ dashboard; retest/retests schedule and close re-tests; rules lists the operator 
   /gpu1 <request>          ask the worker model on the second GPU directly (it answers, no tools); typed WHILE
                            it works it fires in the background and the lead keeps thinking, like /btw
   /skipperms [on|off]      this session: run writes/shell/non-GET HTTP without asking (commit, ship, scan still ask)
+  /persist [on|off]        persistent hunting: a hunt goes round after round (a report each round) until Stop
+  /rate [n|off] [program]  the program's request rate in requests per second (shown with no number; off = default)
   /notify [on|off|test]    a desktop notification when a long answer finishes or it waits for your yes
   /save [n] [path]         save a file this chat made where you choose (the system's Save As window)
   /files                   the files this chat made (written files and pictures), numbered
@@ -278,7 +280,7 @@ HELP_SECTIONS = (
      ("goal", "plan", "work", "tasks", "schedule", "init", "cd", "repo", "auto", "changes", "review", "undo", "bg",
       "hooks", "commands", "mcp")),
     ("HUNTING", "run and inspect a hunt; scope and evidence stay in code",
-     ("hunt", "endpoint", "bot", "stophunt", "resumehunt", "stop", "program", "brief", "ledger", "chains", "report",
+     ("hunt", "persist", "rate", "endpoint", "bot", "stophunt", "resumehunt", "stop", "program", "brief", "ledger", "chains", "report",
       "pay", "econ", "graph", "collab")),
     ("MODES & SAFETY", "choose the job, approvals and permissions",
      ("mode", "defender", "permissions", "approvals", "approve", "deny", "skipperms", "plain", "privacy", "sandbox")),
@@ -433,6 +435,31 @@ def intake_request(line):
     return gnoc_scope_import.request(line, gnoc_scope_import.default_dirs(root()))
 
 
+def public_program_then_hunt(agent, line):
+    """"hunt program-82" (or "intake program-82") when program-82 is not set up here: take its scope from HackerOne's public
+    program list, no token needed, make it the active program and, for "hunt", hunt it. A fresh install stopped at
+    "put your HackerOne token in secrets.env" with the scope in front of it (2026-12-14, two customers)."""
+    from gnoc_core import intent as _intent
+    import gnoc_scope_import
+    (WS, dim, green, red, say) = bind("WS", "dim", "green", "red", "say")
+    name = _intent.unknown_program_hunt(line) or _intent.public_intake_request(line)
+    hunt = bool(_intent.unknown_program_hunt(line))
+    say(dim(f"  {name} is not set up here: taking its scope from HackerOne's public program list (no token needed)"))
+    handle, report, ok = gnoc_scope_import.intake_public(WS, name)
+    if not ok:
+        say(red("  " + report.splitlines()[0]))
+        say(_intent.unknown_program_text(name))
+        return
+    for ln in report.splitlines():
+        say((green("● ") + ln) if ln.startswith("intaken") else dim("  " + ln))
+    if hunt:
+        agent.hunt(handle, "")
+    else:
+        from gnoc_tools.hunt import t_set_program
+        for ln in str(t_set_program(agent.ctx, handle)).splitlines()[:2]:
+            say(dim("  " + ln))
+
+
 def intake_then_hunt(agent, req):
     """The user handed over a program's scope files ("C:\\...\\scopes_for_x.csv C:\\...\\x.json please intake and begin
     hunting"): intake them, make the program active and, when the user said hunt, run the hunt loop, whose phases go
@@ -557,7 +584,9 @@ def endpoint_then_hunt(agent, req):
         # endless loop. A typed order does not turn /auto on ("on auto" does): reads, GETs and passive recon run
         # unattended, and a write to the target still asks.
         agent.mission(prog, line if len(line) < 400 else line[:400], deep=True)
-        say(dim("  /mission resume continues where it stopped; /hunt keeps hunting with no end"))
+        if not agent.s.get("persist"):
+            say(dim("  /mission resume continues where it stopped; /persist on hunts round after round until you "
+                    "stop it"))
     else:
         agent.s["_typed"] = line
         agent.turn(line)
@@ -1130,6 +1159,10 @@ def handle_line(agent, line, legacy=None):
     elif auto_hunt_request(line):
         prog, goal = auto_hunt_request(line)
         agent.hunt(prog or agent.ctx.program, goal)
+    elif not line.startswith("/") and __import__("gnoc_core.intent", fromlist=["x"]).public_intake_request(line):
+        public_program_then_hunt(agent, line)
+    elif __import__("gnoc_core.intent", fromlist=["x"]).unknown_program_hunt(line):
+        public_program_then_hunt(agent, line)
     elif agent.s.get("plan_mode"):
         _plan_request(agent, line)   # plan mode: propose first, GreyNOC decides, then implement
     else:

@@ -81,6 +81,14 @@ _AUTO_ORDER = re.compile(r"(?i)\b(on\s+auto|auto[- ]?pilot|auto\s+mode|unattende
 # A line is an endpoint HUNT ORDER only when it both names an endpoint and says what to do with it.
 # "what does https://x/y return?" is a question, "the docs live at https://x" is a sentence: neither
 # mints scope. `gnoc chat --endpoint` / `/endpoint` bypass this and are explicit by construction.
+# How people say "hunt it" (2026-12-14: "red team", "look for bugs on", "find vulnerabilities in", "start hunting" all
+# fell through to a general turn, where a fresh install's model tried a HackerOne intake with no token and stopped).
+_HUNTISH = (r"(?:auto[- ]?hunt(?:ing)?|live[- ]?hunt(?:ing)?|bug[- ]?hunt(?:ing)?|hunt(?:ing)?|red[- ]?team(?:ing)?|"
+            r"(?:look|search|hunt)\s+for\s+(?:bugs|vulns?|vulnerabilit(?:y|ies)|security\s+(?:bugs|issues|holes))"
+            r"\s+(?:on|in|at|against|across)|find\s+(?:bugs|vulns?|vulnerabilit(?:y|ies)|security\s+(?:bugs|issues|"
+            r"holes))\s+(?:on|in|at|against|across))")
+# _HUNTISH is read only where the line STARTS with the order (_ORDER, _ASK_ORDER, _LOOP_ORDER): anywhere in a line,
+# "hunting season is over, see wiki.example.com" would mint a scope
 _HUNT_WORD = re.compile(r"(?i)(?<![\w-])(auto[- ]?hunt|live[- ]?hunt|hunt|probe|probes|probing|fuzz|"
                         r"attack|pentest|pen-test|test|testing|check|scan|recon|look\s+at|go\s+after|"
                         r"poke|assess|try)(?![\w-])")
@@ -99,15 +107,16 @@ _HOSTISH = re.compile(r"(?<![\w@.-])((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0
 _LEAD_IN = (r"(?:(?:hello|hi|hey|hiya|howdy|greetings|good\s+(?:morning|afternoon|evening)|"
             r"ok(?:ay)?|cool|nice|great|thanks?(?:\s+you)?|please|pls|kindly|go|yes|now|then|"
             r"can\s+you|could\s+you|would\s+you|will\s+you|i(?:'d| would)\s+like\s+you\s+to|"
-            r"i\s+want\s+you\s+to|let'?s|go\s+ahead\s+and|help\s+me)[\s,.!;:\-]+)*")
-_ORDER_VERBS = (r"(?:auto[- ]?hunt|live[- ]?hunt|hunt|probe|fuzz|attack|pentest|pen-test|test|check|scan|"
+            r"i\s+want\s+you\s+to|i\s+want\s+to|i(?:'d| would)\s+like\s+to|we\s+(?:want|need)\s+to|let'?s|"
+            r"go\s+ahead\s+and|help\s+me|start|begin)[\s,.!;:\-]+)*")
+_ORDER_VERBS = (r"(?:" + _HUNTISH + r"|auto[- ]?hunt|live[- ]?hunt|hunt|probe|fuzz|attack|pentest|pen-test|test|check|scan|"
                 r"recon|look\s+at|go\s+after|poke|assess|try)")
 _ORDER = re.compile(r"(?i)^\s*" + _LEAD_IN + _ORDER_VERBS + r"\b\s+(.+)$")
-_LOOP_ORDER = re.compile(r"(?i)^\s*" + _LEAD_IN + r"(?:auto[- ]?hunt|live[- ]?hunt|hunt)\b")
+_LOOP_ORDER = re.compile(r"(?i)^\s*" + _LEAD_IN + r"(?:" + _HUNTISH + r"|auto[- ]?hunt|live[- ]?hunt|hunt)\b")
 # A line that ends in "?" is an order only with a verb that can mean nothing but security testing. "can you check
 # whether shop.example is down?" or "could you look at shop.example?" is a question about a site, and minting an
 # authorized engagement from it would make a casual question the authorization (QAQC 2026-12-14).
-_ASK_ORDER = re.compile(r"(?i)^\s*" + _LEAD_IN + r"(?:auto[- ]?hunt|live[- ]?hunt|hunt|probe|fuzz|attack|pentest|"
+_ASK_ORDER = re.compile(r"(?i)^\s*" + _LEAD_IN + r"(?:" + _HUNTISH + r"|auto[- ]?hunt|live[- ]?hunt|hunt|probe|fuzz|attack|pentest|"
                         r"pen-test|scan|recon|go\s+after)\b\s+(.+)$")
 
 # A raw request pasted out of Burp / a proxy: the request line plus the Host header are enough.

@@ -1548,6 +1548,19 @@ def handle_slash(agent, line, legacy):
                                                 else "/privacy local-only is on (/privacy local-only off)")))
     elif cmd == "privacy":
         say(__import__("gnoc_privacy").command(rest))
+    elif cmd == "persist":  # persistent hunting: a mission goes round after round until it is stopped
+        if rest.strip().lower() in ("on", "off"):
+            agent.s["persist"] = rest.strip().lower() == "on"
+            agent.save()
+        elif rest.strip():
+            say(red("  usage: /persist on|off"))
+        say((T.blue("  persistent hunting: ON") if agent.s.get("persist") else dim("  persistent hunting: off"))
+            + dim("   on: a hunt goes round after round (a report each round) until Stop, 3 rounds with nothing new, "
+                  "or GNOC_PERSIST_MAX_TURNS turns; off: one bounded round"))
+    elif cmd == "rate":  # the request rate for a program: /rate [n|off] [program]
+        import gnoc_rate
+        say(gnoc_rate.command(rest, agent.ctx.program, agent.s))
+        agent.save()
     elif cmd == "skipperms":  # skip-permissions toggle for THIS session (launch flag: -s-p / --skip-permissions)
         if rest.strip().lower() in ("on", "off"):
             SKIP_PERMS[0] = rest.strip().lower() == "on"  # session-only by design: never persisted to disk

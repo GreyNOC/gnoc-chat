@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import time
 import sys
 import tempfile
 import os
@@ -241,10 +242,14 @@ def _extract_hits(js_text: str, source_label: str) -> tuple[list[dict], list[dic
 # Public API
 # ---------------------------------------------------------------------------
 
+MAX_BUNDLES = 60
+
+
 def jsintel(
     url_or_host: str,
     scope_file: str,
     session=None,
+    min_gap: float = 0.0,
 ) -> dict:
     """
     Scope-gate, fetch page + linked JS bundles, beautify/deobfuscate, extract
@@ -258,6 +263,8 @@ def jsintel(
         Path to SCOPE.txt for this program.
     session : optional
         A pre-built ScopedSession (lib_egress.make_session). Created internally if None.
+    min_gap : float
+        Seconds kept between two fetches (the program's rate: 1/rps). 0 = no pacing.
 
     Returns
     -------
@@ -298,7 +305,17 @@ def jsintel(
     bundles_seen: list[str] = []
     errors: list[str] = []
 
+    last = [0.0]
+
+    def _pace():
+        if min_gap > 0:
+            wait = last[0] + min_gap - time.time()
+            if wait > 0:
+                time.sleep(wait)
+            last[0] = time.time()
+
     def _fetch(url: str) -> Optional[str]:
+        _pace()
         try:
             r = session.get(url, timeout=15)
             if hasattr(r, "text"):
@@ -312,8 +329,11 @@ def jsintel(
     # Step 1: fetch the root page
     root_html = _fetch(url_or_host) or ""
 
-    # Step 2: discover JS bundle URLs from <script src>
+    # Step 2: discover JS bundle URLs from <script src>. A .js URL given directly IS the bundle: mine its text
+    # (before 2026-12-14 a script URL came back "bundles fetched: 0").
     js_urls = _extract_js_urls(root_html, url_or_host)
+    if urlparse(url_or_host).path.lower().endswith(".js") and root_html:
+        js_urls = [url_or_host] + [u for u in js_urls if u != url_or_host]
 
     # Step 3: scope-filter discovered bundle URLs; a listed asset host is read through an UNGATED session, GET only,
     # .js only (the gated session would refuse the host)
@@ -352,8 +372,29 @@ def jsintel(
         all_endpoints.extend(ep)
         all_sourcemaps.extend(sm)
 
-    # Step 5: fetch + analyse each in-scope (or listed-asset-host) JS bundle
-    for js_url in scoped_js_urls:
+    # Step 5: fetch + analyse each in-scope (or listed-asset-host) JS bundle. A same-host .js path that a page or a
+    # bundle NAMES (an inline loader's "/admin-agent.js", a chunk list) is a bundle too: it joins the queue. A site
+    # that loads its scripts that way showed 63 script names and none of the API routes inside them (2026-12-14).
+    def _named_bundles(eps):
+        out = []
+        for ep in eps:
+            raw = str(ep.get("endpoint") or "")
+            path = raw.split("?", 1)[0].split("#", 1)[0]
+            if not path.lower().endswith(".js") or path.startswith("//"):
+                continue
+            u = urljoin(url_or_host, raw if raw.startswith(("/", "http")) else "/" + raw)
+            if urlparse(u).netloc.split(":")[0].lower() == host.lower() and u.split("?", 1)[0] not in seen_paths:
+                seen_paths.add(u.split("?", 1)[0])
+                out.append(u)
+        return out
+
+    seen_paths = {u.split("?", 1)[0] for u in scoped_js_urls}
+    if urlparse(url_or_host).path.lower().endswith(".js"):
+        seen_paths.add(url_or_host.split("?", 1)[0])
+    scoped_js_urls.extend(_named_bundles(all_endpoints))
+    queue = list(scoped_js_urls)
+    while queue and len(bundles_seen) < MAX_BUNDLES:
+        js_url = queue.pop(0)
         jh = urlparse(js_url).netloc.split(":")[0].lower()
         if asset_session is not None and jh in assets and not in_scope(jh, scope_file):
             try:
@@ -373,6 +414,7 @@ def jsintel(
         all_envvars.extend(e)
         all_endpoints.extend(ep)
         all_sourcemaps.extend(sm)
+        queue.extend(_named_bundles(ep))
 
     # Step 6: de-duplicate endpoints by (type, endpoint)
     seen_ep_keys: set[tuple] = set()

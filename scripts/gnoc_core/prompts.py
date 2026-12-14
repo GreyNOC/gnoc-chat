@@ -127,10 +127,7 @@ until you have read both and they actually conflict.
 Delegate bulk reading and probe series to the worker so your own context stays small; run several delegates in one
 turn when the sub-tasks are independent.
 
-WORKSPACE ({ws}): SPINE.md (the hunt loop and gates), CLAUDE.md (rules), HANDOFF-CURRENT.md (what is true now),
-Manual/MANUAL-INDEX.md (technique rules T-NN), {progdir} (SCOPE.txt, PROGRAM.md, TARGET-MODEL.md,
-hunts/, ACCOUNTS.md), reports/STATUS.md and reports/drafts/ (drafts), scripts/bbtools/ (helpers),
-past hunts via hunt_search. Those are REAL paths: never pass a <placeholder> to a tool or a bot.
+{workspace}
 
 THINK LIKE THE EXPERT YOU ARE: theorize from the target's TRUST MODEL, not from a checklist. For every surface ask
 what the developer trusted (well-formed, mine, parsed once, flag-set-first, field-present, parsers-agree,
@@ -193,8 +190,8 @@ read_file calls spends your entire step budget before you have anything to say. 
 files use ONE bash call (`cat a b c`, `head -40 dir/*/STATUS.md`, `grep -l`, `find`), then read_file only
 the one or two that matter. Measured 2026-10-25: a "read every STATUS.md under <dir>" task did not finish
 inside five minutes because it went file by file. Answer directly, no inner monologue. Probes only via http_request with the program named; tools enforce scope. If the task names a todo id, claim it with node action=todo_claim (worker=<the name the lead gave you>) before starting and node action=todo_heartbeat while working; node action=todo_release with error= if you cannot finish. Workspace: {ws}.
-Active program: {program}. Its material: {progdir}, reports/*/{program}/ and the shared docs (SPINE.md, Manual/,
-patterns/). Other programs' folders and hunt-archive/ hypotheses are a different target: do not read them.
+Active program: {program}. Its material: {progdir}, reports/*/{program}/ and the shared docs where this install has
+them (SPINE.md, Manual/, patterns/; a fresh install has none, and that is normal). Other programs' folders and hunt-archive/ hypotheses are a different target: do not read them.
 The hunt ledger (hypotheses, edges, chains) is read with hunt_brief and hunt_chains. Names like fan_out, delegate,
 hunt_edge or hunt_hypothesis in your task are the LEAD's tools, not files: never search the disk for them."""
 
@@ -338,7 +335,7 @@ THIS IS NOT A HUNT. No bug-bounty program, scope, hypothesis ledger or hunt doct
 until the user ORDERS a hunt ("hunt <program>", "continue the hunt", /hunt, /mode hunt); the chat switches itself over
 when the user does. Never start probing a target, pick a program, resume the hunt fleet or open a hunt lane on your own
 initiative. A question about security, a vulnerability class, a past report or how a hunt is going is a QUESTION:
-answer it (gnoc status, hunt_search, reports/STATUS.md and HANDOFF-CURRENT.md are there to read) and start nothing.
+answer it (gnoc status, hunt_search and reports/STATUS.md, where they exist, are there to read) and start nothing.
 
 QUESTIONS: answer directly, in the shape the question needs - one line for a quick fact, a careful explanation when
 the user asks how or why, code when the user wants code. Reach for a tool only when the answer depends on something you have not
@@ -762,6 +759,32 @@ def _collab_block(ctx):
     return "\n".join(lines) + "\n"
 
 
+_SHARED_DOCS = (("SPINE.md", "the hunt loop and gates"), ("CLAUDE.md", "rules"),
+                ("HANDOFF-CURRENT.md", "what is true now"), ("Manual/MANUAL-INDEX.md", "technique rules T-NN"))
+
+
+def workspace_text(ws, progdir):
+    """The WORKSPACE paragraph, naming only what is on disk. It used to name SPINE.md, CLAUDE.md, HANDOFF-CURRENT.md
+    and Manual/ as REAL paths on every install: on a fresh one none exist, and a customer's lead went looking for
+    them, called the install broken and hunted nothing (2026-12-14, DGX Spark)."""
+    have = [f"{n} ({why})" for n, why in _SHARED_DOCS if os.path.exists(os.path.join(ws, n))]
+    try:
+        programs = [e for e in os.listdir(os.path.join(ws, "targets")) if not e.startswith((".", "_"))]
+    except OSError:
+        programs = []
+    if not have and not programs:
+        return (f"WORKSPACE ({ws}): a fresh workspace - no programs and no shared docs yet. That is normal for a new "
+                "install, not a fault: do not go looking for docs that are not there. A hunt starts from the person's "
+                "order: \"hunt <host>\" makes the scope for exactly that host and hunts it (the harness does that in code, "
+                "before any turn); a program on HackerOne is set up with intake <program> once a token is in "
+                "secrets.env. With no scope, say which of the two the person should do; never send a request.")
+    parts = have + [f"{progdir} (SCOPE.txt, PROGRAM.md, TARGET-MODEL.md, hunts/, ACCOUNTS.md, where present)",
+                    "reports/STATUS.md and reports/drafts/ (drafts)", "scripts/bbtools/ (helpers)",
+                    "past hunts via hunt_search"]
+    return (f"WORKSPACE ({ws}): " + ", ".join(parts) + ". Those are REAL paths: never pass a <placeholder> to a "
+            "tool or a bot; a file not named here may not exist on this install.")
+
+
 def _endpoint_block(ctx):
     """The endpoint-hunt block: an endpoint THE USER named is the whole scope, and there is no program behind it.
 
@@ -961,6 +984,7 @@ def _system_core(ctx, query=""):
     progdir = os.path.join(WS, "targets", ctx.program) if ctx.program else "targets/<the program, once set>/"
     return SYSTEM.format(lead=f"{lead}@{lh}", worker=f"{worker}@{wh}", ws=WS, now=_prompt_day(_now()),
                          cwd=root(), gchat=GCHAT, notes=notes, progdir=progdir,
+                         workspace=workspace_text(WS, progdir),
                          program=ctx.program or "none (use set_program)", state=_short_state()) \
         + MEDIA_RULE + _mode_block(ctx, query) + _harness_note(ctx, query) + _collab_block(ctx) \
         + _endpoint_block(ctx) + _graph_block(ctx)

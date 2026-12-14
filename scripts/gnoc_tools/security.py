@@ -99,7 +99,8 @@ def t_js_mine(ctx, url, program=None):
     if err:
         return err
     try:  # 15s per bundle inside lib_jsintel; the whole page + bundles walk is capped here
-        text = _deadline(lambda: gnoc_sec.js_mine(url, os.path.join(WS, "targets", program, "SCOPE.txt")),
+        gap = 1.0 / max(float((pol or {}).get("rps") or 1.0), 0.1)   # the program's rate, as every _send keeps it
+        text = _deadline(lambda: gnoc_sec.js_mine(url, os.path.join(WS, "targets", program, "SCOPE.txt"), gap),
                          JS_MINE_DEADLINE_S, f"js_mine {url[:80]}")
         learned = _learn_paths(program, "", text or "")  # mined routes feed the ghost-path index (2026-10-23)
         _note_mined_host(program, url)   # D89: the directive lists the in-scope hosts not yet mined

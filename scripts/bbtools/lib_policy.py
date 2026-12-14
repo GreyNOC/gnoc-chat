@@ -22,6 +22,7 @@ CLI: --selfcheck (offline regex fixtures, incl. the three 2026-10-21 F1 misses),
 program, status, rps, header, evidence), or a program name. Stdlib only.
 """
 from __future__ import annotations
+import json
 import os
 import re
 import sys
@@ -413,7 +414,29 @@ def policy(program: str, root: str = WS_ROOT) -> dict:
             head = fh.read(2000)
     except OSError:
         head = ""
-    return evaluate(program, text, head, _overrides(program))
+    out = evaluate(program, text, head, _overrides(program))
+    return apply_user_rate(out, d)
+
+
+RATE_FILE = "RATE.json"
+OWN_RATE_MAX = 50.0
+
+
+def apply_user_rate(out: dict, program_dir: str) -> dict:
+    """The rate the person set with /rate (targets/<program>/RATE.json, {"rps": n}). On an endpoint engagement
+    (ENDPOINT.json: the person's own target) it is the rate, up to OWN_RATE_MAX. On an intaken program it can
+    only slow the hunt: the policy's own rate stays the ceiling."""
+    try:
+        with open(os.path.join(program_dir, RATE_FILE), encoding="utf-8") as fh:
+            want = float(json.load(fh).get("rps"))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return out
+    if not want > 0:
+        return out
+    own = os.path.isfile(os.path.join(program_dir, "ENDPOINT.json"))
+    rps = min(want, OWN_RATE_MAX) if own else min(want, float(out.get("rps") or 3.0))
+    out = dict(out, rps=round(max(0.05, rps), 3), rps_user=want)
+    return out
 
 
 def selfcheck() -> None:

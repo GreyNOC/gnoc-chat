@@ -718,6 +718,11 @@ def t_hunt_search(ctx, query):
     except subprocess.TimeoutExpired:  # hq search is bounded (<1 s typical, hq_search.py); 30 s means a locked/broken db
         return "hunt_search TIMED OUT after 30s: the hunt index may be locked mid-reindex; retry, or use fewer terms"
     text = _ANSI.sub("", r.stdout or r.stderr or f"(no results for {query!r}: try a host or one word)")
+    if "unable to open database file" in text or "no such table" in text:
+        # a fresh install has no hunt index yet: "Parse error: unable to open database file" read as a broken
+        # install, and a customer's lead reported the ledger "unreadable" instead of hunting (2026-12-14)
+        return (f"no results for {query!r}: this workspace has no past hunts indexed yet (a fresh install). That is "
+                "normal, not a fault; there is nothing to dedup against. Go on with the hunt.")
     missing = _unknown_programs(terms)
     ours, theirs = _hit_paths(text)
     if missing and not ours:

@@ -254,6 +254,10 @@ def intake(ws, files, program=""):
     if not csv_rows and not inc:
         return handle, "not run: no scope rows found in " + ", ".join(os.path.basename(f) for f in files) + (
             "\n" + "\n".join(notes) if notes else ""), False
+    return _write_intake(ws, handle, csv_rows, inc, exc, bad, sources, notes)
+
+
+def _write_intake(ws, handle, csv_rows, inc, exc, bad, sources, notes):
     text, summary = build_scope(handle, csv_rows, inc, exc, sources)
     tdir = os.path.join(ws, "targets", handle)
     for sub in SUBDIRS:
@@ -279,6 +283,115 @@ def intake(ws, files, program=""):
         rep.append("Burp rows not read as one host (check them by hand): " + "; ".join(bad[:8]))
     rep += notes
     return handle, "\n".join(rep), True
+
+
+# ---------------------------------------------------------------- intake with no token: HackerOne's public data
+# A fresh install has no HackerOne token, and "hunt program-82" ended there: the lead found the program's public scope
+# (*.app.example.com, in bounty) and could do nothing with it (2026-12-14, a customer's DGX Spark). HackerOne's public
+# program scopes are published daily (arkadiyt/bounty-targets-data); this takes one program's rows from it, through
+# the same build_scope rules as a downloaded export. Only a line the person typed calls it, never the model.
+PUBLIC_H1 = "https://raw.githubusercontent.com/arkadiyt/bounty-targets-data/main/data/hackerone_data.json"
+PUBLIC_MAX_AGE = 24 * 3600
+PUBLIC_MAX_BYTES = 96 * 1024 * 1024
+
+
+def _public_cache(ws):
+    return os.path.join(ws, ".cache", "bounty-targets", "hackerone_data.json")
+
+
+def _download(url):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "gnoc-chat"})
+    with urllib.request.urlopen(req, timeout=180) as r:
+        data = r.read(PUBLIC_MAX_BYTES + 1)
+    if len(data) > PUBLIC_MAX_BYTES:
+        raise ValueError("the public scope file is larger than expected")
+    return data
+
+
+def public_programs(ws, fetch=None):
+    """HackerOne's public programs (a list of dicts), from a cache under the workspace at most a day old."""
+    path = _public_cache(ws)
+    fresh = os.path.isfile(path) and time.time() - os.path.getmtime(path) < PUBLIC_MAX_AGE
+    if not fresh:
+        try:
+            raw = (fetch or _download)(PUBLIC_H1)
+            json.loads(raw)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".tmp", "wb") as fh:
+                fh.write(raw if isinstance(raw, bytes) else raw.encode())
+            os.replace(path + ".tmp", path)
+        except Exception:  # noqa: BLE001 - a stale cache is better than none; with none, the caller says why
+            if not os.path.isfile(path):
+                raise
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    return data if isinstance(data, list) else list(data.get("programs") or [])
+
+
+def _norm_name(s):
+    return re.sub(r"[^a-z0-9]", "", str(s or "").lower())
+
+
+def find_public(programs, name):
+    """The program whose handle is `name`, else the one whose name reads the same. None when neither."""
+    want = str(name or "").strip().lower()
+    for p in programs:
+        if str(p.get("handle") or "").lower() == want:
+            return p
+    n = _norm_name(want)
+    hits = [p for p in programs if n and _norm_name(p.get("name")) == n]
+    return hits[0] if len(hits) == 1 else None
+
+
+def intake_public(ws, program, fetch=None):
+    """Intake `program` from HackerOne's public scope data. Returns (handle, report text, ok)."""
+    name = str(program or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{1,80}", name) or ".." in name:
+        return "", f"not run: {program!r} is not a program handle", False
+    try:
+        if __import__("gnoc_privacy").local_only():
+            return "", ("not run: local-only is on, so the public scope list cannot be fetched (/privacy local-only "
+                        "off), or name a host instead: hunt <host>"), False
+    except Exception:  # noqa: BLE001 - no privacy module: nothing holds it
+        pass
+    try:
+        progs = public_programs(ws, fetch)
+    except Exception as e:  # noqa: BLE001
+        return "", (f"not run: HackerOne's public scope list could not be fetched ({type(e).__name__}). Name a host "
+                    "instead: hunt <host>"), False
+    p = find_public(progs, name)
+    if not p:
+        return "", (f"not run: no public HackerOne program named {program!r} (a private program is not in the public "
+                    "list: put a HackerOne token in secrets.env, or name a host: hunt <host>)"), False
+    handle = str(p.get("handle") or name).lower()
+    t = p.get("targets") or {}
+    rows = []
+    for a in t.get("in_scope") or []:
+        if isinstance(a, dict) and a.get("asset_identifier"):
+            rows.append({"type": str(a.get("asset_type") or "OTHER").upper(), "id": str(a["asset_identifier"]).strip(),
+                         "bounty": bool(a.get("eligible_for_bounty")),
+                         "submit": a.get("eligible_for_submission") is not False,
+                         "max": str(a.get("max_severity") or "?").lower(), "note": str(a.get("instruction") or "")})
+    exc = []
+    for a in t.get("out_of_scope") or []:
+        if isinstance(a, dict) and host_like(a.get("asset_type"), a.get("asset_identifier")):
+            h = re.sub(r"^https?://", "", str(a["asset_identifier"]).strip(), flags=re.I).split("/")[0].lower()
+            if h and h not in exc:
+                exc.append(h)
+    if not rows:
+        return handle, f"not run: the public list has no in-scope assets for {handle}", False
+    src = f"HackerOne's public scope list for {handle}, {time.strftime('%Y-%m-%d')}"
+    handle, report, ok = _write_intake(ws, handle, rows, [], exc, [], [src], [])
+    pmd = os.path.join(ws, "targets", handle, "PROGRAM.md")
+    try:
+        with open(pmd, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(f"\nProgram page: {p.get('url') or 'https://hackerone.com/' + handle}  (bounty: "
+                     f"{'yes' if p.get('offers_bounties') else 'no'}; submissions: {p.get('submission_state') or '?'})\n")
+    except OSError:
+        pass
+    return handle, report + (f"\nfrom HackerOne's public list: read the policy at "
+                             f"{p.get('url') or 'https://hackerone.com/' + handle} before the first request"), ok
 
 
 # ---------------------------------------------------------------- spotting an intake in a chat message

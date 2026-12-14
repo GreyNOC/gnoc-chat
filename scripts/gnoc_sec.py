@@ -227,9 +227,16 @@ def recon(program, gate, domain, crawl=None, rps=5, timeout=900, ct=None, adopt=
 
 # ---------------------------------------------------------------- JS mining
 
-def js_mine(url, scope_file):
+_STATIC = re.compile(r"\.(?:js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot)$", re.I)
+
+
+def js_mine(url, scope_file, min_gap=0.0):
+    """min_gap: seconds between two fetches (the program's rate, 1/rps)."""
     from bbtools import lib_jsintel
-    d = lib_jsintel.jsintel(url, scope_file)
+    d = lib_jsintel.jsintel(url, scope_file, min_gap=min_gap)
+    # the routes first, the script and asset names after: 40 rows of "/admin-x.js" hid every API route (2026-12-14)
+    d["endpoints"] = sorted(d.get("endpoints") or [], key=lambda r: bool(_STATIC.search(
+        str(r.get("endpoint") or "").split("?", 1)[0])))
     out = [f"bundles fetched: {len(d.get('bundles_seen', []))}"]
     for key, label in (("secrets", "SECRET CANDIDATES (unconfirmed: prove the key works against a vendor API)"),
                        ("sourcemaps", "SOURCE MAPS"), ("envvars", "CONFIG / ENV"), ("endpoints", "ENDPOINTS")):

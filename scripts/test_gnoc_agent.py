@@ -6036,7 +6036,7 @@ class GhostPathsAndIdentityGuard(unittest.TestCase):
         self.assertIn("/api/v2/orders/", [e["endpoint"] for e in d["endpoints"]])
         import gnoc_sec
         saved_j = J.jsintel
-        J.jsintel = lambda url, scope_file, session=None: d
+        J.jsintel = lambda url, scope_file, session=None, min_gap=0.0: d
         try:
             text = gnoc_sec.js_mine(f"https://{T}", scope)
         finally:

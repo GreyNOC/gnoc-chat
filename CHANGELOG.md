@@ -5,6 +5,37 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### A fresh install hunts; a hunt goes to the end; persistent hunting and a rate you set
+
+- **A fresh install hunts.** "red team <host>", "look for bugs on <host>", "find vulnerabilities in <host>", "start
+  hunting <host>" and "I want to hunt <host> (...)" now start the hunt for that host like "hunt <host>". Before, they
+  became a general turn: on a new install the model went looking for docs that only exist on a populated workspace,
+  tried a HackerOne intake with no token, and sent nothing. "hunt <program>" for a program that is not set up is
+  answered in code with the two ways in (name a host, or put a HackerOne token in secrets.env and intake it). The
+  prompt names only the workspace docs that exist, and an empty hunt index says "no past hunts yet", not
+  "Parse error: unable to open database file".
+- **No HackerOne token needed to hunt a program.** "hunt <program>" (or "intake <program>") for a public HackerOne
+  program that is not set up yet takes its scope from HackerOne's public program list (in scope, out of scope and
+  exclusions, cached for a day), makes it the active program and hunts it. The program's exclusions stay refused under
+  its wildcards. A private program still needs the token, or name a host: "hunt <host>".
+- **gnoc's own files are readable on an install, and searching the workspace is not a secret read.** On an install
+  `scripts/` and `docs/` link to the app, and read_file, list_dir and grep refused them as "outside the repo"; they
+  are readable now and stay read-only. `find`, `grep -r` and `ls -R` over the workspace were refused as credential
+  reads because the hunt's signing key has its folder there, even on installs with no key; now only a walk that
+  could reach a key that exists is refused, and `2>/dev/null` or a `;` chain no longer costs a name listing its pass.
+- **The hunt sees the site's real routes.** js_mine follows the scripts a page or a bundle names (an inline loader's
+  `/admin-x.js`, a chunk list), not only `<script src>` tags, and lists routes before script names; the mission's
+  inventory reads js_mine's rows (it read none of them, so its attack pass never fired). On one site: 2 bundles and 0
+  usable routes before, 33 bundles and 124 routes after. The route list goes to the first turn of every round.
+- **One empty answer no longer ends a mission**; three in a row end the round.
+- **Persistent hunting** (`/persist on`, or gnoc code's Persistent hunt switch): a hunt goes round after round, writing
+  HUNT-REPORT.md each round and firing the next untested routes, until Stop, three rounds that capture nothing new,
+  or GNOC_PERSIST_MAX_TURNS (400) turns. Switching it off mid-hunt ends the hunt after the current round.
+- **`/rate [n|off] [program]`**: the request rate, kept in targets/<program>/RATE.json and read on every request
+  (http_request, probe_matrix, sweep, host_sweep, js_mine's bundle fetches, race, recon's httpx). On your own site
+  (an endpoint engagement) the number is the rate, up to 50/s; on a bug bounty program it can only slow the hunt
+  below the program's own rate. Set before a hunt, it applies to the next one. js_mine now keeps the rate too.
+
 ### An out-of-scope refusal names the hosts that are in scope
 
 - `OUT_OF_SCOPE ... not-in-scope` now ends with the program's in-scope hosts and says not to call the refused host

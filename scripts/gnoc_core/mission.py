@@ -272,10 +272,9 @@ def inventory(program, seed="", say=None, sweep=None, mine=None, ctx=None, recon
             mine_text = str(mine(seed) or "")
         except Exception as e:  # noqa: BLE001
             mine_text = f"(js_mine failed: {type(e).__name__}: {e})"
-    for ln in mine_text.splitlines():
-        ln = ln.strip(" -*\t")
-        if re.match(r"^/[\w./{}:-]+$", ln) and ln not in routes:
-            routes.append(ln)
+    for r in mined_routes(mine_text):
+        if r not in routes:
+            routes.append(r)
     lines = [
         f"# inventory: {program}",
         f"# {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} (mission, no model involved)",
@@ -289,7 +288,7 @@ def inventory(program, seed="", say=None, sweep=None, mine=None, ctx=None, recon
         lines += ["", "## liveness"] + ["- " + ln.strip() for ln in sweep_text.splitlines() if ln.strip()][:40]
     if routes:
         lines += ["", f"## routes named by the seed's bundles ({len(routes)})"]
-        lines += [f"- {r}" for r in routes[:60]]
+        lines += [f"- {r}" for r in routes[:200]]
     elif mine_text:
         lines += ["", "## js_mine said"] + ["- " + ln.strip() for ln in mine_text.splitlines() if ln.strip()][:20]
     p = os.path.join(_targets(program), "recon", "INVENTORY.md")
@@ -307,6 +306,26 @@ def inventory(program, seed="", say=None, sweep=None, mine=None, ctx=None, recon
             + (" (recon ran first)" if recon_text else "")
             + (", sweep done" if sweep_text else ""))
     return {"hosts": hosts, "routes": routes, "sweep": sweep_text, "inventory": p}
+
+
+_STATIC_RE = re.compile(r"\.(?:js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|txt|json)$", re.I)
+
+
+def mined_routes(text):
+    """The routes js_mine named, API routes first. Its rows read "type=api_path endpoint=/api/x source=..."; the
+    inventory took only a line that was a bare path, so it never took one and the attack pass never fired
+    (2026-12-14, chat.example: 124 routes mined, 0 used). Script and asset names are not routes to attack; a
+    query or a template hole is cut off (/api/x?q= -> /api/x)."""
+    out = []
+    for ln in str(text or "").splitlines():
+        m = re.search(r"\bendpoint=(\S+)", ln)
+        raw = m.group(1) if m else ln.strip(" -*\t")
+        path = re.split(r"[?#]|\$\{", raw, maxsplit=1)[0]
+        if not re.match(r"^/[\w./{}:@~-]*$", path) or len(path) < 2 or _STATIC_RE.search(path):
+            continue
+        if path not in out:
+            out.append(path)
+    return sorted(out, key=lambda r: (0 if re.match(r"^/(?:api|v\d+|graphql|rest|auth|admin)\b", r) else 1))
 
 
 def route_coverage(program, ws=None):
@@ -585,8 +604,15 @@ def attack_pass(program, seed="", say=None, http=None, limit=6):
 
 
 # ------------------------------------------------------------------ the bounded run
+def _empty(ans):
+    """No answer, or gnoc's own line saying the model gave none (a copied earlier answer is one)."""
+    t = str(ans or "").strip()
+    return not t or t.startswith(("(gnoc: the model ", "(the model ended the turn without an answer"))
+
+
 def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=time.sleep,
-        resume=False, sweep=None, mine=None, seed="", deep=False, build=None, http=None, add=None, recon=None):
+        resume=False, sweep=None, mine=None, seed="", deep=False, build=None, http=None, add=None, recon=None,
+        persistent=False):
     """Drive the bounded mission. Returns a dict; the only files it writes are report, state, draft.
 
     ctx     - the agent context (ctx.s["briefed"] is remembered, as /hunt does)
@@ -596,6 +622,7 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
     resume  - continue the last mission instead of starting its budgets from zero
     sweep/mine/recon - the deterministic inventory steps (see inventory())
     deep    - the one-shot that means it: bigger attack/hypothesis budgets (BUDGET_DEEP)
+    persistent - round after round until Stop, the turn cap or three rounds with nothing new (see the loop)
     build   - the report-draft builder (t_build_report); called when a hypothesis is PROVEN
     http    - one request through http_request (url, method) -> answer text; drives attack/OPTIONS
     add     - the ledger's own hypothesis add (t_hunt_hypothesis action=add); used by synthesize()
@@ -622,10 +649,10 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
     # over the captures instead of spending a turn per route.
     attack = []
     if http and (not resume or not prior):
-        todo = untested_routes(program, limit=6 if deep else 3)
+        todo = untested_routes(program, limit=12 if deep else 3)
         if todo and say:
             say(f"  attack pass: {len(todo)} untested route(s) the inventory named")
-        attack = attack_pass(program, seed=seed, say=say, http=http, limit=6 if deep else 3)
+        attack = attack_pass(program, seed=seed, say=say, http=http, limit=12 if deep else 3)
     # SAFE method discovery: OPTIONS changes nothing and tells the mutation plan what is possible
     options = []
     if http and (not resume or not prior):
@@ -633,66 +660,116 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
     plan = mutation_plan(program) if http else []
     briefed = bool((state.get("briefed") or {}).get(program))
     stopped = "budget"
-    while rounds < max(1, int(max_turns or top)):
-        if stop_file and os.path.exists(stop_file):
-            stopped = "STOP"
+    # PERSISTENT: when a round's budget is spent the hunt does not end. Its report is written, the phase budgets
+    # start again, the engine fires its next untested routes, and the model takes the next round. It ends on Stop,
+    # on the turn cap (GNOC_PERSIST_MAX_TURNS, default 400) or after three rounds that captured nothing new.
+    persist_cap = max(1, int(os.environ.get("GNOC_PERSIST_MAX_TURNS") or 400))
+    # a callable is read at each round's end: gnoc code's switch turned off mid-hunt ends it after this round
+    _persist = persistent if callable(persistent) else (lambda: bool(persistent))
+    round_no, idle, empties = 1, 0, 0
+    mark = len(_capture_files(program) or [])
+    while True:
+        round_turns = 0
+        round_stop = "budget"
+        while round_turns < max(1, int(max_turns or top)):
+            if stop_file and os.path.exists(stop_file):
+                round_stop = "STOP"
+                break
+            prompt = gnoc_hunt.directive(program, goal, briefed=briefed)
+            phase = phase_of(prompt) or "PROBE"
+            if phase in _AFTER:
+                round_stop = f"{phase} (beyond a mission)"
+                break
+            if used.get(phase, 0) >= bud.get(phase, 2):
+                # the phase has spent its turns and the ledger still asks for it: the round is over
+                round_stop = f"{phase} budget"
+                break
+            used[phase] = used.get(phase, 0) + 1
+            if not order or order[-1] != phase:
+                order.append(phase)
+            if phase == "HYPOTHESIZE" and moves:
+                # the engine hands the model the doctrine moves for THIS target: a weak model still gets
+                # a concrete mandate instead of an empty "think of something" turn
+                prompt += ("\nENGINE-SEEDED DOCTRINE (use these, do not invent a parallel set):\n"
+                           + "\n".join("- " + m for m in moves) + "\n")
+            if (attack or options or plan or inv.get("routes")) and not used.get("_sweep_shown"):
+                # the routes and what the engine already fired go to the FIRST turn of a round, whatever its
+                # phase: a lead with no route list invented api.github.com and probed it (2026-12-14)
+                used["_sweep_shown"] = 1
+                if inv.get("routes"):
+                    prompt += ("\nROUTES THIS SITE'S OWN SCRIPTS NAME (the only paths worth probing; every other "
+                               "host is out of scope):\n" + "\n".join("- " + r for r in inv["routes"][:40]) + "\n")
+                if attack:
+                    prompt += ("\nENGINE SWEEP - the engine already fired these GETs (the answers are in the"
+                               " captures); read them, do not re-fire them:\n"
+                               + "\n".join(f"- {r}  {ans}" for r, ans in attack[:12]) + "\n")
+                if options:
+                    prompt += ("ENGINE OPTIONS - safe method discovery, already answered:\n"
+                               + "\n".join(f"- {r}  {ans}" for r, ans in options[:6]) + "\n")
+                if plan:
+                    prompt += ("MUTATION PLAN (engine-built; these are the writes worth trying, each one a"
+                               " probe through http_request so the approval path applies):\n"
+                               + "\n".join(plan[:6]) + "\n")
+            # ANALYSIS IN CODE, every turn: what the wire and the ledger actually contain (parameters,
+            # response keys, routes, hypothesis states), so the model reasons over facts, not memory
+            digest = evidence_digest(program, seed=seed)
+            if digest:
+                prompt += digest
+            say(f"  ▶ {phase}  (turn {used[phase]} of {bud.get(phase, 2)}"
+                + (f", round {round_no}" if round_no > 1 or _persist() else "") + ")")
+            try:
+                ans = str(turn(prompt) or "")
+            except KeyboardInterrupt:
+                # Ctrl-C inside a mission still produces the report: that is the whole point of "stop"
+                round_stop = "interrupted"
+                break
+            rounds += 1
+            round_turns += 1
+            briefed = True
+            if re.search(r"(?m)^\s*READY:", ans):
+                round_stop = "READY (draft written)"
+                break
+            if re.search(r"(?m)^\s*NEEDS:", ans):
+                round_stop = "NEEDS (waiting on him)"
+                break
+            if _empty(ans):
+                # one empty turn is a weak model's stumble, not the end of the hunt (it ended a mission after
+                # three turns, 2026-12-14): the next directive goes out; three in a row end the round
+                empties += 1
+                if empties >= 3:
+                    round_stop = "3 empty answers in a row"
+                    break
+                say("  ⎿  ✻ no answer this turn; going on with the next step")
+                continue
+            empties = 0
+            if rounds >= persist_cap and _persist():
+                break
+            sleep(0)
+        stopped = round_stop
+        if not _persist() or round_stop in ("STOP", "interrupted"):
             break
-        prompt = gnoc_hunt.directive(program, goal, briefed=briefed)
-        phase = phase_of(prompt) or "PROBE"
-        if phase in _AFTER:
-            stopped = f"{phase} (beyond a mission)"
+        if rounds >= persist_cap:
+            stopped = f"persistent turn cap ({persist_cap} turns)"
             break
-        if used.get(phase, 0) >= bud.get(phase, 2):
-            # the phase has spent its turns and the ledger still asks for it: the mission is over
-            stopped = f"{phase} budget"
+        now = len(_capture_files(program) or [])
+        idle = 0 if now > mark else idle + 1
+        mark = now
+        if idle >= 3:
+            stopped = "persistent: 3 rounds captured nothing new"
             break
-        used[phase] = used.get(phase, 0) + 1
-        if not order or order[-1] != phase:
-            order.append(phase)
-        if phase == "HYPOTHESIZE" and moves:
-            # the engine hands the model the doctrine moves for THIS target: a weak model still gets
-            # a concrete mandate instead of an empty "think of something" turn
-            prompt += ("\nENGINE-SEEDED DOCTRINE (use these, do not invent a parallel set):\n"
-                       + "\n".join("- " + m for m in moves) + "\n")
-        if phase == "PROBE" and (attack or options or plan) and not used.get("_sweep_shown"):
-            used["_sweep_shown"] = 1
-            if attack:
-                prompt += ("\nENGINE SWEEP - the engine already fired these GETs (the answers are in the"
-                           " captures); read them, do not re-fire them:\n"
-                           + "\n".join(f"- {r}  {ans}" for r, ans in attack[:8]) + "\n")
-            if options:
-                prompt += ("ENGINE OPTIONS - safe method discovery, already answered:\n"
-                           + "\n".join(f"- {r}  {ans}" for r, ans in options[:6]) + "\n")
-            if plan:
-                prompt += ("MUTATION PLAN (engine-built; these are the writes worth trying, each one a"
-                           " probe through http_request so the approval path applies):\n"
-                           + "\n".join(plan[:6]) + "\n")
-        # ANALYSIS IN CODE, every turn: what the wire and the ledger actually contain (parameters,
-        # response keys, routes, hypothesis states), so the model reasons over facts, not memory
-        digest = evidence_digest(program, seed=seed)
-        if digest:
-            prompt += digest
-        say(f"  ▶ {phase}  (turn {used[phase]} of {bud.get(phase, 2)})")
-        try:
-            ans = str(turn(prompt) or "")
-        except KeyboardInterrupt:
-            # Ctrl-C inside a mission still produces the report: that is the whole point of "stop"
-            stopped = "interrupted"
-            break
-        rounds += 1
-        briefed = True
-        if re.search(r"(?m)^\s*READY:", ans):
-            stopped = "READY (draft written)"
-            break
-        if re.search(r"(?m)^\s*NEEDS:", ans):
-            stopped = "NEEDS (waiting on him)"
-            break
-        if not ans.strip():
-            stopped = "empty answer"
-            break
-        sleep(0)
+        if round_stop.startswith("READY") and build:
+            auto_draft(program, say=say, build=build)
+        write_report(program, order, used, rounds, f"round {round_no} ended ({round_stop}); the hunt goes on",
+                     goal, inv=inv, moves=moves, attack=attack, options=options, plan=plan)
+        round_no += 1
+        say(f"  ↻ round {round_no - 1} done ({round_stop}); round {round_no}: the next untested routes")
+        used, empties = {}, 0
+        attack = attack_pass(program, seed=seed, say=say, http=http, limit=12) if http else []
+        plan = mutation_plan(program) if http else []
+        options = []
     state.setdefault("briefed", {})[program] = True
     res = {"phases": order, "turns": used, "rounds": rounds, "stopped": stopped, "deep": deep,
+           "persistent": _persist(), "round": round_no,
            "started": started, "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
            "goal": goal[:300], "inventory": inv, "moves": moves, "draft": "", "attack": attack,
            "options": options, "plan": plan, "synth": synthesize(program, seed, say=say, add=add,

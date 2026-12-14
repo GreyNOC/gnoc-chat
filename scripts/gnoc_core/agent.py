@@ -3939,7 +3939,7 @@ class Agent:
             self.s["_hunting"] = False   # a /work or team turn after the hunt gets its dev tools back uncapped
         say(dim(f"  {rounds} hunt turn(s)"))
 
-    def mission(self, program="", goal="", max_turns=None, resume=False, deep=False):
+    def mission(self, program="", goal="", max_turns=None, resume=False, deep=False, persistent=None):
         """A BOUNDED red-team run: recon, inventory, hypotheses, attack, STOP, report.
 
         `/hunt` never ends on its own; a mission does. It walks gnoc_hunt's own phase order with a
@@ -3973,14 +3973,21 @@ class Agent:
         seed = str((gnoc_endpoint.profile(prog, WS) or {}).get("seed") or "")
         say(dim(f"  mission {prog} ({kind}): recon → inventory → hypotheses → attack → stop → report"
                 + ("  (resuming)" if resume else "")))
+        with __import__("contextlib").suppress(Exception):   # /rate set before the hunt began applies to it
+            __import__("gnoc_rate").adopt(prog, self.s, WS)
+        # /persist on (or gnoc code's Persistent hunt switch): round after round until Stop
+        # (the setting itself is passed, read at each round's end, so switching it mid-hunt takes effect)
+        persistent = (lambda: bool(self.s.get("persist"))) if persistent is None else bool(persistent)
+        on = persistent() if callable(persistent) else persistent
         say(dim(f"  bounded: {max_turns or mission.cap(deep)} turns, {mission.budgets(deep)}"
-                + ("  (deep)" if deep else "")))
+                + ("  (deep)" if deep else "")
+                + ("  · persistent: round after round until you stop it (/persist off)" if on else "")))
         stop_f = os.path.join(WS, ".claude/state/hunt-loop/STOP")
         self.s["_hunting"] = True
         try:
             res = mission.run(
                 self.ctx, say, self.turn, prog, goal=goal, max_turns=max_turns or mission.cap(deep),
-                stop_file=stop_f, resume=resume, seed=seed, deep=deep,
+                stop_file=stop_f, resume=resume, seed=seed, deep=deep, persistent=persistent,
                 build=lambda slug: t_build_report(self.ctx, slug=slug),
                 # the engine's attack pass: GETs through the same gate/rate/capture a model probe gets
                 http=lambda url, method="GET": t_http_request(self.ctx, url, program=prog, method=method),

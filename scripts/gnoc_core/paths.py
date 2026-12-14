@@ -111,10 +111,29 @@ def _inside_ws(path):
         alt = os.path.realpath(os.path.join(STATE.ws, os.path.relpath(p, rt)))
         if os.path.exists(alt):
             p = alt
-    for r in _roots_real(root(), STATE.ws, DELIVERABLES):
+    for r in _roots_real(root(), STATE.ws, DELIVERABLES) + app_roots():
         if p == r or p.startswith(r + os.sep):
             return p
     return None
+
+
+def app_roots():
+    """The program's own files as an install links them into the workspace: ~/.gnoc/scripts and ~/.gnoc/docs are
+    links (junctions on Windows) to the installed app. Resolved, they left every root, so read_file, list_dir and grep
+    refused scripts/ as outside the repo and a customer's lead fell back to bash for gnoc's own helpers (2026-12-14).
+    They are readable; _write_refusal keeps them read-only (an update replaces them, and they hold gnoc's gates).
+    A real folder there (the operator's tree) is already inside the workspace and is not listed."""
+    out = []
+    for d in ("scripts", "docs"):
+        link = os.path.join(STATE.ws, d)
+        try:
+            if os.path.islink(link) or (hasattr(os.path, "isjunction") and os.path.isjunction(link)):
+                real = os.path.realpath(link)
+                if os.path.isdir(real) and real not in out:
+                    out.append(real)
+        except OSError:
+            pass
+    return out
 
 
 def _roots_real(*roots):
@@ -289,6 +308,9 @@ def _write_refusal(p, content=None, whole_file=False):
         # The protected-name regexes are written with "/". On Windows os.path.relpath returns "\", so every
         # check below silently missed and a write into .git/ or reports/submitted/ passed (QAQC 2026-12-11).
         return str(x).replace("\\", "/")
+    if any(p == a or p.startswith(a + os.sep) for a in app_roots()):
+        return ("refused: that is gnoc's own program file (scripts/ and docs/ link to the installed app): read it, but "
+                "write your own work under targets/<program>/ or reports/ instead; an update replaces these files")
     rels = []
     for base in (STATE.ws, os.path.realpath(root())):
         if p.startswith(base + os.sep):

@@ -1315,6 +1315,67 @@ _NOT_PROGRAM = {"for", "down", "the", "this", "that", "it", "them", "bugs", "bug
                 "more", "again", "around", "through", "with", "and", "a", "an", "all", "any", "me", "here", "there"}
 
 
+def unknown_program_hunt(line):
+    """'hunt program-82' when no program program-82 is set up here -> 'program-82', else None. A fresh install has none, and the
+    line became a model turn that tried a HackerOne intake with no token and stopped there (2026-12-14, a customer's
+    DGX Spark). It is answered in code instead, with the two ways forward. A sentence ('hunt for the bug that broke
+    the site') and a host ('hunt api.example.com', the endpoint path) are not names."""
+    (
+        _AUTO_HUNT, _BACKGROUND, _NOT_PROGRAM, resolve_program,
+    ) = bind(
+        "_AUTO_HUNT", "_BACKGROUND", "_NOT_PROGRAM", "resolve_program",
+    )
+    m = _AUTO_HUNT.match(line or "")
+    if not m or _BACKGROUND.search(line):
+        return None
+    words = m.group(1).strip().strip(".!?").split()
+    if words and words[0].lower() in ("on", "the", "program"):
+        words = words[1:]
+    if not words or len(words) > 2:
+        return None
+    name = words[0].lower().strip(",.")
+    if (name in _NOT_PROGRAM or "." in name or "/" in name or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{2,40}", name)
+            or (len(words) == 2 and words[1].lower() not in ("program", "bbp", "vdp"))):
+        return None
+    try:
+        if resolve_program(name):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    return name
+
+
+_PUBLIC_INTAKE = re.compile(r"^\s*(?:please\s+)?(?:intake|set\s*up|import)\s+(?:the\s+)?([a-z0-9][a-z0-9_-]{1,40})"
+                            r"(?:\s+(?:program|from\s+hackerone|from\s+h1|on\s+hackerone|on\s+h1))?\s*[.!]?\s*$", re.I)
+
+
+def public_intake_request(line):
+    """'intake program-82' typed, for a program not set up here -> 'program-82', else None. A file path, a host or a
+    program already on disk is not this (those have their own paths)."""
+    (resolve_program,) = bind("resolve_program")
+    m = _PUBLIC_INTAKE.match(line or "")
+    if not m:
+        return None
+    name = m.group(1).lower()
+    if name in ("it", "this", "that", "them", "scope", "the", "a", "my", "program", "files", "file"):
+        return None
+    try:
+        if resolve_program(name):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    return name
+
+
+def unknown_program_text(name):
+    return (f"  {name} could not be set up from the public list, so there is no scope to hunt yet. Two ways in:\n"
+            f"    1. name the host:   hunt console.{name}.example   (any in-scope host of the program; that makes the\n"
+            f"       scope for exactly that host from your order, and hunts it through to a report)\n"
+            f"    2. pull the program's scope from HackerOne: put HACKERONE_HANDLE and HACKERONE_API_TOKEN in\n"
+            f"       ~/.config/gnoc/secrets.env (chmod 600), then:   intake {name}\n"
+            f"  Only hunt hosts the program lists as in scope.")
+
+
 def auto_hunt_request(line):
     """'auto hunt gatewayco', 'live hunt meta oauth flows', 'hunt globex' -> (program or None, goal): the chat agent
     hunts it live itself (the /hunt loop with fan-out). 'auto hunt in the background' stays a request for the

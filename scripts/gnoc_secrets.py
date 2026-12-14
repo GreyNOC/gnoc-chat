@@ -499,6 +499,8 @@ def _names_only(flat):
     refused as a credential read because "*.json" could match credentials.json (defense drive 2026-11-22); a name
     listing opens no file. Paths inside a credential store are still refused by the path checks."""
     # (?:^|\s)-exec, not \b-exec: a space before "-" is no word boundary, so -exec ... {} + slipped through
+    # a redirect of errors or output to /dev/null opens nothing ("find / -name x 2>/dev/null | head", 2026-12-14)
+    flat = re.sub(r"\s\d?>>?\s*/dev/null\b|\s2>&1\b", " ", flat)
     if re.search(r"[;&`<>]|\$\(|(?:^|\s)-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls|printf|files0-from)\b|"
                  r"(?:^|\s)--files0-from\b", flat):
         return False
@@ -525,8 +527,14 @@ def shell_reads_secret(cmd, cwd=None):
         return True
     # a names/sizes listing (find/ls/tree/du into head/sort/...) opens no file: walking ~ is not reading ~/.ssh.
     # A credential directory NAMED in it is still refused by the path check below.
-    recursive = bool(re.search(r"(^|\s)-[a-zA-Z]*[rR][a-zA-Z]*\b|--recursive|\b(find|tar|rsync|zip|7z|du|tree)\b",
-                               flat)) and not _names_only(flat)
+    # per command of a chain: "cd ~/.gnoc && find / -name targets ...; echo x" lost the names-only pass for the
+    # ';', and the cd's path was then read as walked (a customer's fresh install, 2026-12-14)
+    rec_words = set()
+    for seg in re.split(r"&&|\|\||;|\n", flat):
+        if re.search(r"(^|\s)-[a-zA-Z]*[rR][a-zA-Z]*\b|--recursive|\b(find|tar|rsync|zip|7z|du|tree)\b", seg) \
+                and not _names_only(seg.strip()):
+            rec_words.update(re.findall(r"[^\s|;&<>()`]+", seg))
+    recursive = bool(rec_words)
     base = cwd or os.getcwd()
     for word in re.findall(r"[^\s|;&<>()`]+", flat):
         word = word.split("=", 1)[-1] if re.match(r"^-{1,2}[\w-]+=", word) else word
@@ -545,10 +553,14 @@ def shell_reads_secret(cmd, cwd=None):
                 return True
             with contextlib.suppress(Exception):
                 cands = glob.glob(full, recursive=False)[:200] or cands
+        walked = word in rec_words
         for c in cands:
             rp = os.path.realpath(c)
+            # walking a folder that HOLDS a secret place reads it, when the place exists: the oracle seal lives in
+            # the workspace, and every "grep -r x ." of a fresh install (no seal) was refused for it (2026-12-14)
             if is_secret_path(rp) or any(rp == d or rp.startswith(d + os.sep)
-                                         or (recursive and d.startswith(rp + os.sep))   # grep -r x ~/.config
+                                         or (walked and (d.startswith(rp.rstrip(os.sep) + os.sep))
+                                             and os.path.exists(d))   # grep -r x ~/.config
                                          for d in SECRET_DIRS + EXTRA_SECRET_FILES):
                 return True
     return False
