@@ -280,17 +280,18 @@ def wanted_tools(text, known):
     return [n for n in known if re.search(r"\b" + re.escape(n.lower()) + r"\b", low)]
 
 
-def turn_tools(small, direct, hunt=False, code=False, general=False, world=False):
+def turn_tools(small, direct, hunt=False, code=False, general=False, world=False, text=""):
     """The tool list for one turn. A greeting gets none; a world-knowledge question (is_general_question) gets
     only the web; a direct question gets everything except the tools
     that spawn bots, so it can still read a file or check a fact but cannot start a hunt; a hunt directive
     turn gets the hunting subset (HUNT_TOOLS); a turn in a code repo outside the hunt workspace gets CODE_TOOLS;
     a general-stance turn in the workspace gets everything but the hunt machinery (GENERAL_EXCLUDE)."""
     (
-        CODE_TOOLS, GENERAL_EXCLUDE, HUNT_TOOLS, MCP_DIRTY, TOOLS, _SPAWN_TOOLS, offline, os, register_mcp_tools,
+        CODE_TOOLS, GENERAL_EXCLUDE, HUNT_PHASE_TOOLS, HUNT_TOOLS, MCP_DIRTY, TOOLS, _SPAWN_TOOLS, offline, os,
+        register_mcp_tools,
     ) = bind(
-        "CODE_TOOLS", "GENERAL_EXCLUDE", "HUNT_TOOLS", "MCP_DIRTY", "TOOLS", "_SPAWN_TOOLS", "offline", "os",
-        "register_mcp_tools",
+        "CODE_TOOLS", "GENERAL_EXCLUDE", "HUNT_PHASE_TOOLS", "HUNT_TOOLS", "MCP_DIRTY", "TOOLS", "_SPAWN_TOOLS",
+        "offline", "os", "register_mcp_tools",
     )
     if MCP_DIRTY[0]:   # an mcp listing refreshed the cache last turn: swap the native tools in here, between turns
         MCP_DIRTY[0] = False
@@ -306,7 +307,13 @@ def turn_tools(small, direct, hunt=False, code=False, general=False, world=False
     trim = hunt and os.environ.get("GNOC_HUNT_TOOLS_ALL") != "1"
     ctrim = code and not hunt and os.environ.get("GNOC_CODE_TOOLS_ALL") != "1"
     gtrim = general and not hunt and not ctrim
+    keep = HUNT_TOOLS
+    if trim:
+        # a phase directive gets that phase's tools only (HUNT_PHASE_TOOLS says why)
+        import re as _re
+        m = _re.search(r"\bPHASE ([A-Z]+)", str(text or ""))
+        keep = HUNT_PHASE_TOOLS.get(m.group(1), HUNT_TOOLS) if m else HUNT_TOOLS
     return [t[1] for n, t in TOOLS.items()
             if not (offline() and n == "claude_worker") and not (direct and n in _SPAWN_TOOLS)
-            and not (trim and n not in HUNT_TOOLS) and not (ctrim and n not in CODE_TOOLS)
+            and not (trim and n not in keep) and not (ctrim and n not in CODE_TOOLS)
             and not (gtrim and n in GENERAL_EXCLUDE)]

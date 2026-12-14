@@ -203,7 +203,7 @@ def sweep_variants(url, method="GET", slots=None, payload_set=None, cap=SWEEP_CA
     texts = [url, body if isinstance(body, str) else ""] + [str(k) + str(v) for k, v in headers.items()]
     found = list(dict.fromkeys(m for t in texts for m in MARKER.findall(t or "")))
     if not found:
-        raise ValueError("no {{X}} marker in url, body or headers")
+        raise ValueError("no {{X}} marker in url, body or headers. sweep fuzzes ONE slot: put {{X}} where the payload goes, e.g. url='https://host/api/items?id={{X}}'. To GET a list of paths, call http_request once per path")
     if isinstance(slots, str):
         slots = [x.strip() for x in slots.split(",") if x.strip()]
     if slots is None or isinstance(slots, list):

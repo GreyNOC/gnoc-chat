@@ -31,7 +31,7 @@ NOTES_TAG = "[SESSION NOTES - earlier turns compacted; these probes, verdicts an
 
 
 INJECTED = (NOTES_TAG, "[HUNT ", "BOT EVENTS", "BOT FINDINGS", "Now answer me directly", "Do not tell me how",
-            "That was a refusal", "The WORKER model",
+            "That was a refusal", "The WORKER model", "That answer is a copy of one you gave earlier",
             # the turn loop's own nudges (gnoc_core/agent.py). Titles only: a saved chat was listed in
             # /sessions as "You laid out a plan but have not carried it out" when GreyNOC's own first message
             # had been wrapped in a preamble (2026-11-18 QA/QC)

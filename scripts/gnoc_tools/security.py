@@ -53,6 +53,16 @@ def t_recon(ctx, domain, crawl=None, program=None):
         return "no active program: call set_program first, or pass program=<handle>"
     # 'https://www.example.com/path' or 'example.com:443' meant the domain example.com / www.example.com
     domain = re.sub(r"^[a-z]+://", "", str(domain or "").strip().lower()).split("/")[0].split(":")[0].rstrip(".")
+    try:
+        import gnoc_endpoint
+        # domain='endpoint-chat.example.test' is the engagement's HANDLE where its host belongs (2026-12-14 drive):
+        # recon on that name asks the certificate logs about a domain that does not exist
+        _h = gnoc_endpoint.resolve_handle(domain, WS)
+        _host = str((gnoc_endpoint.profile(_h, WS) or {}).get("host") or "") if _h else ""
+        if _host and _h == domain:
+            domain = _host.lower()
+    except Exception:  # noqa: BLE001 - no endpoint module: the name stays as given
+        pass
     if not domain or "." not in domain:
         return "bad arguments: recon needs domain=<an in-scope domain like api.example.com>"
     if crawl and "://" not in str(crawl):

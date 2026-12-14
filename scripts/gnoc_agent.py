@@ -822,6 +822,26 @@ _COPY_GATED = {"bash": ("command",), "bg": ("command", "text"), "mcp": ("argumen
 _NOTE_EXT = (".md", ".txt", ".json", ".log", ".jsonl", ".csv", ".yaml", ".yml")
 
 
+def _recon_asks(args):
+    """True when a recon call needs the person's approval (outside /auto). Recon on the exact host of an endpoint
+    engagement does not: the person named that host as the hunt's scope, its subdomain search is passive (certificate
+    logs, subfinder), and each name it finds still passes the engagement's own floor before anything touches it. It
+    is the hunt's first step, and asking for it stalled an unattended hunt on its first turn (2026-12-14 drive). A
+    crawl, any other domain, and an intaken program's recon ask as before."""
+    if not isinstance(args, dict) or args.get("crawl"):
+        return True
+    try:
+        import gnoc_endpoint
+        dom = re.sub(r"^[a-z]+://", "", str(args.get("domain") or "").strip().lower()).split("/")[0].split(":")[0]
+        dom = dom.rstrip(".")
+        handle = gnoc_endpoint.for_host(dom, WS) or gnoc_endpoint.resolve_handle(dom, WS)
+        prof = gnoc_endpoint.profile(handle, WS) if handle else None
+        host = str((prof or {}).get("host") or "").lower()
+        return not (host and dom in (host, handle) and gnoc_endpoint.adopts_subdomains(handle, WS))
+    except Exception:  # noqa: BLE001 - when it cannot tell, it asks
+        return True
+
+
 ACTING_TOOLS = {"bash", "write_file", "make_dir", "file_op", "edit_file", "http_request", "graphql",
                 "probe_matrix", "race",
                 "burp_panels", "browser",
@@ -1801,7 +1821,7 @@ TOOLS = {
         "through the scope + policy gate in code, live-probed with httpx at the program's rate (status, title, tech); "
         "crawl = one in-scope URL for a shallow katana crawl (depth 2) listing the interesting endpoints. Files land "
         "in targets/<program>/recon/. Run dedup first; hunt_search may already hold this.",
-        {"domain": S, "crawl": S, "program": S}, ("domain",)), "unless_auto"),
+        {"domain": S, "crawl": S, "program": S}, ("domain",)), lambda a: _recon_asks(a)),
     "js_mine": (t_js_mine, _fn(
         "js_mine", "Mine an in-scope page's JS bundles: API endpoints and routes, secret candidates (unconfirmed until "
         "a vendor API accepts them), source maps, config blobs. The best seed source for unauth hunting. url is "
@@ -2257,6 +2277,32 @@ HUNT_TOOLS = {
     # (todo_* and trace_* are node actions, so the state layer costs two schemas, not five)
     "graph_overview", "asset", "node",
     "mcp",   # MCP servers (Burp, filesystem, ...) as callable tools
+}
+
+
+# HUNT PHASE TOOLSETS (2026-12-14): the hunting subset is still 52 schemas, and a 35B-A3B lead given all of them in
+# a RECON turn called repro_check (a draft checker) on the recon folder three times and sweep (a payload fuzzer)
+# with a path list twice, while recon itself waited (2026-12-14 drive). The directive names its phase, so a phase
+# turn gets that phase's tools: what its text asks for, plus a core of reads, the request tool and the ledger.
+# A directive with no PHASE line (a STUCK nudge) keeps HUNT_TOOLS; GNOC_HUNT_TOOLS_ALL=1 turns both trims off.
+_PHASE_CORE = {"read_file", "list_dir", "grep", "write_file", "hunt_brief", "decode", "http_request", "js_mine",
+               "hunt_hypothesis", "asset", "node", "goal"}
+HUNT_PHASE_TOOLS = {
+    "RECON": _PHASE_CORE | {"recon", "host_sweep", "fingerprint", "osint", "web_fetch", "hunt_model"},
+    "COMPREHEND": _PHASE_CORE | {"fingerprint", "hunt_model", "web_fetch", "web_search", "graphql", "browser",
+                                 "recon", "host_sweep"},
+    "SURFACE": _PHASE_CORE | {"hypothesize", "hunt_model", "graphql", "browser", "fingerprint", "sweep"},
+    "HYPOTHESIZE": _PHASE_CORE | {"hypothesize", "hunt_model", "hunt_edge", "playbook", "hunt_search",
+                                  "probe_matrix", "race"},
+    "PROBE": _PHASE_CORE | {"probe_matrix", "race", "sweep", "graphql", "browser", "oast", "identities",
+                            "provision", "hunt_edge", "hypothesize"},
+    "VERDICT": _PHASE_CORE | {"hunt_edge", "hypothesize", "identities", "provision", "race", "probe_matrix"},
+    "ESCALATE": _PHASE_CORE | {"hunt_edge", "hypothesize", "race", "escalate", "probe_matrix", "identities",
+                               "graphql", "browser", "oast", "playbook"},
+    "CHAIN": _PHASE_CORE | {"hunt_edge", "hunt_chains", "hypothesize", "identities", "provision",
+                            "record_outcome", "probe_matrix", "race"},
+    "CONTROL": _PHASE_CORE | {"hunt_edge", "hunt_chains", "build_report", "liveness", "ship_chain"},
+    "SHIP": _PHASE_CORE | {"hunt_edge", "hunt_chains", "build_report", "liveness", "ship_chain", "repro_check"},
 }
 
 

@@ -798,6 +798,33 @@ def _role_set(role, spec):
 KEEP_ALIVE = os.environ.get("GNOC_KEEP_ALIVE") or "10m"   # D84: Ollama's 5-minute default unloaded the 35B between
 
 
+def sampling(model, think=None):
+    """The sampling a model family's makers publish, for the local families whose defaults loop; {} for the rest.
+
+    Every local call ran at temperature 0.3 and nothing else. The Qwen3 family (Qwen3, 3.5, 3.6 and their distills)
+    is documented to fall into endless repetition under near-greedy decoding, and that is what it did: reasoning
+    that was "one sentence on repeat", the same fingerprint call six times in one turn, and then the same greeting
+    as its answer to every hunt turn (gnoc code window, 2026-12-14, Qwen3.6-35B-A3B). Qwen's own settings are
+    temperature 0.6 / top_p 0.95 / top_k 20 / min_p 0 with thinking (0.7 / 0.8 with it off), and a presence
+    penalty of up to 2 for quantized builds, which is what runs here. GNOC_PRESENCE_PENALTY overrides the penalty
+    (0 turns it off); GNOC_STOCK_SAMPLING=1 goes back to the plain temperature 0.3.
+    """
+    m = str(model or "").lower()
+    if "qwen3" not in m or os.environ.get("GNOC_STOCK_SAMPLING") == "1":
+        return {}
+    try:
+        pp = float(os.environ.get("GNOC_PRESENCE_PENALTY", "1.5"))
+    except ValueError:
+        pp = 1.5
+    if think is False:
+        out = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0}
+    else:
+        out = {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0}
+    if pp > 0:
+        out["presence_penalty"] = min(pp, 2.0)
+    return out
+
+
 def _think_opt(model):
     (
         effort,
@@ -1452,6 +1479,7 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
     think = cpumode.cap_think(host, model, think)
     if think is not None:
         body["think"] = think
+    body["options"].update(sampling(model, think))
     body["keep_alive"] = cpumode.keep_alive(host, model, KEEP_ALIVE)
     wall = cpumode.read_timeout(host, model, timeout, LLM_READ_TIMEOUT, body)
     cpumode.call_started(host, model, body)

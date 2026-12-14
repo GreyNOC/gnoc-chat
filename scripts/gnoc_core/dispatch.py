@@ -891,11 +891,18 @@ def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
                         f"not run: approval #{queued['id']} is already approved for this exact call; "
                         "retry it now (single use).")
             if queued:
+                if isinstance(s, dict):
+                    # a call waiting on him counts like a wall: no "carry out the plan" push after it. Without
+                    # this the nudge sent the lead straight back to the same POST it had just been told was
+                    # queued (2026-12-14 mission drive)
+                    s["_walls"] = s.get("_walls", 0) + 1
                 return (name, args,
                         f"not run: {name} needs the user's approval. Queued as approval #{queued['id']} for "
                         f"{queued['program']}; it is single-use and expires at {queued['expires_at']}. Tell them "
                         f"the approval id; the user can run /approve {queued['id']} or `gnoc approvals approve "
-                        f"{queued['id']}`, then this exact call can be retried. Do not claim it ran.")
+                        f"{queued['id']}`, then this exact call can be retried. Do not claim it ran, and do not call "
+                        f"{name} again this turn: go on with the steps that need no approval (GET requests, js_mine, "
+                        "reading the captures) and come back to it once it is approved.")
             # The third wall in one turn switches every acting tool off for the rest of it: told "calling it again
             # changes nothing", the lead still tried defend respond, then gnoc defend, then sudo ufw, again and
             # again until the turn was killed at seven minutes (2026-11-20 defender drive, lockdown).

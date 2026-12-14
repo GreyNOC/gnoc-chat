@@ -618,14 +618,18 @@ class ChatOrders(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(E.WS, "targets", stray)),
                              f"{stray} was minted into the REAL workspace by a test")
 
-    def test_hunt_url_starts_the_loop(self):
+    def test_hunt_url_runs_the_bounded_mission_through(self):
+        """2026-12-14: "hunt <host>" runs the deep mission, which stops by itself with a report; /hunt is the
+        endless loop."""
         from gnoc_core import cli
         agent = _FakeAgent()
         req = cli.endpoint_hunt_request("hunt " + URL)
         self.assertTrue(req["loop"])
         self.assertTrue(cli.endpoint_then_hunt(agent, req))
-        self.assertEqual([p for p, _ in agent.hunted], [HANDLE])
-        self.assertEqual(agent.turns, [], "the loop owns the turn, not a one-off")
+        self.assertEqual([p for p, _ in agent.missions], [HANDLE])
+        self.assertEqual(agent.hunted, [], "a typed order is not the endless loop")
+        self.assertEqual(agent.turns, [], "the mission owns the turns, not a one-off")
+        self.assertFalse(agent.s.get("auto"), "a typed order without 'on auto' leaves writes asking")
         self.assertEqual(agent.s["stance"], "hunt")
 
     def test_hunt_url_on_auto_turns_auto_on(self):
@@ -635,7 +639,7 @@ class ChatOrders(unittest.TestCase):
         self.assertTrue(req["auto"])
         self.assertTrue(cli.endpoint_then_hunt(agent, req))
         self.assertTrue(agent.s.get("auto"), "auto-approve is on for this session")
-        self.assertEqual([p for p, _ in agent.hunted], [HANDLE])
+        self.assertEqual([p for p, _ in agent.missions], [HANDLE])
 
     def test_plain_words_set_the_endpoint_up_as_a_program(self):
         from gnoc_core import cli
@@ -653,7 +657,7 @@ class ChatOrders(unittest.TestCase):
         req = cli.endpoint_hunt_request(URL)
         self.assertTrue(req and req["bare"] and req["loop"], "a bare target IS the order")
         self.assertTrue(cli.endpoint_then_hunt(agent, req))
-        self.assertEqual([p for p, _ in agent.hunted], [HANDLE])
+        self.assertEqual([p for p, _ in agent.missions], [HANDLE])
         self.assertFalse(agent.s.get("auto"), "a bare URL does not hand out skip-permissions by itself")
 
     def test_a_question_or_a_paragraph_starting_with_a_url_is_not_an_order(self):
@@ -677,7 +681,7 @@ class ChatOrders(unittest.TestCase):
         self.assertTrue(req and req["bare"] and req["loop"], "no scheme needed")
         self.assertEqual(req["endpoints"][0]["host"], HOST)
         self.assertTrue(cli.endpoint_then_hunt(agent, req))
-        self.assertEqual([p for p, _ in agent.hunted], [HANDLE])
+        self.assertEqual([p for p, _ in agent.missions], [HANDLE])
 
     def test_a_statement_about_a_host_is_not_an_order(self):
         from gnoc_core import cli
@@ -695,14 +699,14 @@ class ChatOrders(unittest.TestCase):
                 return "HTTP 200 | 41 bytes | saved raw/abc.json"
 
         saved = G.t_http_request
-        agent.hunt = lambda program, goal="": seen.append(("hunt", program))
+        agent.mission = lambda program, goal="", **kw: seen.append(("mission", program))
         G.t_http_request = Recorder()
         try:
             req = cli.endpoint_hunt_request("hunt " + URL)
             self.assertTrue(cli.endpoint_then_hunt(agent, req))
         finally:
             G.t_http_request = saved
-        self.assertEqual([s[0] for s in seen], ["shot", "hunt"], "the shot comes first")
+        self.assertEqual([s[0] for s in seen], ["shot", "mission"], "the shot comes first")
         self.assertEqual(seen[0][1:], (URL, HANDLE, "GET"))
         self.assertTrue(any("baseline shot" in x for x in _Say.said), _Say.said[-3:])
 
@@ -735,7 +739,7 @@ class ChatOrders(unittest.TestCase):
         self.assertTrue(cli.endpoint_then_hunt(agent, req))
         self.assertEqual(agent.s["program"], HOST)
         self.assertTrue(agent.s.get("auto"))
-        self.assertEqual([p for p, _ in agent.hunted], [HOST], "the setup is not the end of it: the loop starts")
+        self.assertEqual([p for p, _ in agent.missions], [HOST], "the setup is not the end of it: the hunt runs")
 
     def test_slash_endpoint_program_and_hunt_endpoint_auto(self):
         agent = _FakeAgent()

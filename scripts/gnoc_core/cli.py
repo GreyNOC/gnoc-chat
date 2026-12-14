@@ -549,8 +549,15 @@ def endpoint_then_hunt(agent, req):
         # POINT AND SHOOT: fire the baseline request here, before the model's first turn, so the
         # hunt starts from a real capture of the endpoint instead of a request to go and get one
         fire_baseline_shot(agent, prog, first.get("seed") or "")
-        # the loop's own first phase re-reads the endpoint from the prompt block; the goal carries his words
-        agent.hunt(prog, line if len(line) < 400 else line[:400])
+        # "hunt <host>" runs the hunt THROUGH: the bounded deep mission (recon, inventory and the first requests
+        # in code, then the model's COMPREHEND / HYPOTHESIZE / PROBE / VERDICT turns on a budget), which stops by
+        # itself with targets/<program>/HUNT-REPORT.md and a draft for anything proven. The endless loop leaned on
+        # the model for every step and kept going after it had stopped working: six identical fingerprint calls,
+        # then its greeting as the answer to every hunt turn (gnoc code window, 2026-12-14). /hunt is still the
+        # endless loop. A typed order does not turn /auto on ("on auto" does): reads, GETs and passive recon run
+        # unattended, and a write to the target still asks.
+        agent.mission(prog, line if len(line) < 400 else line[:400], deep=True)
+        say(dim("  /mission resume continues where it stopped; /hunt keeps hunting with no end"))
     else:
         agent.s["_typed"] = line
         agent.turn(line)

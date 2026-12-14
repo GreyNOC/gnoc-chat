@@ -6812,6 +6812,34 @@ class EngineHardening(unittest.TestCase):
         self.assertEqual(strip(fence), fence, "a fence that explains the syntax is not a call")
         self.assertEqual(strip("Plain answer."), "Plain answer.")
 
+    # ---- gnoc code window 2026-12-14: every hunt turn was answered with the greeting given to "hello"
+    _GREETING = ("I'm GNOC, your local assistant running right here on your machine. I can answer questions, write and "
+                 "fix code in your project, and help defend your computer. What can I help you with?")
+
+    def _hunt_turn_after_hello(self, replies):
+        G.resolve = lambda role, quiet=False: ("m", "local")
+        sent = []
+
+        def scripted(model, host, msgs, tools=None, *a, **k):
+            sent.append(str(msgs[-1].get("content") or ""))
+            return replies.pop(0) if replies else {"role": "assistant", "content": "Probed /api/x: HTTP 401, NEXT: H2."}
+        G.llm_chat = scripted
+        agent = self._agent()
+        agent.s["history"] = [{"role": "user", "content": "hello"},
+                              {"role": "assistant", "content": self._GREETING}]
+        ans = agent.turn("[HUNT acme / focus: hunt it] PHASE PROBE on H1. Fire the request now.")
+        return ans, sent
+
+    def test_a_hunt_turn_that_copies_an_earlier_answer_is_sent_back_to_the_step(self):
+        ans, sent = self._hunt_turn_after_hello([{"role": "assistant", "content": self._GREETING}])
+        self.assertTrue(any("copy of one you gave earlier" in x for x in sent), sent[-2:])
+        self.assertNotEqual(ans.strip(), self._GREETING)
+
+    def test_an_answer_that_is_new_is_not_touched(self):
+        ans, sent = self._hunt_turn_after_hello([{"role": "assistant", "content":
+                                                  "Probed /api/orders/7 as nobody: HTTP 401, the boundary holds."}])
+        self.assertFalse(any("copy of one you gave earlier" in x for x in sent))
+
     def test_tool_call_syntax_inside_a_code_fence_is_not_a_written_call(self):
         G.resolve = lambda role, quiet=False: ("m", "local")
         G.llm_chat = lambda model, host, msgs, tools=None, *a, **k: {"role": "assistant", "content":

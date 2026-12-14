@@ -203,6 +203,28 @@ def _needs_approval(name, args, ctx):
     return True
 
 
+_READ_METHODS = ("GET", "HEAD", "OPTIONS")
+
+
+def _scoped_read(name, args, ctx):
+    """A request-shaped READ that the active program's scope gate decides: a GET/HEAD/OPTIONS http_request or
+    probe_matrix (no writes), js_mine, host_sweep, fingerprint, recon without a crawl. After the turn has read
+    someone else's text (_tainted) these keep their own rules instead of all asking: reading a vendor's docs with
+    web_fetch held every later GET of the hunt for approval and stopped an unattended mission cold (2026-12-14
+    drive). Injected text can at most make it READ an in-scope URL; every write, shell, file and desktop action
+    still asks after a taint, /auto and skip-perms included."""
+    if not isinstance(args, dict) or not getattr(ctx, "program", None):
+        return False
+    method = str(args.get("method") or "GET").upper()
+    if name == "http_request":
+        return method in _READ_METHODS
+    if name == "probe_matrix":
+        return method in _READ_METHODS and not args.get("allow_writes")
+    if name == "recon":
+        return not args.get("crawl")
+    return name in ("js_mine", "host_sweep", "fingerprint")
+
+
 def _approval_required(name, args, ctx):
     (
         ACTING_TOOLS, SKIP_PERMS, TOOLS, _EDIT_TOOLS, _VERIFY_TOOLS, _approval_target, _bash_readonly, _bg_reads, _defend_reads,
@@ -259,7 +281,8 @@ def _approval_required(name, args, ctx):
         return True  # stop / resume / pivot / lock / fleet: the whole hunt machinery, asked every time
     if name in ("bash", "bg") and gnoc_defend.scans_remote(args.get("command", "") or args.get("text", "") or ""):
         return True  # the same rule for a scan started in the background (QAQC 2026-11-19: bg skipped it)
-    if ctx.s.get("_tainted") and name in ACTING_TOOLS and not (name == "bash" and _bash_readonly(
+    if ctx.s.get("_tainted") and name in ACTING_TOOLS and not _scoped_read(name, args, ctx) \
+            and not (name == "bash" and _bash_readonly(
             args.get("command", ""))) and not (name == "git" and _git_reads(args)) \
             and not (name == "bg" and _bg_reads(args)) and not (name == "mcp" and _mcp_reads(args)) \
             and not (name == "defend" and _defend_reads(args)) \

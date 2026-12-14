@@ -3149,8 +3149,9 @@ def _directive(program, goal="", briefed=False, peek=False):
         if seed:
             steps.append(f"({len(steps) + 1}) BASELINE + SURFACE: http_request(url='{seed}') to capture the "
                          "endpoint itself (status, headers, body, parameters), then js_mine on that page for "
-                         f"the API routes its bundles name, then sweep(one path list) on {str((prof or {}).get('host') or '')} "
-                         "for the routes the body and the bundles actually mention - all on this exact host")
+                         f"the API routes its bundles name, then http_request on up to 6 of those routes on "
+                         f"{str((prof or {}).get('host') or '')} (a GET each, one call per route; sweep is a payload "
+                         "fuzzer for a {{X}} slot, not a path list) - all on this exact host")
         # ... and its subdomains: recon on the engagement's host adds the ones it finds to the scope
         # (gnoc_endpoint.adopt_subdomains), so a one-host hunt can move on to api.<host> once recon has seen it
         sub_host = ""

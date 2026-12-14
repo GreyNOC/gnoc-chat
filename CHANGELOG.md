@@ -5,6 +5,29 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### "hunt <host>" runs the hunt through and stops with a report
+
+- A typed order to hunt a site ("please hunt chat.example.com") now runs the bounded mission: recon, the inventory
+  and the first requests in code, then the model's turns on a phase budget (COMPREHEND, HYPOTHESIZE, PROBE,
+  VERDICT), then `targets/<program>/HUNT-REPORT.md`. Before, it started the endless loop, which a small local model
+  could spend repeating one call. `/mission resume` continues a mission; `/hunt` still hunts with no end.
+- Qwen3-family models are sampled the way their makers say (thinking: temperature 0.6, top_p 0.95, top_k 20, with a
+  presence penalty of 1.5): at gnoc's old temperature 0.3 a quantized Qwen3 repeated itself, called `fingerprint`
+  six times and answered every hunt turn with its greeting to "hello". `GNOC_STOCK_SAMPLING=1` turns this off and
+  `GNOC_PRESENCE_PENALTY` sets the penalty (at most 2). A Qwen3 thinking loop is cut short and asked again once
+  before thinking is turned down.
+- A hunt step answered with a copy of an earlier answer from the chat is sent back to the step instead of shown.
+- Each hunt phase offers its own tools (about 20, not 52): a RECON turn no longer sees draft checkers.
+- `recon` on the engagement's own host no longer waits for approval (a crawl, or any other domain, still asks), and
+  the engagement handle given as the domain is read as its host.
+- After the turn has read someone else's text (a vendor's docs with `web_fetch`), in-scope reads of the active
+  program (GET/HEAD/OPTIONS requests, `js_mine`, `fingerprint`, `host_sweep`, recon without a crawl) keep their own
+  rules instead of all asking; every write, shell, file and desktop action still asks, /auto and skip-perms included.
+- A call queued for approval counts like a refusal: the "carry out the plan" nudge no longer sends the model straight
+  back to it. The queue message says to go on with the steps that need no approval.
+- The RECON step asks for one `http_request` per route instead of sending `sweep` a path list, and `sweep`'s error
+  says how to call it.
+
 ### A tool call the model writes as text is not shown
 
 - A model that writes a tool call as text instead of making it no longer puts that markup on the screen or in the

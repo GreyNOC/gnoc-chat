@@ -1594,7 +1594,7 @@ class Agent:
         # hunt toolbox (sweep, playbook, patterns) turned a footer edit into a hunt (live /work run, 2026-10-29).
         # An explicit hunt request from a repo still hunts; a pinned program hunts only inside the workspace.
         in_code = root() != WS and gnoc_modes.detect(own_text) not in ("hunt", "chain", "prod")
-        tools = turn_tools(convo, is_direct_question(user_text), hunt=is_hunt_directive(user_text),
+        tools = turn_tools(convo, is_direct_question(user_text), hunt=is_hunt_directive(user_text), text=user_text,
                            code=in_code, general=not in_code and not hunt_stance(self.ctx, user_text), world=world)
         # a chat that is IN the hunt stance keeps the hunt tools pinned on every turn, not only on an order:
         # "read the report" mid-hunt must not lose probe_matrix / race to the budget
@@ -1951,12 +1951,22 @@ class Agent:
                     # a depth word, the others on/off). And THIS step is simply asked again, at once: it used to
                     # fall through as an empty answer and spend the turn's nudges - two cuts and a thinking-off
                     # retry on nearly every step of a gpt-oss turn (drive 2026-11-21).
-                    state["think_cap"] = "low" if "gpt-oss" in model.lower() else False
                     state["think_loops"] = state.get("think_loops", 0) + 1
-                    say(dim("  ⎿  ") + orange("✻ ") + dim(("its reasoning ran on with nothing said or called; cut "
-                                                           "short, thinking less for the rest of this turn") if _long
-                                                          else "its reasoning was one sentence on repeat; cut short, "
-                                                          "thinking less for the rest of this turn"))
+                    # A Qwen3-family lead with thinking OFF is a much weaker model: after one loop it answered every
+                    # later hunt step with the greeting it gave to "hello" (gnoc code window, 2026-12-14). Sampled
+                    # as its makers publish (llm.sampling, with a presence penalty against repeats), a fresh try with
+                    # thinking still on usually gets out of the loop, so only a second loop turns it off.
+                    _keep_think = ("qwen3" in model.lower() and os.environ.get("GNOC_STOCK_SAMPLING") != "1"
+                                   and state["think_loops"] < 2)
+                    if "gpt-oss" in model.lower():
+                        state["think_cap"] = "low"
+                    elif not _keep_think:
+                        state["think_cap"] = False
+                    say(dim("  ⎿  ") + orange("✻ ") + dim(
+                        ("its reasoning ran on with nothing said or called" if _long
+                         else "its reasoning was one sentence on repeat")
+                        + ("; cut short and asked again" if _keep_think else
+                           "; cut short, thinking less for the rest of this turn")))
                     if (state["think_loops"] <= 2 and not m.get("tool_calls")
                             and not (m.get("content") or "").strip()):
                         continue
@@ -2018,7 +2028,7 @@ class Agent:
                         # this shape ("I should read the test file first", tools=2), one phrasing at a time.
                         state["world_lifted"] = True
                         world = False
-                        tools = turn_tools(convo, is_direct_question(user_text), hunt=is_hunt_directive(user_text),
+                        tools = turn_tools(convo, is_direct_question(user_text), hunt=is_hunt_directive(user_text), text=user_text,
                                            code=in_code, general=not in_code and not hunt_stance(self.ctx, user_text),
                                            world=False)
                         self.ctx.s["_turn_allowed"] = [(t.get("function") or {}).get("name") for t in tools]
@@ -2114,7 +2124,7 @@ class Agent:
                         # (scored defense batch 2026-11-22).
                         state["world_lifted"] = True
                         world = False
-                        tools = turn_tools(convo, is_direct_question(user_text), hunt=is_hunt_directive(user_text),
+                        tools = turn_tools(convo, is_direct_question(user_text), hunt=is_hunt_directive(user_text), text=user_text,
                                            code=in_code, general=not in_code and not hunt_stance(self.ctx, user_text),
                                            world=False)
                         self.ctx.s["_turn_allowed"] = [(t.get("function") or {}).get("name") for t in tools]
@@ -3462,6 +3472,30 @@ class Agent:
                     continue
                 if state.get("harness_edit") and state.get("harness_verified"):
                     _record_harness_lesson(self.ctx, state, user_text)  # recursive learning: log the verified fix
+                if is_directive and answer.strip() and not state.get("stale_copy_seen"):
+                    # A hunt step answered with a COPY of an earlier answer in this chat: the greeting it gave to
+                    # "hello" came back as the answer to every hunt turn after its tools were switched off (gnoc code
+                    # window, 2026-12-14). It is no work on this step. With tools left it is sent back once with the
+                    # step; without, the answer is dropped, so the hunt loop sees no answer and pauses instead of
+                    # showing the same paragraph turn after turn.
+                    _cur = _norm_answer(answer)
+                    _old = [_norm_answer(hm.get("content")) for hm in msgs[:turn_start]
+                            if hm.get("role") == "assistant" and isinstance(hm.get("content"), str)]
+                    if len(_cur) >= 60 and _cur in _old:
+                        state["stale_copy_seen"] = True
+                        if _has_tools:
+                            say(dim("  ⎿  ") + orange("✻ ") + dim("it repeated an earlier answer from this chat; "
+                                                                   "sending it back to the hunt step"))
+                            msgs.append({"role": "user", "content":
+                                         "That answer is a copy of one you gave earlier in this chat and does nothing "
+                                         "for this step. Do the step now, with your tools:\n\n"
+                                         + own_text.strip()[:1500]})
+                            continue
+                        say(dim("  ⎿  ") + orange("✻ ") + dim("it repeated an earlier answer and has no tools left "
+                                                               "this turn; no answer"))
+                        answer = ("(gnoc: the model repeated an earlier answer instead of doing this step; "
+                                  "nothing was done this turn.)")
+                        m["content"] = answer
                 if _same_answer(self.ctx.s.get("_last_answer_norm"), answer) and not state.get("repeat_nudged") \
                         and (_has_tools or not (is_directive or hunt_stance(self.ctx, user_text))):
                     # D86 (drive cycle 24, 2026-10-26 10:20Z): the lead ended four turns in a row with the identical
