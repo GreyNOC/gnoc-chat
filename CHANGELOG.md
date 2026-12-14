@@ -5,6 +5,11 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### An out-of-scope refusal names the hosts that are in scope
+
+- `OUT_OF_SCOPE ... not-in-scope` now ends with the program's in-scope hosts and says not to call the refused host
+  again. A local lead that invented `api.<host>` sent 137 refused calls to it, never told where it could go.
+
 ### "hunt <host>" runs the hunt through and stops with a report
 
 - A typed order to hunt a site ("please hunt chat.example.com") now runs the bounded mission: recon, the inventory

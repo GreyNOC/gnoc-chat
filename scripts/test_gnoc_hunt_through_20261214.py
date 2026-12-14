@@ -115,6 +115,19 @@ class ReconOnTheHuntsOwnHost(unittest.TestCase):
         self.assertFalse(rule({"domain": "https://" + HOST + "/"}))
         self.assertFalse(rule({"domain": HANDLE}), "the handle passed as the domain is the same engagement")
 
+    def test_an_out_of_scope_host_is_told_where_it_can_go(self):
+        """137 refused calls on an invented api.<host>: the refusal never named the host that IS in scope."""
+        import gnoc_tools.net as N
+        import gnoc_hunt
+        saved = gnoc_hunt.WS
+        gnoc_hunt.WS = N.WS = self.ws
+        try:
+            _, why = N._program_gate(HANDLE, "https://api." + HOST + "/v1")
+        finally:
+            gnoc_hunt.WS = saved
+        self.assertIn("OUT_OF_SCOPE", why)
+        self.assertIn("In scope: " + HOST, why)
+
     def test_anything_else_still_asks(self):
         rule = G.TOOLS["recon"][2]
         self.assertTrue(rule({"domain": "other-demo.net"}))

@@ -193,7 +193,14 @@ def _program_gate(program, url, leg=None, method="GET"):
                 return None, f"OUT_OF_SCOPE {url} for {program}: {why} (leg {leg}: {lwhy})"
             leg_used = lwhy
         else:
-            return None, f"OUT_OF_SCOPE {url} for {program}: {why}"
+            # name the hosts that ARE in scope: a small lead that invented api.<host> called it for 137 refused
+            # calls, never told where it could go instead (gnoc code window, 2026-12-14)
+            tail = ""
+            if why == "not-in-scope":
+                inside = ", ".join(gnoc_hunt.scope_hosts(program)[:6])
+                if inside:
+                    tail = f". In scope: {inside}. Do not call this host again; use one of those"
+            return None, f"OUT_OF_SCOPE {url} for {program}: {why}{tail}"
     from gnoc_core import provenance as _prov   # an in-scope HOST with another programme's PATH (initech replay)
     moved = _prov.transplant(program, url)
     if moved:
