@@ -39,8 +39,9 @@ except ImportError:                            # pragma: no cover
 MAILTM = "https://api.mail.tm"
 # scripts/bbtools/ -> the workspace root; the launcher sets GNOC_WORKSPACE when the installed code lives
 # outside the workspace (Windows install), so accounts land in targets/<handle>/accounts where the chat
-# looks for them and not in the program folder.
-ROOT = Path(os.environ.get("GNOC_WORKSPACE") or os.environ.get("WS") or Path(__file__).resolve().parents[2])
+# looks for them and not in the program folder. Not a bare WS: shell scripts here use that name for other
+# things (cdp-chrome.sh puts a websocket URL in it), and an exported one would move the accounts (QAQC 2026-12-14).
+ROOT = Path(os.environ.get("GNOC_WORKSPACE") or Path(__file__).resolve().parents[2])
 
 
 def _ensure_bbtools_path():

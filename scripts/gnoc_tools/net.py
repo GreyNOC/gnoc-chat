@@ -153,7 +153,7 @@ def _program_gate(program, url, leg=None, method="GET"):
         program = _endpoint_program(lib_scope.extract_host(url), WS)
     if program:
         # A model often passes the TARGET where the handle belongs ("api.acme.test") or abbreviates the
-        # handle ("endpoint" for endpoint-chat.grey-noc.com). Resolve to an EXISTING targets/<handle>/SCOPE.txt
+        # handle ("endpoint" for endpoint-your-site.example). Resolve to an EXISTING targets/<handle>/SCOPE.txt
         # (exact, endpoint host, or one unique separator-prefix); the URL is still gated by that handle.
         try:
             import gnoc_endpoint

@@ -118,6 +118,32 @@ def _asks_picture_questions(answer):
                               r"artwork|sticker|portrait|render|painting|sketch)s?\b", a))
 
 
+def _strip_call_markup(answer):
+    """The answer with every tool call the model WROTE as text taken out: <tool_call> blocks (closed or cut off at
+    the end), bare <function=...> calls, and fenced JSON that reads as a call. A call written as text never ran, so
+    showing it only shows the person machine syntax: "hello" was answered with "Hello! How can I help you?" and a
+    raw <tool_call> for probe_matrix under it (gnoc code window, 2026-12-14). A fence that EXPLAINS syntax and reads
+    as no call is kept, as is every other fenced block."""
+    import re
+    from gnoc_core.intent import text_tool_calls
+    text = str(answer or "")
+    keep = []
+
+    def _fence(m):
+        # a fenced block stays unless it is itself a written call; set aside so the markup pass cannot reach in
+        if text_tool_calls(m.group(0)):
+            return ""
+        keep.append(m.group(0))
+        return f"\x00{len(keep) - 1}\x00"
+
+    text = re.sub(r"(?s)```.*?```", _fence, text)
+    text = re.sub(r"(?s)<tool_call>.*?(?:</tool_call>|\Z)", "", text)
+    text = re.sub(r"(?s)<function=[A-Za-z_]\w*>.*?(?:</function>|\Z)", "", text)
+    text = re.sub(r"</?tool_call>|</function>", "", text)
+    text = re.sub(r"\x00(\d+)\x00", lambda m: keep[int(m.group(1))], text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
 DEGENERATE_RETRY = ("Your last answer repeated one sentence over and over and was cut off, so it said nothing. Do not "
                     "describe what you are about to do. If a search answers this (a place, a business, a fact, a "
                     "price), call web_search now. Otherwise answer in a few sentences.")
@@ -2333,15 +2359,18 @@ class Agent:
                                     "turn ends with the action NOT done and the user is told so." if last else "")})
                     continue
                 if written:
-                    # out of nudges and it still wrote JSON: say so, so a written call never reads as a done one
-                    _note = ("(gnoc: the tool call(s) above were written as text, not made, so they did NOT run."
-                             + (" Your message read as chat, so this turn had no tools; say it as a request, e.g. "
-                                "\"run the red team drill\"." if convo else "")
-                             + (" Those tools were switched off for the rest of this turn because the same calls "
-                                "kept repeating." if state.get("written_off") else "") + ")")
-                    answer = answer.rstrip() + "\n\n" + _note
+                    # out of nudges and it still wrote calls as text: they never ran, so the markup is taken out of
+                    # the answer (the person never needs to read it), and a work turn says in one line what did not
+                    # run, so a written call never reads as a done one. A chat turn ("hello") had no tools to make
+                    # any call with: what it said stands on its own, with no note about calls nobody asked for.
+                    _said = _strip_call_markup(answer)
+                    _names = ", ".join(dict.fromkeys(n for n, _ in written))
+                    _note = "" if convo and _said and not promised_action(_said) else (
+                        f"(gnoc: it wrote a {_names} call as text instead of making it, so it did NOT run.)"
+                        if _said else f"(gnoc: no answer, only a {_names} call written as text, which did NOT run.)")
+                    answer = (_said + ("\n\n" + _note if _note and _said else _note)).strip()
                     m["content"] = answer
-                    if state["streaming"]:
+                    if state["streaming"] and _note:
                         # the answer is already on screen, so the note only reached the saved copy: "thanks, bye"
                         # ended on a bare <tool_call> for `gnoc status` with nothing said (drive 2026-12-10, t281)
                         say(yellow("  " + _note))
@@ -2358,11 +2387,16 @@ class Agent:
                                  "accepts. Do not write calls as text again."})
                     continue
                 if _markup:
-                    _note = ("(gnoc: the <tool_call> text above was written, not made, so it did NOT run and "
-                             "nothing it describes was done. Say 'continue' to have it make the call.)")
-                    answer = answer.rstrip() + "\n\n" + _note
+                    # the same for a call in a shape nothing can read: the markup goes, a work turn says it did not
+                    # run, and a chat turn's own words stand alone
+                    _said = _strip_call_markup(answer)
+                    _note = "" if convo and _said and not promised_action(_said) else (
+                        "(gnoc: it wrote a tool call as text instead of making it, so it did NOT run. Say "
+                        "'continue' to have it make the call.)" if _said else
+                        "(gnoc: no answer, only a tool call written as text, which did NOT run.)")
+                    answer = (_said + ("\n\n" + _note if _note and _said else _note)).strip()
                     m["content"] = answer
-                    if state["streaming"]:   # already on screen: the appended note reaches only the saved copy
+                    if state["streaming"] and _note:   # already on screen: the note reaches only the saved copy
                         say(yellow("  " + _note))
                 _re = __import__("re")
                 _held = []

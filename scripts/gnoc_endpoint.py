@@ -104,6 +104,11 @@ _ORDER_VERBS = (r"(?:auto[- ]?hunt|live[- ]?hunt|hunt|probe|fuzz|attack|pentest|
                 r"recon|look\s+at|go\s+after|poke|assess|try)")
 _ORDER = re.compile(r"(?i)^\s*" + _LEAD_IN + _ORDER_VERBS + r"\b\s+(.+)$")
 _LOOP_ORDER = re.compile(r"(?i)^\s*" + _LEAD_IN + r"(?:auto[- ]?hunt|live[- ]?hunt|hunt)\b")
+# A line that ends in "?" is an order only with a verb that can mean nothing but security testing. "can you check
+# whether shop.example is down?" or "could you look at shop.example?" is a question about a site, and minting an
+# authorized engagement from it would make a casual question the authorization (QAQC 2026-12-14).
+_ASK_ORDER = re.compile(r"(?i)^\s*" + _LEAD_IN + r"(?:auto[- ]?hunt|live[- ]?hunt|hunt|probe|fuzz|attack|pentest|"
+                        r"pen-test|scan|recon|go\s+after)\b\s+(.+)$")
 
 # A raw request pasted out of Burp / a proxy: the request line plus the Host header are enough.
 _RAW_REQ = re.compile(r"(?m)^\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)\s+HTTP/[\d.]+\s*$")
@@ -285,7 +290,7 @@ def is_hunt_order(text: str) -> bool:
     if raw_request_endpoint(probe):
         return True
     if asked:
-        return bool(_ORDER.match(probe))          # a polite question is an order only in an order's shape
+        return bool(_ASK_ORDER.match(probe))      # a polite question is an order only with a testing verb
     return bool(_HUNT_WORD.search(probe[:120]) or _ORDER.match(probe))
 
 
@@ -473,7 +478,7 @@ def for_host(host: str, ws: str | None = None) -> str:
 def resolve_handle(name: str, ws: str | None = None) -> str:
     """The real target handle `name` means: an existing handle, an endpoint host, or a unique prefix alias.
 
-    A small lead passed program='endpoint' for endpoint-chat.grey-noc.com (the 2026-12-14 transcript).
+    A small lead passed program='endpoint' for endpoint-your-site.example (the 2026-12-14 transcript).
     This only ever resolves to an existing targets/<handle>/SCOPE.txt, and every caller still runs its URL
     through that handle's own scope gate, so it cannot widen scope. Two handles sharing the prefix stay
     ambiguous and return "" (the gate then names them).

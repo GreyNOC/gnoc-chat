@@ -1292,7 +1292,7 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
                         say(dim("  " + rewrites[-1]))
                 if isinstance(p_args, dict) and isinstance(p_args.get("program"), str):
                     # The model abbreviates or names the host where the handle belongs ("endpoint" for
-                    # endpoint-chat.grey-noc.com). Resolve to an EXISTING handle before the tool uses the
+                    # endpoint-your-site.example). Resolve to an EXISTING handle before the tool uses the
                     # name for its ledger/identity paths; its scope gate still checks the URL.
                     try:
                         import gnoc_endpoint

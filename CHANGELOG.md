@@ -5,6 +5,15 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### A tool call the model writes as text is not shown
+
+- A model that writes a tool call as text instead of making it no longer puts that markup on the screen or in the
+  saved answer: "hello" was answered with "Hello! How can I help you?" followed by a raw `<tool_call>` for
+  `probe_matrix` and a gnoc note about it. The `<tool_call>` and `<function=...>` blocks, and fenced JSON that reads
+  as a call, are taken out; a fence that explains the syntax is kept.
+- On a chat turn, where nobody asked for work, its own words stand alone. A work turn, an answer that announces an
+  action, and an answer that was nothing but the call still get one line saying the call did NOT run.
+
 ### A refused-call loop ends instead of talking to switched-off tools
 
 - After a loop breaker switched the turn's tools off, the "it planned but did not act", "it ended on an action it
@@ -21,7 +30,8 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 - "hello, please hunt chat.example.com", "hi, can you hunt chat.example.com?" and the same line with a greeting
   before `probe`/`test` are now endpoint orders: the line starts the hunt for a bare host instead of reaching the
   model as ordinary chat, where it called the local site tools. A question or mention with no request verb still
-  mints nothing.
+  mints nothing, and a line ending in "?" is an order only with a testing verb (hunt, probe, scan, fuzz, attack,
+  pentest, recon): "can you check whether <host> is down?" stays a question and makes no scope.
 - `probe_matrix` with `identities=["A", "B"]` on a program that has no saved identities now runs its unauth arms and
   says A/B were ignored, instead of refusing the same call until the loop breaker takes the tool away. A missing name
   among identities that do exist is still refused. The endpoint prompt and hunt directive also say not to pass
@@ -36,6 +46,20 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   guarded, mail.tm's null payloads yield an empty list, and a landing/app page with no signup form returns
   `status=no-form` with the next step instead of submitting nothing and waiting for a verification email. Accounts
   also land under the configured `GNOC_WORKSPACE` when the installed scripts live elsewhere.
+
+### gnoc code's window is gnoc chat's prompt
+
+- What the prompt does with a typed line (a workspace move, a scope intake, a named endpoint, a slash command, a
+  hunt order, plan mode, else a turn with a live goal following it) is now one function, `handle_line`, in
+  `gnoc_core/cli.py`. The terminal's input loop calls it, and so does gnoc code's window (0.11.0 on), so a line
+  typed into either does the same thing. Before, gnoc code kept its own copy and missed parts of it.
+- gnoc chat's questions to the person (/send's "type yes", /save's folder, the collab handoff check, the filing
+  confirmation, a plan's "enter = implement") go through `gnoc_core/asking.py`. At the terminal they are read from
+  the keyboard as before; gnoc code's window shows them and sends back the answer, where before they failed as if
+  nobody answered.
+- The typed-only commands that also want a keyboard on stdin (/schedule add, /defender schedule) accept gnoc code's
+  window, which says so in its own process. The typed-line identity check still applies, so nothing a model writes
+  or runs can pass it.
 
 ### No tool can reach gnoc code's own API
 

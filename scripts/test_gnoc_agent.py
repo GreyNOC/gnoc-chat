@@ -6749,12 +6749,14 @@ class EngineHardening(unittest.TestCase):
         ans = self._limited_turn(2, self._MALFORMED)
         self.assertIn("did NOT run", ans)
 
-    def test_a_malformed_written_call_on_a_chat_turn_says_it_did_not_run(self):
+    def test_a_malformed_written_call_on_a_chat_turn_is_taken_out_of_the_answer(self):
+        """2026-12-14: on a chat turn nobody asked for work, so a stray call (here a malformed one) is removed and its
+        words stand alone; the not-run note stays for work turns and for an answer that is only the call."""
         G.resolve = lambda role, quiet=False: ("m", "local")
         G.llm_chat = lambda model, host, msgs, tools=None, *a, **k: {"role": "assistant", "content": self._MALFORMED}
         ans = self._agent().turn("thanks, bye")
-        self.assertIn("did NOT run", ans)
-        self.assertLessEqual(" ".join(self.said).count("did NOT run"), 1, "never twice")
+        self.assertEqual(ans, "Here's the plan: add items_below to Store.")
+        self.assertNotIn("did NOT run", " ".join(self.said))
 
     def test_a_malformed_written_call_on_a_work_turn_is_sent_back_once_made(self):
         G.resolve = lambda role, quiet=False: ("m", "local")
@@ -6768,6 +6770,47 @@ class EngineHardening(unittest.TestCase):
         ans = self._agent().turn("add an items_below(qty) method to Store in calc.py")
         self.assertTrue(any("markup is malformed" in x for x in sent), sent)
         self.assertNotIn("did NOT run", ans, "it answered properly the second time")
+
+    # ---- gnoc code window 2026-12-14: "hello" was answered with a raw <tool_call> for probe_matrix and a gnoc note
+    _HELLO_CALL = ("Hello! How can I help you?\n\n<tool_call> <function=probe_matrix> <parameter=url> "
+                   "https://chat.example.test </parameter> <parameter=program> chat.example.test </parameter> "
+                   "</function> </tool_call>")
+
+    def test_a_chat_answer_with_a_stray_written_call_shows_only_its_words(self):
+        for stream in (True, False):
+            self.said = []
+            G.resolve = lambda role, quiet=False: ("m", "local")
+
+            def scripted(model, host, msgs, tools=None, on_text=None, *a, **k):
+                if stream and on_text:
+                    on_text(self._HELLO_CALL)
+                return {"role": "assistant", "content": self._HELLO_CALL}
+            G.llm_chat = scripted
+            agent = self._agent()
+            ans = agent.turn("hello")
+            self.assertEqual(ans, "Hello! How can I help you?", stream)
+            self.assertNotIn("gnoc:", " ".join(self.said), "a note about a call nobody asked for")
+            saved = [h for h in agent.s["history"] if h.get("role") == "assistant"][-1]
+            self.assertNotIn("tool_call", str(saved.get("content")), "the saved answer still carries the markup")
+
+    def test_a_work_turn_that_only_writes_calls_says_once_they_did_not_run_without_the_markup(self):
+        G.resolve = lambda role, quiet=False: ("m", "local")
+        call = ("Fixing it now.\n<tool_call>\n<function=bash>\n<parameter=command>\nsed -i 's/a - b/a + b/' calc.py"
+                "\n</parameter>\n</function>\n</tool_call>")
+        G.llm_chat = lambda model, host, msgs, tools=None, *a, **k: {"role": "assistant", "content": call}
+        ans = self._agent().turn("fix the subtraction bug in calc.py")
+        self.assertIn("did NOT run", ans)
+        self.assertNotIn("<tool_call>", ans)
+        self.assertNotIn("<function=", ans)
+
+    def test_strip_call_markup_keeps_explanations_and_takes_out_calls(self):
+        from gnoc_core.agent import _strip_call_markup as strip
+        self.assertEqual(strip("Hi.\n<tool_call>\n<function=bash>\n<parameter=command>ls</parameter>"), "Hi.",
+                         "a call cut off at the end")
+        self.assertEqual(strip('Sure.\n```json\n{"name": "bash", "arguments": {"command": "ls"}}\n```'), "Sure.")
+        fence = "The template wraps calls like this:\n```\n<tool_call>\n<function=bash>\n</function>\n</tool_call>\n```"
+        self.assertEqual(strip(fence), fence, "a fence that explains the syntax is not a call")
+        self.assertEqual(strip("Plain answer."), "Plain answer.")
 
     def test_tool_call_syntax_inside_a_code_fence_is_not_a_written_call(self):
         G.resolve = lambda role, quiet=False: ("m", "local")

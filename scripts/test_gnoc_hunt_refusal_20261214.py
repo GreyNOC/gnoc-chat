@@ -69,6 +69,20 @@ class NaturalLanguageEndpointOrders(unittest.TestCase):
             self.assertIsNone(cli.endpoint_hunt_request(line), line)
 
 
+    def test_a_question_about_a_site_is_not_an_order(self):
+        """QAQC 2026-12-14: the lead-ins made "can you check whether <host> is down?" an order, which minted an
+        authorized engagement out of a question. A question is an order only with a testing verb."""
+        from gnoc_core import cli
+        for line in ("can you check whether " + self.HOST + " is down?",
+                     "could you look at " + self.HOST + "?",
+                     "hi, can you test " + self.HOST + "?",
+                     "would you try " + self.HOST + "?"):
+            self.assertIsNone(cli.endpoint_hunt_request(line), line)
+        for line in ("can you probe " + self.HOST + "?", "could you scan " + self.HOST + "?",
+                     "hi, can you hunt " + self.HOST + "?"):
+            self.assertIsNotNone(cli.endpoint_hunt_request(line), line)
+
+
 class NoIdentitiesMatrix(unittest.TestCase):
     def setUp(self):
         self.ctx = G.Ctx({"program": "tprog"})
