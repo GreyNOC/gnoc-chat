@@ -187,8 +187,10 @@ def stage_learning(rep):
 def stage_tests(rep):
     out = {}
     ok = True
-    # the scope gate guards every shell probe gnoc chat makes; its false blocks and true blocks are pinned too
-    for t in sorted(glob.glob(os.path.join(HERE, "test_gnoc_*.py"))) + [os.path.join(HERE, "test_scope_gate.py")]:
+    # the scope gate guards every shell probe gnoc chat makes; its false blocks and true blocks are pinned too.
+    # slop-gate is the pre-send report gate; its tests are named outside the gnoc prefix, so they are named here.
+    extra = [os.path.join(HERE, n) for n in ("test_scope_gate.py", "test_slop_gate.py")]
+    for t in sorted(glob.glob(os.path.join(HERE, "test_gnoc_*.py"))) + [p for p in extra if os.path.isfile(p)]:
         t0 = time.time()
         r = subprocess.run([sys.executable, "-W", "ignore::ResourceWarning", t], capture_output=True, text=True,
                            cwd=HERE, timeout=900)

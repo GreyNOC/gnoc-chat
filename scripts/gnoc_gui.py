@@ -34,6 +34,7 @@ import os
 import re
 import secrets
 import shutil
+import socketserver
 import subprocess
 import sys
 import threading
@@ -1139,6 +1140,104 @@ def open_window(url):
 
 
 # ---------------------------------------------------------------------- HTTP
+# ----------------------------------------------------------------- the update line (bottom left of the home screen)
+# gnoc_update ships next to this file in a release. A source checkout has none, so the line stays hidden there.
+# The check reads the updater's own cached state and refreshes it in the background at most once an hour. The
+# install is the updater's own `update --yes`, which checks the release's signatures before it replaces anything.
+_UPD = {"busy": False, "result": "", "error": ""}
+_UPD_LOCK = threading.Lock()
+_UPD_CHECK_S = 3600
+
+
+def _updater():
+    try:
+        import gnoc_update
+        return gnoc_update
+    except Exception:  # noqa: BLE001 - no updater here means no update line
+        return None
+
+
+def _updates_allowed():
+    """The /privacy switches, which the launcher's own check honours. The window must not become the one place
+    that keeps asking the release server after updates were turned off (QAQC 2026-12-14)."""
+    try:
+        import gnoc_privacy
+        return gnoc_privacy.allowed("updates")
+    except Exception:  # noqa: BLE001 - no privacy module (a test tree) means no switch to honour
+        return True
+
+
+def _refresh_quiet(U):
+    try:
+        U.refresh()
+    except Exception:  # noqa: BLE001 - a failed background check is retried on the next poll
+        pass
+
+
+def update_status():
+    U = _updater()
+    if U is None:
+        return {"supported": False, "available": False}
+    if not _updates_allowed():
+        return {"supported": True, "available": False, "off": "update checks are off in /privacy"}
+    try:
+        mine = U.installed_version() or ""
+        st = U._read_state()
+        latest = str(st.get("latest") or "")
+        if time.time() - float(st.get("checked_at") or 0) > _UPD_CHECK_S and not _UPD["busy"]:
+            threading.Thread(target=_refresh_quiet, args=(U,), daemon=True).start()
+        held = bool(st.get("held_back"))
+        available = bool(latest and mine and U.newer(latest, mine)) and not held
+        with _UPD_LOCK:
+            busy, result, error = _UPD["busy"], _UPD["result"], _UPD["error"]
+        return {"supported": True, "mine": mine, "latest": latest, "available": available, "held": held,
+                "busy": busy, "result": result, "error": error}
+    except Exception as e:  # noqa: BLE001 - the line shows the failure instead of breaking the page
+        return {"supported": True, "available": False, "error": f"{type(e).__name__}: {e}"}
+
+
+def update_install():
+    U = _updater()
+    if U is None:
+        return "no updater in this copy"
+    with _UPD_LOCK:
+        if _UPD["busy"]:
+            return "busy"
+        _UPD.update(busy=True, result="", error="")
+
+    def run():
+        out = io.StringIO()
+        mine = U.installed_version() or ""
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                rc = U.update(["--yes"], quiet=True, restart=False)
+            lines = [x for x in out.getvalue().splitlines() if x.strip()]
+            with _UPD_LOCK:
+                if rc == 0:
+                    # rc 0 is also what the updater returns when it only DOWNLOADED a .deb and printed
+                    # "Install it with: sudo apt install ..." (it cannot run sudo by itself). The window must not
+                    # claim "Updated ... restart gnoc" when the running copy is unchanged (QAQC 2026-12-14).
+                    now = U.installed_version() or ""
+                    last = getattr(U, "_LAST_INSTALLED", None) or [None]
+                    landed = bool(last[0]) or (now and now != mine)
+                    if landed:
+                        _UPD["result"] = "installed"
+                    else:
+                        _UPD["error"] = next((x.strip() for x in reversed(lines) if "Install it with" in x),
+                                             lines[-1].strip() if lines else "the update did not install")
+                else:
+                    _UPD["error"] = lines[-1].strip() if lines else "the update did not install"
+        except Exception as e:  # noqa: BLE001 - reported on the line, never raised into the page
+            with _UPD_LOCK:
+                _UPD["error"] = f"{type(e).__name__}: {e}"
+        finally:
+            with _UPD_LOCK:
+                _UPD["busy"] = False
+
+    threading.Thread(target=run, daemon=True).start()
+    return "started"
+
+
 def _same(given, token):
     """Constant-time token check that cannot raise: compare_digest on str refuses non-ASCII, which turned a header
     like "X-Gnoc-Token: é" into an unhandled exception instead of a 403."""
@@ -1225,6 +1324,8 @@ def make_handler(hub, token, host_ok):
                 return self._json(200, hub.models())
             if u.path == "/api/usage":
                 return self._json(200, hub.usage())
+            if u.path == "/api/update":
+                return self._json(200, update_status())
             if u.path == "/api/sessions":
                 return self._json(200, {"sessions": hub.sessions(q.get("q", [""])[0])})
             if u.path == "/api/events":
@@ -1268,6 +1369,10 @@ def make_handler(hub, token, host_ok):
                 return self._json(200, {"result": hub.conversation(str(data.get("action", "")), data.get("sid"),
                                                                    str(data.get("title", ""))[:1000],
                                                                    data.get("pinned") is True)})
+            if path == "/api/update":
+                if str(data.get("action", "")) != "install":
+                    return self._json(400, {"error": "action"})
+                return self._json(200, {"result": update_install()})
             if path == "/api/pickfolder":
                 return self._json(200, {"path": pick_folder(str(data.get("start") or ""))})
             if path == "/api/open":
@@ -1297,6 +1402,14 @@ def _std_streams():
         sys.stdin = io.StringIO("")
 
 
+class _Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer.server_bind asks reverse DNS for its own address (socket.getfqdn) before it listens: where the
+        # resolver does not answer for 127.0.0.1 (the macOS CI runner, ~30 s) the window waited that long
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = str(self.server_address[0]), self.server_address[1]
+
+
 def main(argv):
     _std_streams()
     port = 0
@@ -1312,7 +1425,7 @@ def main(argv):
     token = secrets.token_urlsafe(24)
     hub = Hub()
     try:
-        srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), None)
+        srv = _Server(("127.0.0.1", port), None)
     except OSError as e:   # --port N already taken (an open gnoc gui on it, most likely)
         print(f"gnoc gui: cannot listen on 127.0.0.1:{port} ({e}); leave out --port to pick a free one",
               file=sys.stderr)

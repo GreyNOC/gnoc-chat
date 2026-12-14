@@ -111,10 +111,22 @@ def _inside_ws(path):
         alt = os.path.realpath(os.path.join(STATE.ws, os.path.relpath(p, rt)))
         if os.path.exists(alt):
             p = alt
-    for r in {root(), STATE.ws, DELIVERABLES}:
+    for r in _roots_real(root(), STATE.ws, DELIVERABLES):
         if p == r or p.startswith(r + os.sep):
             return p
     return None
+
+
+def _roots_real(*roots):
+    """Each root as given and as resolved. `p` above is resolved, and a root reached through a symlink (macOS's
+    /tmp and /var are links into /private, a project folder opened through a link or a Windows junction) never
+    prefixed it, so every file in such a repo was "no such file" (macOS CI, 2026-12-11)."""
+    out = []
+    for r in roots:
+        for v in (r, os.path.realpath(r)):
+            if v and v not in out:
+                out.append(v)
+    return out
 
 
 def _is_secret(p):
@@ -129,7 +141,7 @@ def _is_secret(p):
 
 
 def _rel(p):
-    for r in (root(), STATE.ws):
+    for r in _roots_real(root(), STATE.ws):   # a resolved path is relative to the resolved root (see _roots_real)
         if p == r or p.startswith(r + os.sep):
             return os.path.relpath(p, r)
     return p
@@ -220,7 +232,7 @@ def _sandbox_fence(ctx, path, tool="this tool"):
 
 
 def _fence(ctx, path):
-    """A worker given one program read another program's hunt notes (the user's meta goal, 2026-10-22: program-86, pixelco,
+    """A worker given one program read another program's hunt notes (the user's meta goal, 2026-10-22: program-87, pixelco,
     nba and 8x8 hypotheses out of hunt-archive/) and digested them as meta findings. The lead is not fenced."""
     why = _sandbox_fence(ctx, path, "this file tool")
     if why:

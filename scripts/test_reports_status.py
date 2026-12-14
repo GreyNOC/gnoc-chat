@@ -130,8 +130,8 @@ class DraftCountPerProgram(unittest.TestCase):
 
 class UnderscoreProgramHandles(unittest.TestCase):
     """`<venue>_<program>_<slug>` was split on the first underscore, with a comment asserting that no
-    program handle contains one. program-19, program-32, program-61, program-50 and program-67 all
-    do. program-19/autorelease-... was read as program "massive", slug "public_autorelease-...",
+    program handle contains one. program-20, program-33, program-62, program-51 and program-68 all
+    do. program-20/autorelease-... was read as program "massive", slug "public_autorelease-...",
     the dedup check then missed the real row, and a PHANTOM held draft appeared for a program with
     nothing on disk (2026-10-25)."""
 
@@ -161,4 +161,4 @@ class UnderscoreProgramHandles(unittest.TestCase):
 
     def test_an_underscore_program_keeps_its_whole_handle(self):
         named = {r[2] for r in self.rows if len(r) > 2}
-        self.assertNotIn("massive", named, "program-19 must not be truncated to massive")
+        self.assertNotIn("massive", named, "program-20 must not be truncated to massive")

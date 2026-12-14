@@ -122,7 +122,7 @@ def locate(program, evidence):
     """-> dict(file, line, lines, idx, value, keyname, decoded, stale). The exact value is found by its hash: first in
     the raw lines around the reported line (it can sit mid-token, e.g. inside a 2.7 KB cookie), then inside base64
     tokens of those lines (raw or url-decoded), because gitleaks/trufflehog decode before matching: on 2026-10-21
-    every program-46 hit sat in a base64 JSON front-end config cookie. value is None when nothing hashes to it."""
+    every program-47 hit sat in a base64 JSON front-end config cookie. value is None when nothing hashes to it."""
     m = EV_RE.match(evidence or "")
     if not m:
         return None

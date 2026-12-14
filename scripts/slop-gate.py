@@ -744,6 +744,25 @@ CTRL_CLAIM = [
 ]
 
 
+# A run is an artifact, not a word. The first version accepted any evidence text that
+# repeated "run" n times for an "n of n runs" claim, so one paragraph could back a claim
+# about five runs. Count numbered run/leg/wire files and numbered run headings instead;
+# the word count remains a second, weaker gate so ordinary prose cannot stand alone.
+RUN_CLAIM = re.compile(r"\b(\d+)\s+of\s+\1(?:\s+[\w-]+){0,2}\s+runs?\b", re.I)
+RUN_FILE = re.compile(r"(?:^|[-_.])(?:run|leg|wire)[-_.]?\d+(?:\D|$)", re.I)
+RUN_HEADER = re.compile(
+    r"^\s*(?:#{1,6}\s*|={2,}\s*)?(?:run|leg|wire)\s*[-_#:/]?\s*(\d+)\s*(?:$|[=:.)\]-])",
+    re.I | re.M)
+
+
+def run_evidence_count(corpus):
+    """Distinct numbered run artifacts: named run-1.log files or RUN 1 headings in a capture."""
+    files = {p for p in corpus.files
+             if any(RUN_FILE.search(part) for part in re.split(r"[\\/]", p))}
+    headings = {(p, int(n)) for p, text in corpus.files.items() for n in RUN_HEADER.findall(text)}
+    return max(len(files), len(headings))
+
+
 def check_controls(draft, corpus, res):
     if not corpus.dirs:
         res.add(10, "unbacked control claim", True, True, note="SKIPPED, no --evidence given")
@@ -756,13 +775,16 @@ def check_controls(draft, corpus, res):
             bad.append("draft claims a %s (line %s) and no evidence file records one"
                        % (name, lines[0]))
     for i, ln in enumerate(draft.lines, 1):
-        for m in re.finditer(r"\b(\d+)\s+of\s+\1\b", ln):
+        # Only a claim about runs counts here. A report also says "128 of 128 slots" and
+        # "16 of 16 perturbation nulls"; treating those as run claims demanded evidence
+        # for runs the report never mentioned.
+        for m in RUN_CLAIM.finditer(ln):
             n = int(m.group(1))
-            runs = len({re.sub(r"\d+", "#", f) for f in corpus.files})
-            marks = len(re.findall(r"\b(?:run|leg|wire_)", hay, re.I))
-            if marks < n:
-                bad.append("line %d claims %d of %d runs; evidence carries %d run markers"
-                           % (i, n, n, marks))
+            runs = run_evidence_count(corpus)
+            marks = len(re.findall(r"\b(?:run|leg|wire)(?:_|\b)", hay, re.I))
+            if runs < n or marks < n:
+                bad.append("line %d claims %d of %d runs; evidence carries %d run markers "
+                           "across %d run artifacts" % (i, n, n, marks, runs))
     res.add(10, "unbacked control claim", True, not bad, bad)
 
 
@@ -911,6 +933,15 @@ def selfcheck(as_json=False):
                 ok = False
         if expect.get("must_pass_hard") and fired:
             verdict = "known-good fired hard checks %s - investigate before weakening them" % fired
+            ok = False
+        missing = [p for p in [path, att, *ev] if p and not os.path.exists(p)]
+        if missing:
+            # A release tree does not ship reports/ or targets/, so the selfcheck's own
+            # fixtures are absent here. Treat that as "cannot prove the gate", never as
+            # "the known-good fixture passed": a missing fixture used to fall through
+            # with hard failures and still print ACCEPTANCE: PASS.
+            verdict = "FIXTURE MISSING: %s" % ", ".join(missing)
+            ok = False
         out.append({"fixture": label, "path": path, "hard_fails": fired,
                     "verdict": verdict, "checks": res.checks})
         if not as_json:

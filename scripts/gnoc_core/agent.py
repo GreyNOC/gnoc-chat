@@ -310,6 +310,11 @@ def _other_gpu_for_worker(lead_host):
 
 # the tool-free answer after a step limit: "a few lines" (see Agent._turn's step-limit branch)
 CLOSING_MAX_TOKENS = 3072
+# small talk ("hello", "thanks"): SMALL_TALK_SYSTEM asks for one or two sentences, so the reply is capped here. Without
+# a cap a small local model that starts repeating its introduction keeps going until the repetition check fires, and
+# the check fires late: a pasted "hello" reply ran 576 characters of the same paragraph before it stopped (GreyNOC
+# 2026-12-13). 160 tokens is about four sentences of plain English.
+SMALL_TALK_MAX_TOKENS = 160
 
 def _spinning(fn, spin, label):
     """fn, with the status line running for as long as it does. The end-of-turn notes summary is a worker call of
@@ -1722,6 +1727,20 @@ class Agent:
             for step in range(effort()["steps"]):
                 if TYPED.cutting:
                     raise _CutIn()
+                # RUNAWAY CEILING (2026-12-13): the per-tool breakers switch a tool off, but a small lead model kept
+                # re-sending the refused call, 700+ refusals in one chat turn, with no end to the turn. Once the turn
+                # has taken this many refusals in total, stop the step loop and say so, whatever the tools.
+                _refused_cap = int(__import__("os").environ.get("GNOC_TURN_REFUSAL_CEILING") or 20)
+                if int(self.ctx.s.get("_turn_refused") or 0) >= _refused_cap:
+                    answer = ("I stopped this turn: the model kept re-sending calls that were refused ("
+                              f"{self.ctx.s.get('_turn_refused')} refusals). Ask again with a narrower request.")
+                    say(dim("  ⎿  ") + orange("✻ ") + dim("stopped: too many refused calls this turn; ending it"))
+                    break
+                if int(self.ctx.s.get("_turn_text_calls") or 0) >= _refused_cap:
+                    answer = ("I stopped this turn: the model kept writing tool calls as text, and none of them ran ("
+                              f"{self.ctx.s.get('_turn_text_calls')} times). Ask again with a narrower request.")
+                    say(dim("  ⎿  ") + orange("✻ ") + dim("stopped: too many tool calls written as text this turn; ending it"))
+                    break
                 btw = take_btw()   # "/btw ..." typed while this turn was working
                 if btw:
                     msgs.append(btw)
@@ -1750,7 +1769,8 @@ class Agent:
                                          else _chat_think(model, True) if state.get("small_talk")
                                          else (state["think_cap"] if "think_cap" in state and _lead_think(model)
                                                else _chat_think(model))),
-                                     on_think=SPIN.thought, retry=False)
+                                     on_think=SPIN.thought, retry=False,
+                                     num_predict=SMALL_TALK_MAX_TOKENS if state.get("small_talk") else None)
                     except _STREAM_ERRORS as e:
                         if state["streaming"] and not _TOOLCALL_PARSE_FAIL.search(str(e)):
                             raise  # half an answer is already on screen: a retry would double it
@@ -2254,6 +2274,9 @@ class Agent:
                     break
                 written = text_tool_calls(answer)
                 if written:
+                    # TEXT CEILING (2026-12-14): calls written as text never reach dispatch, so the refusal total
+                    # cannot see them. Count each sighting per turn; the step loop stops at the same ceiling.
+                    self.ctx.s["_turn_text_calls"] = int(self.ctx.s.get("_turn_text_calls") or 0) + 1
                     # A tool the turn never OFFERED cannot be called through the interface, however often it is
                     # told to: "ok can you buffer the red team and ... get into our DB's" ran with site_redteam
                     # not offered, and three nudges later the turn ended on its fourth written call, nothing run
@@ -3588,6 +3611,7 @@ class Agent:
         self.s.pop("_turn_edit_last", None)   # fs._revert_note compares edits within one turn only
         self.s.pop("_turn_assert_flips", None)   # fs._assert_note: said once, in the turn that made them
         self.s.pop("_turn_refused", None)
+        self.s.pop("_turn_text_calls", None)
         self.s.pop("_turn_probes", None)
         with contextlib.suppress(Exception):
             announce_goal_change()  # a goal the agent set itself must not appear silently
@@ -3620,7 +3644,7 @@ class Agent:
         return answer
 
     def _turn_receipts(self, msgs, turn_start, start, answer):
-        """RECEIPTS (program-19 2026-11-25): after the final answer of a turn that probed, print the harness's
+        """RECEIPTS (program-20 2026-11-25): after the final answer of a turn that probed, print the harness's
         own list of the requests that went out (lead and bots, from the capture ledger), and say so when the
         answer states a different probe count. The same block is saved as a non-model note, so the next turn's
         model reads the true count instead of its own claim."""
@@ -3755,8 +3779,8 @@ class Agent:
                 prog = self.ctx.program
                 if prog != hunt_prog:
                     # pick_target(switch=true) moved the hunt to another programme mid-loop while this loop kept
-                    # carrying the OLD programme's goal text, so the directive read "[HUNT program-13 /
-                    # focus: ... program-50 ... app.example.com ...]" and the lead had to say so
+                    # carrying the OLD programme's goal text, so the directive read "[HUNT program-14 /
+                    # focus: ... program-51 ... app.example.com ...]" and the lead had to say so
                     # itself ("The directive was wrong", 2026-11-10 02:34Z). A focus written for one programme is
                     # not a focus for another: drop it, say so, and rebrief the new programme.
                     if goal:

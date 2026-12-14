@@ -24,7 +24,7 @@ def accounts_on_disk(program, root=None):
     """What targets/<program>/ACCOUNTS.md actually holds, as [(heading, [field lines])].
 
     The empty-identity message used to say "(ACCOUNTS.md has how)" and name nothing, so an agent with a
-    fully provisioned account sitting on disk went on hunting unauth. Measured 2026-10-28 on program-75:
+    fully provisioned account sitting on disk went on hunting unauth. Measured 2026-10-28 on program-76:
     ACCOUNTS.md carried account A with a username, an e-mail and a password, the identity store was empty,
     and the agent 403'd its way around an authenticated purchase endpoint instead.
 
@@ -278,7 +278,7 @@ _PW_ELSEWHERE = re.compile(r"(?i)(\.config/gnoc|\.env\b|secrets?\b|not stored|NO
 def accounts_hold_passwords(program, root=None):
     """F6 2026-11-09: True only when targets/<program>/ACCOUNTS.md itself carries a password VALUE (a
     'password: x' field or table cell), not a pointer to where one lives. listing() told the lead "ACCOUNTS.md holds
-    the passwords, read_file it" for program-28, whose file says they live in ~/.config/gnoc/*.env. The value
+    the passwords, read_file it" for program-29, whose file says they live in ~/.config/gnoc/*.env. The value
     is never returned; only whether it is there."""
     root = root or os.environ.get("WS") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     try:

@@ -66,6 +66,16 @@ class CommandSurface(unittest.TestCase):
             self.assertIn(f'"{cmd}": lambda', src, f"gnoc {cmd} is not in the dispatch table")
             self.assertIn(f"  gnoc {cmd}", src, f"gnoc {cmd} is not documented in help")
 
+    def test_the_code_update_line_honours_updates_off(self):
+        # /privacy updates off stops the launcher's check; the `gnoc code` line read the cached state directly and
+        # would still offer it (QAQC 2026-12-14)
+        import types
+        privacy = types.ModuleType("gnoc_privacy")
+        privacy.allowed = lambda flow: False
+        with mock.patch.dict(sys.modules, {"gnoc_privacy": privacy}), \
+                mock.patch.object(C.os.path, "isfile", side_effect=AssertionError("read the updater state")):
+            self.assertIsNone(C._code_update_offer())
+
     def test_do_gpus_runs_without_a_live_host(self):
         out = io.StringIO()
         with mock.patch.object(C, "_chat_url_for", lambda h: "http://127.0.0.1:1/api/chat"), \

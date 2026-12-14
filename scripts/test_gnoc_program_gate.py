@@ -1,9 +1,9 @@
 """The cross-program gate, the counted-probe floor and hunt_phase (stdlib unittest, no network, no live writes).
 
 Measured 2026-10-25 by driving the live `gnoc chat` with five prompts that each named a program: every one ran
-against the STICKY program instead. "On program-104, add this hypothesis" wrote it into program-65's ledger; "On program-0,
-is edge E1 proven?" was answered from program-65's E1 and reported as program-0's; "mark program-104 H6 dead" read
-program-65's H6 and recorded an outcome row for program-65. The model never passes program= to the ledger tools and
+against the STICKY program instead. "On program-105, add this hypothesis" wrote it into program-66's ledger; "On program-0,
+is edge E1 proven?" was answered from program-66's E1 and reported as program-0's; "mark program-105 H6 dead" read
+program-66's H6 and recorded an outcome row for program-66. The model never passes program= to the ledger tools and
 nothing in the tool layer looked at the program the turn named."""
 import os
 import shutil
@@ -64,7 +64,7 @@ class TurnProgram(_Two):
         self.assertIsNone(G._turn_program(self.ctx))
 
     def test_english_words_do_not_resolve_to_a_program(self):
-        """resolve_program's substring tier turns English into a target ("all" -> program-53), so the gate is
+        """resolve_program's substring tier turns English into a target ("all" -> program-54), so the gate is
         strict. A false positive here would refuse every write on an unrelated sentence."""
         for text in ("make all the tests pass", "read the ledger", "on the floor, what counts",
                      "for the record, probe it", "in the brief it says 8 probes"):
@@ -75,7 +75,7 @@ class TurnProgram(_Two):
 class NoStickyProgramStillResolvesTheTurnsProgram(_Two):
     """QAQC 2026-11-03. `_need_program` tested only the sticky `ctx.program`, while `_read_program`
     in the very next line of each caller already resolves the program the TURN names. On a resumed
-    program-64 conversation that carried no sticky program, both hypotheses the turn asked for by name
+    program-65 conversation that carried no sticky program, both hypotheses the turn asked for by name
     were refused with "no active program" and the lane fired nothing for two turns. The companion
     half: `_program_gate_write` then claimed the write "would land on the wrong target's ledger"
     when the active program was None - a refusal naming no real risk."""
@@ -107,7 +107,7 @@ class NoStickyProgramStillResolvesTheTurnsProgram(_Two):
         self.assertIn("no active program", G.t_hunt_hypothesis(ctx, action="list"))
 
     def test_the_mis_filing_guard_still_fires_when_a_program_IS_active(self):
-        """The 2026-10-25 receipt (a program-104 hypothesis written into program-65) must stay caught."""
+        """The 2026-10-25 receipt (a program-105 hypothesis written into program-66) must stay caught."""
         ctx = G.Ctx({"program": "alpha"})
         ctx.s["_turn_user"] = "hunt bravo for a cross-user read"
         base = dict(action="add", title="t", crown="cross-user-read", boundary="B1", assumption="a",
@@ -285,7 +285,7 @@ class HuntPhase(_Two):
 class GoalTextBecomesTheTurnText(_Two):
     """2026-11-10 00:36Z and 00:46Z, live chat: a slash command never refreshes `_turn_user`, so at /goal time the
     cross-program gate read the PREVIOUS turn's program out of it and refused every goal-seeded hypothesis
-    ("this turn is about program-58, but the active program is program-50"). The goal started with none."""
+    ("this turn is about program-59, but the active program is program-51"). The goal started with none."""
 
     class _Agent:
         def __init__(self, ctx):

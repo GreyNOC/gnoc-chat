@@ -179,6 +179,17 @@ class Vulnwatch(unittest.TestCase):
         self.assertEqual(V.upstream("2.41-12+deb13u4"), "2.41")
         self.assertTrue(V.vcmp("155.0.8059.79", "lt", "158.0.8127.36"))
 
+    def test_versions_compare_without_dpkg(self):
+        # macOS has no dpkg: every comparison was False there, so no outdated program was ever reported
+        with mock.patch("shutil.which", return_value=None), mock.patch("subprocess.run", side_effect=OSError):
+            for a, op, b in (("155.0.8059.79", "lt", "158.0.8127.36"), ("1:1.0", "gt", "9.9"),
+                             ("1.0~rc1", "lt", "1.0"), ("1.0", "lt", "1.0+deb1"), ("2.41-12+deb13u4", "gt", "2.41-12"),
+                             ("1.0a", "gt", "1.0"), ("1.01", "eq", "1.1"), ("10.3p1-1~bpo13+1", "lt", "10.3p1-1")):
+                self.assertTrue(V.vcmp(a, op, b), (a, op, b))
+            self.assertFalse(V.vcmp("1.0", "lt", "1.0"))
+            self.assertFalse(V.vcmp("", "lt", "1.0"))
+            self.assertFalse(V.vcmp("1.0", "bogus", "2.0"))
+
 
 class Inventory(unittest.TestCase):
     def test_podman_shim_is_not_docker_and_port_fallback_only_for_hidden_owners(self):

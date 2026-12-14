@@ -62,6 +62,8 @@ input.rn{width:100%;margin:2px 0;padding:5px 8px;font-size:.86rem}
 .sess .t{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sess .m{display:block;color:var(--muted);font-size:.72rem}
 .sidefoot{border-top:1px solid var(--line);padding:8px;display:flex;flex-direction:column;gap:2px}
+.upd{display:flex;align-items:center;gap:6px;padding:5px 6px;margin-bottom:4px;border:1px solid var(--line);border-radius:6px;font-size:.78rem;color:var(--text);background:var(--panel2)}
+.upd[hidden]{display:none}.upd span{flex:1;min-width:0}.upd button{font-size:.75rem;padding:3px 8px;white-space:nowrap}
 .sidefoot button{width:100%;border:0;justify-content:flex-start}.sidefoot button:hover{background:var(--panel2)}
 #modelbtn .mn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:"Cascadia Mono",Consolas,monospace;font-size:.78rem}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
@@ -212,6 +214,7 @@ dialog .db{padding:14px 16px;display:flex;flex-direction:column;gap:14px;max-hei
  <div class="sessq"><label class="sr" for="sessq">Search conversations</label><input id="sessq" type="search" placeholder="Search conversations" autocomplete="off" spellcheck="false" maxlength="200"></div>
  <nav id="sessions" aria-labelledby="sesshd"></nav>
  <div class="sidefoot">
+  <div id="updline" class="upd" hidden role="status"><span id="updtext"></span><button id="updbtn" class="primary" type="button">Update now</button></div>
   <button id="modelbtn" title="Model (click to change)"><span class="dot" id="mdot"></span><span class="mn" id="mname">model…</span></button>
   <button id="term" title="Open the terminal chat in its own window"><svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg>Terminal</button>
   <button id="keysbtn" title="Keyboard shortcuts (Ctrl+/)"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>Shortcuts</button>
@@ -558,6 +561,24 @@ async function loadInfo(){try{info=await api("/api/info")}catch(e){return}
  $("curLead").textContent=info.model||"none";$("curWorker").textContent=info.worker||"none";
  const me=(info.sessions||[]).find(s=>s.sid===info.sid);if(me&&me.named)setTitle(me.title);
  if(!sessQ)drawSessions(info.sessions||[],"")}
+
+/* the update line: shows when the updater has a newer signed release; "Update now" installs it (the updater checks the
+   signatures first) and says to restart gnoc, because the window keeps running the release it started with */
+let updSt=null,updTimer=0;
+function drawUpd(s){updSt=s;const line=$("updline"),t=$("updtext"),b=$("updbtn");
+ if(!s||!s.supported){line.hidden=true;return}
+ line.hidden=false;
+ if(s.busy){t.textContent="Updating to "+(s.latest||"the new release")+"…";b.hidden=true;return}
+ b.hidden=false;
+ if(s.result==="installed"){t.textContent="Updated to "+(s.latest||"the new release")+". Restart gnoc to run it.";b.hidden=true;return}
+ if(s.error){t.textContent="Update failed: "+s.error;b.textContent="Retry";return}
+ if(!s.available){line.hidden=true;return}
+ t.textContent="Update "+s.latest+" available";b.textContent="Update now";
+}
+async function loadUpd(){try{drawUpd(await api("/api/update"));if(updSt&&updSt.busy)pollUpd()}catch(e){}}
+function pollUpd(){clearTimeout(updTimer);updTimer=setTimeout(loadUpd,3000)}
+$("updbtn").onclick=async()=>{try{const r=await api("/api/update",{action:"install"});if(r.result==="busy")toast("An update is already running");await loadUpd()}catch(e){toast("Could not reach gnoc")}};
+loadUpd();setInterval(loadUpd,600000);
 
 /* the meter: the numbers /usage prints, and the context fill the terminal shows under each answer (/api/usage) */
 let usage=null,usageAt=0;

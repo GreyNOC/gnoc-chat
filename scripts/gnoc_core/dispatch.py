@@ -346,7 +346,7 @@ def _takes_program(name, TOOLS):
 
 
 def _apply_hunt_pin(name, args, TOOLS):
-    """A process pinned to one programme (HUNT_TARGET) works only that programme, bots included. On the program-19
+    """A process pinned to one programme (HUNT_TARGET) works only that programme, bots included. On the program-20
     hunt 2026-11-25 worker bots passed program='acmepay' and probed api.acmepay.example, and the rest of them had no
     programme at all ("no program named and none active") and fired nothing. A missing program= is filled with the
     pin; a different one is refused. Returns the refusal text, or ''.
@@ -826,7 +826,7 @@ def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
     _remote = getattr(ctx, "remote_approver", None)
     # A no is a no for the rest of the turn. Declined once, the same POST came back to the prompt three more
     # times in one turn (each a 180 s wait), because only the model was told and a 9B lead does not listen
-    # (program-50, 2026-12-01). The key is the action's TARGET, so a new body on the same URL is the same ask.
+    # (program-51, 2026-12-01). The key is the action's TARGET, so a new body on the same URL is the same ask.
     _no_key = None
     if need and isinstance(s, dict):
         _a = args if isinstance(args, dict) else {}
@@ -1229,6 +1229,28 @@ def defend_instead(command):
     return None
 
 
+def _turn_refusal_budget(ctx):
+    """How many calls this model reply may still consider before the turn's refusal ceiling (default 20).
+
+    The count cannot rise while a reply is being planned - refusals are added after the calls run - so a single
+    reply carrying 191 calls used to pass a "already at the ceiling" check that was false at its start and run
+    every one of them. The budget is taken ONCE, at the top of the reply, and spent per call."""
+    try:
+        cap = int(os.environ.get("GNOC_TURN_REFUSAL_CEILING") or 20)
+    except (TypeError, ValueError):
+        cap = 20
+    try:
+        used = int((ctx.s or {}).get("_turn_refused") or 0)
+    except (AttributeError, TypeError, ValueError):
+        used = 0
+    return max(0, cap - used)
+
+
+def _turn_ceiling_reached(ctx):
+    """True once this turn has taken GNOC_TURN_REFUSAL_CEILING refused calls (default 20), the same limit the step loop uses."""
+    return _turn_refusal_budget(ctx) <= 0
+
+
 def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
     """Approve serially (prompts), then run the approved calls in parallel. Returns tool messages, exactly one
     per call in order, whatever happens: a call with no matching tool message corrupts the history."""
@@ -1241,12 +1263,21 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
         "green", "re", "say", "show_result",
     )
     plan, asked, rewrites = [], [], []
+    # TURN CEILING INSIDE THE PLAN (2026-12-14): the step loop checks the turn's refusal total only BETWEEN steps, so
+    # one model reply carrying many calls ran them all (191 refused probe_matrix calls in one turn). The budget is
+    # read once, before any of this reply's calls run, and spent per call: the refusal count cannot change while the
+    # reply is being planned, so checking "already at the ceiling" inside this loop alone never fired (QAQC 2026-12-14).
+    budget = _turn_refusal_budget(ctx)
     for c in calls:
         name = ((c.get("function") if isinstance(c, dict) else None) or {}).get("name") or ""
         name = name if isinstance(name, str) else str(name)
         args = _args(c)
         asked.append(name)   # a rewritten call's tool message still answers the call the MODEL made
         rewrites.append(None)
+        if budget <= 0:
+            plan.append((name, args, "refused: this turn already reached its refusal ceiling; the call was not run"))
+            continue
+        budget -= 1
         try:
             # a builder's checks (an edit_file path found by its old text, previews) read ITS worktree
             with root_scope((ctx.s if isinstance(getattr(ctx, "s", None), dict) else {}).get("_root_override")):
@@ -1325,7 +1356,7 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
         _advance_edit_epoch(ctx, name, plan[i][1], r)  # so the NEXT run_tests/lint re-run is not a "repeat"
     # REFUSAL-STREAK BREAKER (2026-10-23): _repeat_note only catches the IDENTICAL call. A small lead model that is
     # refused by a tool's own validator re-sends a near-identical call (one word moved) and loops for a whole
-    # turn: on program-104, hunt_model was refused five times in a row while the exact-signature guard saw only three
+    # turn: on program-105, hunt_model was refused five times in a row while the exact-signature guard saw only three
     # repeats. Count consecutive refusals PER TOOL per turn, whatever the arguments, and switch the tool off
     # for the rest of the turn once it reaches the repeat limit, so the model has to move on.
     try:

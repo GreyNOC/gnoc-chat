@@ -626,7 +626,9 @@ def _loose_page(arg):
     if not m:
         return False
     d = os.path.dirname(os.path.realpath(os.path.expanduser(m.group(1))))
-    while d and d != "/":
+    # up to the drive's root, whatever it is called: "D:\\" is its own parent and never "/", so on native Windows
+    # this loop never ended (CI, 2026-12-12)
+    while d and os.path.dirname(d) != d:
         if os.path.exists(os.path.join(d, ".git")):
             return False
         d = os.path.dirname(d)
@@ -1381,7 +1383,7 @@ _BOUNTY_HOWTO = (
      "the scope and fix the tool's target list so it cannot repeat. Prompt, honest disclosure is what good-faith "
      "programs expect; hiding it is what costs trust. Answer about bug bounty, short; no tool."),
     # defense batch 25: "how do I pick which program to hunt on" listed gnoc's own tools and invented
-    # `gnoc reports/STATUS.md`, then offered to set_program program-65
+    # `gnoc reports/STATUS.md`, then offered to set_program program-66
     (re.compile(r"\b(?:pick|choose|select|find|decide)\w*\b[^.?!]{0,40}\b(?:programs?|targets?|bount(?:y|ies))\b"
                 r"(?=[^.?!]{0,40}\b(?:hunt|test|bug|bounty|start|on|to)\b)|\b(?:which|what)\s+(?:bug\s+bounty\s+)?"
                 r"programs?\s+(?:should|to)\b|\bgood\s+(?:first\s+)?(?:bug\s+bounty\s+)?programs?\b", re.I),

@@ -80,8 +80,10 @@ check("the agent is non-interactive (approvals refuse)", ask._agent.interactive 
 real = os.path.join(WS, ".claude")
 for label, p in (("AGENT_DIR", G.AGENT_DIR), ("SESSION", G.SESSION), ("SESSIONS_DIR", G.SESSIONS_DIR),
                  ("OUT_DIR", G.OUT_DIR), ("JOBS_DIR", G.JOBS_DIR), ("goal", gnoc_goal.PATH)):
-    check(f"{label} is isolated from the real state", str(p).startswith("/tmp") and
-          not str(p).startswith(real))
+    # the system's temp folder, not a literal /tmp: macOS's is under /var/folders (and /private/var resolved)
+    check(f"{label} is isolated from the real state",
+          any(os.path.realpath(str(p)).startswith(os.path.realpath(t) + os.sep)
+              for t in ("/tmp", __import__("tempfile").gettempdir())) and not str(p).startswith(real))
 check("a second question is refused, not queued", ask.busy() is False)
 
 # ---------- 4. scrubbing: no program name may leave
@@ -96,8 +98,8 @@ check(f"no program directory name in scrubbed output (leaked: {leaked or 'none'}
 probe = "A signed-in Acme customer account on Acme Pay reached the merchant portal."
 scrubbed = hard.text(probe)
 # The two hardening checks need a program directory to harden against. On the operator's machine that is the real
-# program-55; a fresh install has no targets/, so they also run on a throwaway workspace with one invented program.
-if os.path.isdir(os.path.join(WS, "targets", "program-55")):
+# program-56; a fresh install has no targets/, so they also run on a throwaway workspace with one invented program.
+if os.path.isdir(os.path.join(WS, "targets", "program-56")):
     check("the hardened deny set is larger than the dashboard's",
           len(hard.deny) > len(m.Scrubber(ws=WS).deny))
     check("a brand that is only a prefix of a program dir is caught", "acme" not in scrubbed.lower())

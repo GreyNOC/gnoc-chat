@@ -290,16 +290,7 @@ case "$TOOL" in
       # genuinely out of scope, so a commit message or report body merely NAMING an address was
       # hard-blocked (measured 5x in one session, 2026-10-27, plus lane F independently). The
       # lookbehind drops a token with "@" immediately before it; a userinfo URL
-      # (http://user@host/) is handled by the scheme branch above, never here. -P is GNU grep; if
-      # this build lacks it the || falls back to the original -E extraction, so the gate still fires.
-      # Capability-probe -P ONCE. It cannot be done with `grep -P ... || grep -E ...`: grep exits 1 on
-      # NO MATCH, which is exactly the success case here (the only candidate sat after an "@"), so the
-      # fallback fired and re-extracted without the lookbehind. Probe, then pick.
-      if printf 'a.bc' | grep -qoP 'a\.bc' 2>/dev/null; then
-        HOST_RE_MODE=P
-      else
-        HOST_RE_MODE=E
-      fi
+      # (http://user@host/) is handled by the scheme branch above, never here.
       # FILE NAMES THAT LOOK LIKE HOSTS (2026-11-25). Two false blocks, both from text that names a file:
       # a commit message naming "link-desktop.ps1" was refused as "OOS host link-desktop.ps" - the TLD
       # class [a-z]{2,} stopped before the digit and kept a PREFIX of the word - and "main.rs" in a path
@@ -313,13 +304,11 @@ case "$TOOL" in
       # than hosts, and a scheme'd URL on a .md or .sh host never reaches this branch - it is always
       # extracted and checked by the scheme'd branch above.)
       CMD_HL=$(printf '%s' "$CMD" | sed -E 's#/[A-Za-z0-9_.-]+\.(rs|ps)([^A-Za-z0-9_.-]|$)#/\2#gI' 2>/dev/null || printf '%s' "$CMD")
-      if [ "$HOST_RE_MODE" = P ]; then
-        HOSTS=$(printf '%s' "$CMD_HL" \
-                | grep -oiP '(?<![@A-Za-z0-9._-])([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}[a-z0-9_]*\(?' 2>/dev/null || true)
-      else
-        HOSTS=$(printf '%s' "$CMD_HL" \
-                | grep -oiE '([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}[a-z0-9_]*\(?' 2>/dev/null || true)
-      fi
+      # The part after an "@" is cut out first, then the plain -E extraction runs: the old lookbehind needed
+      # grep -P, which macOS's grep lacks, so there a commit message naming an address was blocked. One path
+      # on every grep and sed.
+      HOSTS=$(printf '%s' "$CMD_HL" | sed -E 's/@[A-Za-z0-9._-]+/@/g' \
+              | grep -oiE '([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}[a-z0-9_]*\(?' 2>/dev/null || true)
       HOSTS=$(printf '%s\n' "$HOSTS" \
               | grep -v '($' \
               | grep -viE '\.[a-z]*[0-9_][a-z0-9_]*$' \
@@ -343,7 +332,7 @@ esac
 # so a URL with NO PATH followed by prose punctuation keeps it: `https://app.example.com,` parsed as the
 # host `app.example.com,`. That token then (a) misses the RFC 2606 drop below, which requires the whole
 # token to be a hostname, and (b) is scope-matched malformed, so it NEVER matches - the gate hard
-# blocked `app.example.com,` as out of scope against program-64's OWN SCOPE.txt, and blocked `evil.example,`
+# blocked `app.example.com,` as out of scope against program-65's OWN SCOPE.txt, and blocked `evil.example,`
 # and `attacker.invalid)` that the reserved drop exists to allow. Measured 2026-11-03: with a path
 # (`https://app.example.com/casino,`) every case already passed, because / ends the match - only the
 # no-path form was affected. Stripping to the last hostname character makes the token MORE
@@ -373,7 +362,7 @@ HOSTS=$(printf '%s\n' "$HOSTS" | sed -E 's#[^A-Za-z0-9]+$##' 2>/dev/null || true
 # `re.search(r"https?://scrm-x\.brand\.com\.cn/...")` over the lane's OWN raw captures, reaches the
 # scheme'd extractor as `scrm-x\.brand\.com\.cn`: the backslashes survive (the extractor stops only
 # at / space quote backtick), so the token can match NO scope row and a LOCAL file grep was hard
-# blocked as an out-of-scope probe on a host whose wildcard apex sat in SCOPE.txt (program-50,
+# blocked as an out-of-scope probe on a host whose wildcard apex sat in SCOPE.txt (program-51,
 # 2026-11-10 03:15Z). A backslash is never part of a hostname; `\.` names the same byte as `.`, so
 # unescaping makes the token MORE canonical and a genuinely out-of-scope host still blocks after it.
 # Every backslash goes, not only the one before a dot: a non-raw Python string carries `\\.` and a
@@ -399,7 +388,7 @@ HOSTS=$(printf '%s\n' "$HOSTS" \
 # payout pages -- which the rules of engagement REQUIRE before the first packet -- was
 # hard-blocked. bugbounty.meta.com is Meta's portal, the same category as the platform
 # hosts below: a policy-documentation host, never a bounty asset. Meta's in-scope
-# ASSETS stay gated by targets/program-65/SCOPE.txt and are unaffected by this entry.
+# ASSETS stay gated by targets/program-66/SCOPE.txt and are unaffected by this entry.
 # CVE / security-documentation research hosts (read-only advisory + vendor-doc
 # sources, same category as nvd.nist.gov / cve.org; used for static CVE research,
 # never live-target probes): kubernetes.io, cloud.google.com + docs mirror, developers.google.com,
@@ -481,8 +470,8 @@ EODENY
   # for the whole session, so a WebFetch read ABOUT a different program - a brand-new
   # pre-intake candidate's own policy page, a CVE advisory, an OSS source file - resolves
   # PROG to whatever is locked and then fails the OOS-host check below, even though the
-  # read has nothing to do with that locked program (observed live: cloudflare, program-93,
-  # program-39 policy reads blocked while the session was locked to program-61). WebFetch is
+  # read has nothing to do with that locked program (observed live: cloudflare, program-94,
+  # program-40 policy reads blocked while the session was locked to program-62). WebFetch is
   # a passive GET + summarize - it cannot submit an exploit payload, run a scan, or mutate
   # target state - so it is not the kind of activity this gate exists to forbid; Bash and
   # the MCP send_http path (where curl/nuclei/sqlmap actually run) are UNCHANGED below and

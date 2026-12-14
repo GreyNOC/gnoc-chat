@@ -279,7 +279,11 @@ Nothing here fires a probe. Only `gnoc submit --send` (three confirmations) and 
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-if os.name == "nt" and not sys.flags.utf8_mode and os.environ.get("GNOC_UTF8_REEXEC") != "1":
+if (os.name == "nt" and __name__ == "__main__" and not sys.flags.utf8_mode
+        and os.environ.get("GNOC_UTF8_REEXEC") != "1"):
+    # Only when run as the command. Loaded as a module (the test suite does), it ran a copy of the importing
+    # program with that program's arguments, ignored Ctrl-C, and exited it: pytest stopped at collection on
+    # Windows with SystemExit before any test ran (CI, 2026-12-12).
     # Windows without UTF-8 mode opens every text file as cp1252, and gnoc writes UTF-8 (arrows, dashes) all over:
     # web_fetch failed on any page with a "\u2192" in it (2026-12-11). The mode can only be chosen when the
     # interpreter starts, so a start without it (python scripts\gnoc, an old gnoc.cmd) runs again with it.
@@ -4049,6 +4053,59 @@ def _ensure_opencode_model(pname, model):
         _write_opencode_cfg(cfg)
 
 
+def _code_update_offer():
+    """(latest, mine) when the updater already knows a newer signed release, else None. It reads the updater's own
+    cache only (the launcher's daily check and the chat window refresh it), so starting gnoc code makes no request."""
+    try:
+        import gnoc_privacy
+        if not gnoc_privacy.allowed("updates"):
+            return None   # /privacy updates off: the launcher's check is off, and this line must not outlive it
+    except Exception:  # noqa: BLE001 - no privacy module (a test tree) means no switch to honour
+        pass
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gnoc_update.py")
+    if not os.path.isfile(p):
+        return None   # a source checkout has no updater, so no line
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("gnoc_update_code", p)
+        U = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(U)
+        mine = U.installed_version() or ""
+        st = U._read_state()
+        latest = str(st.get("latest") or "")
+        if st.get("held_back") or not (latest and mine and U.newer(latest, mine)):
+            return None
+        return latest, mine
+    except Exception:  # noqa: BLE001 - the indicator never stops a session from starting
+        return None
+
+
+def _code_update_line(ask):
+    """The update indicator at the top of gnoc code. Returns True when it installed the update (the session then
+    stops: the running copy is the old one). `ask` is False for an endpoint hunt, which is not a terminal prompt."""
+    offer = _code_update_offer()
+    if not offer:
+        return False
+    latest, mine = offer
+    print(yellow(f"● update: gnoc chat {latest} is out (you have {mine})."), flush=True)
+    if not ask or not sys.stdin.isatty():
+        print(dim("  run  gnoc update  to install it"), flush=True)
+        return False
+    try:
+        answer = input("  Update now? [Y/n] ").strip().lower()
+    except EOFError:
+        return False
+    if answer not in ("", "y", "yes"):
+        return False
+    rc = subprocess.call([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gnoc_update.py"),
+                          "update", "--yes"])
+    if rc == 0:
+        print(green(f"gnoc chat {latest} is installed. Run  gnoc code  again to use it."), flush=True)
+        return True
+    print(red("the update did not install; gnoc code continues on " + mine), flush=True)
+    return False
+
+
 def do_code(args):
     """gnoc code [bugbounty|website|<path>] [--on desktop] [--model <name>]
                 [--endpoint <url> [--goal <text>]]
@@ -4100,6 +4157,8 @@ def do_code(args):
             print(yellow(f"desktop not reachable ({e}); using the laptop instead (gnoc models desktop)"))
             on = "local"
             model = model if model != def_model else _role_model("hunter", "qwen3:8b").split("@")[0]
+    if _code_update_line(ask=endpoint is None):
+        return
     pname = _ensure_opencode_provider(on)
     _ensure_opencode_model(pname, model)
     # an endpoint hunt is `opencode run`: one task, then it exits - "Ctrl-D or /exit" would be a lie
@@ -4143,7 +4202,7 @@ def do_code(args):
             "(scripts/gnoc_tools/http_request via `gnoc chat`, scripts/bbtools) rather than raw curl where\n"
             "those are the rule; every request goes only to that host. Write a confirmed bug up with its\n"
             "evidence under targets/" + str(got["program"]) + "/; do not submit anything anywhere.\n"
-            f"FOCUS: {goal or 'the endpoint\'s own attack surface'}."
+            "FOCUS: " + (goal or "the endpoint's own attack surface") + "."
         )
         rc = subprocess.call([oc, "run", brief, "-m", f"{pname}/{model}", "--dir", repo], cwd=WS)
         if rc != 0:
@@ -5548,7 +5607,7 @@ DEFAULT_SOAK = [
     "what changed in this repo in the last three commits? use git and summarise each",
     "search the hunt index for gatewayco and summarise in five lines what we already know",
     "run the test suite file scripts/test_gnoc_oast.py and tell me how many passed",
-    "read targets/program-32/TARGET-MODEL.md and tell me which trust boundary is weakest and why",
+    "read targets/program-33/TARGET-MODEL.md and tell me which trust boundary is weakest and why",
 ]
 
 

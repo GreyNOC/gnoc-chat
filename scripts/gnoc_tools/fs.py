@@ -695,6 +695,17 @@ GREP_LINES = 300
 GREP_LINE_MAX = 300
 
 
+def _strip_root(line, r):
+    """A grep line with the repo's own prefix taken off. grep is run on the resolved path, so the resolved root is
+    taken off too: through a linked folder (macOS's /var, a linked project) every hit kept its full path."""
+    # longest first, and only at the start: macOS's /var/x is also the tail of its real /private/var/x, so a plain
+    # replace of the shorter one left "/private" glued to the name and the secret-path check missed the file
+    for prefix in sorted({r.rstrip(_os.sep) + "/", _os.path.realpath(r).rstrip(_os.sep) + "/"}, key=len, reverse=True):
+        if line.startswith(prefix):
+            return line[len(prefix):]
+    return line
+
+
 def t_grep(ctx, pattern, path=".", glob=None, around=0, max_hits=5, ignore_case=False, files_only=False,
            context=0):
     (
@@ -751,9 +762,10 @@ def t_grep(ctx, pattern, path=".", glob=None, around=0, max_hits=5, ignore_case=
     except (TypeError, ValueError):
         context = 0
     # -Z: the file name ends in a NUL on match AND context lines (`file-12-text` context lines carried a dash, so
-    # the secrets-file filter never matched them and a key body leaked with context=2, QAQC r2)
-    flags = "-rIEZ" + ("" if files_only else "n") + ("i" if ignore_case else "") + ("l" if files_only else "")
-    cmd = ["grep", flags, "--exclude-dir=.git", "--exclude-dir=node_modules", "--exclude-dir=salvage",
+    # the secrets-file filter never matched them and a key body leaked with context=2, QAQC r2). Spelled --null:
+    # BSD grep (macOS) reads -Z as --decompress, so there the names came back bare and the key body leaked again
+    flags = "-rIE" + ("" if files_only else "n") + ("i" if ignore_case else "") + ("l" if files_only else "")
+    cmd = ["grep", flags, "--null", "--exclude-dir=.git", "--exclude-dir=node_modules", "--exclude-dir=salvage",
            "--exclude-dir=build", "--exclude-dir=dist", "--exclude-dir=__pycache__", "--exclude-dir=.venv",
            "--exclude-dir=worktrees", "--exclude-dir=profile-*",  # browser profiles: megabytes, no content
            "--exclude=.env*", "--exclude=*.pem", "--exclude=*.key", "--exclude=*.bak*",
@@ -793,7 +805,7 @@ def t_grep(ctx, pattern, path=".", glob=None, around=0, max_hits=5, ignore_case=
         capped = ([path] if len(lines) >= per_file else []) if one_file else [f for f, n in per.items() if n >= per_file]
         if capped:
             cuts.append(f"{len(capped)} file(s) stopped at {per_file} matches each ("
-                        + ", ".join(c.replace(root() + "/", "") for c in capped[:4])
+                        + ", ".join(_strip_root(c, root()) for c in capped[:4])
                         + (" ..." if len(capped) > 4 else "") + "): grep that file alone (path=<file>) for up to "
                         f"{GREP_ONE_FILE}, or narrow the pattern")
     if len(lines) > GREP_LINES:
@@ -814,7 +826,7 @@ def t_grep(ctx, pattern, path=".", glob=None, around=0, max_hits=5, ignore_case=
 
     def cut(l):
         nonlocal wide
-        l = l.replace(root() + "/", "")
+        l = _strip_root(l, root())
         if len(l) <= GREP_LINE_MAX:
             return l
         wide += 1
@@ -2098,10 +2110,16 @@ def t_apply_patch(ctx, patch=None, patch_file=None):
         return f"patch does not apply cleanly (nothing changed):\n{(chk.stdout + chk.stderr)[-1500:]}"
     # "checking file NEW (renamed from OLD)" / "(copied from OLD)": both names, each unquoted (patch quotes names
     # with special characters, in single OR double quotes)
+    # BSD patch (macOS) says "Patching file NAME using Plan A..." instead: read both, and refuse when neither shows,
+    # because then the check below would pass a patch whose real targets nobody saw (a hook was patched on macOS)
     real = []
-    for m in re.finditer(r"(?m)^checking file (.+?)(?: \((?:renamed|copied) from (.+)\))?$", chk.stdout):
+    for m in re.finditer(r"(?m)^(?:checking file (.+?)(?: \((?:renamed|copied) from (.+)\))?"
+                         r"|Patching file (.+?) using Plan \w+\.*)$", chk.stdout):
         real += [_unquote_name(x) for x in m.groups() if x]
     real = list(dict.fromkeys(real))
+    if not real:
+        return ("refused: patch(1) did not name the files it would change, so they cannot be checked; nothing "
+                "changed. Use edit_file or write_file for this change")
     for f in real:
         p = _inside_ws(f)
         why = ("refused: patch paths must be relative to the repo" if not p or os.path.isabs(f) or ".." in f.split("/")

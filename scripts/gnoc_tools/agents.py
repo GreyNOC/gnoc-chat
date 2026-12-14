@@ -572,12 +572,8 @@ def _worker_script(first, retry, outf):
 
 def _pid_running(pid):
     """True for a live process; a zombie (finished, not yet reaped by the chat) is not running."""
-    try:
-        with open(f"/proc/{int(pid)}/stat") as fh:
-            state = fh.read().rsplit(")", 1)[1].split()[0]
-        return state not in ("Z", "X")
-    except (OSError, ValueError, IndexError, TypeError):
-        return False
+    import gnoc_compat
+    return gnoc_compat.pid_alive(pid)
 
 
 def _job_attempt(text):
@@ -659,7 +655,8 @@ def _record_failed_job(outf, meta, label):
         minutes = round(max(0.0, (_now() - started).total_seconds()) / 60, 1)
     except (TypeError, ValueError):
         minutes = 0
-    rel = os.path.relpath(outf, WS) if os.path.realpath(outf).startswith(WS + os.sep) else outf
+    rel = (os.path.relpath(os.path.realpath(outf), os.path.realpath(WS))
+           if os.path.realpath(outf).startswith(os.path.realpath(WS) + os.sep) else outf)
     row = {"ts": _now().isoformat(timespec="seconds"), "lane": f"claude-worker:{meta.get('agent')}",
            "target": meta.get("program"), "vector": f"claude_worker {meta.get('agent')} ({meta.get('model')}) job",
            "verdict": "UNFIRED", "capability": "none", "probes": 0, "burst": False, "minutes": minutes,
@@ -842,7 +839,7 @@ def _ultra_plan(model, host, msgs):
 def _oversized_file_in(tasks):
     """(path, size) of the first file a brief names that a worker cannot ingest, else None.
 
-    2026-11-10 03:35Z program-50: the lead delegated "read raw/022350524378-get.json and extract the routes"
+    2026-11-10 03:35Z program-51: the lead delegated "read raw/022350524378-get.json and extract the routes"
     to the local 9B worker. The file is a 1.5 MB minified-bundle capture; the worker timed out after 420 s
     and the lead sat blocked the whole time (T-255: a small local worker is an executor, not a reader). A
     brief naming a file above DELEGATE_FILE_CAP is refused up front with the two tools that do the job."""
@@ -897,7 +894,7 @@ def _lead_tool_in(tasks):
     """A brief that names a LEAD-only tool sends the worker hunting the DISK for it: it grepped for fan_out and
     read invented paths like ./model/fan_out.py until its budget ran out (the user's meta session 2026-10-22)."""
     # Only names that cannot be ordinary words or path segments, and never one INSIDE a path: the brief
-    # "read targets/program-65/hunts/gnoc/ledger.json" is legitimate and must not be refused.
+    # "read targets/program-66/hunts/gnoc/ledger.json" is legitimate and must not be refused.
     (
         TOOLS, WORKER_TOOLS, re,
     ) = bind(
@@ -1316,7 +1313,7 @@ def t_second_opinion(ctx, question, context=""):
 def t_econ_status(ctx, bot=None):  # ECON: read-only view of the proof market
     import gnoc_economy as ECON
     if bot and bot not in ECON.participants():
-        # launch #19 asked econ_status(bot='program-104') and read "program-104: 0 RC" as the hunt's wallet
+        # launch #19 asked econ_status(bot='program-105') and read "program-105: 0 RC" as the hunt's wallet
         return (f"no bot named {bot!r}; bots are {', '.join(ECON.participants())}. The acting bot is "
                 f"{ECON.current_bot('lead')} ({ECON.balance(ECON.current_bot('lead'))} RC).")
     return ECON.status_text() if not bot else f"{bot}: {ECON.balance(bot)} RC, brier {ECON.brier(bot)}"
