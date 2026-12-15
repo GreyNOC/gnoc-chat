@@ -287,8 +287,17 @@ def re_cmd(agent, arg):
     import gnoc_re
     text = str(arg or "").strip()
     if not text:
-        say(red("  usage: /re <path-to-sample> [question]   (static only: the sample is never executed)"))
+        say(red("  usage: /re <path-to-sample> [--dynamic] [--yara RULEFILE] [question]   "
+                "(static only: the sample is never executed)"))
         return
+    yara_rules = None
+    if "--yara" in text.split():
+        parts = text.split()
+        i = parts.index("--yara")
+        if i + 1 < len(parts):
+            yara_rules = _os.path.expanduser(parts[i + 1].strip(chr(34)).strip(chr(39)))
+            del parts[i:i + 2]
+            text = " ".join(parts)
     path, _, question = text.partition(" ")
     dynamic = False
     for flag in ("--dynamic", "-d"):
@@ -302,9 +311,10 @@ def re_cmd(agent, arg):
     if not _os.path.exists(path):
         say(red("  no such sample: ") + path)
         return
-    say(dim(f"  static analysis of {path} - nothing is executed"))
+    say(dim(f"  deep static analysis of {path} - nothing is executed"))
     try:
-        res = gnoc_re.analyze(path, out_dir=_os.path.join(WS, ".claude/state/re"), dynamic=dynamic)
+        res = gnoc_re.analyze(path, out_dir=_os.path.join(WS, ".claude/state/re"), dynamic=dynamic,
+                              yara_rules=yara_rules)
     except Exception as e:  # noqa: BLE001 - a bad sample must not kill the chat
         say(red("  analysis failed: ") + f"{type(e).__name__}: {e}")
         return
@@ -338,6 +348,15 @@ def re_cmd(agent, arg):
     y = d.get("yara") or {}
     if y.get("ran"):
         say(dim("  yara: ") + (", ".join(y.get("matches") or []) or "no match"))
+    # deep layer: risk, ATT&CK, format findings, carving, code overview
+    try:
+        import gnoc_re_lab
+        for line in gnoc_re_lab.summary_lines(d):
+            if line.startswith("script:") and (d.get("script") or {}).get("language") == "text" and not d["script"].get("features"):
+                continue
+            say(dim("  ") + line)
+    except Exception:  # noqa: BLE001 - the summary above still stands
+        pass
     say(dim("  report: ") + str(res.get("report")))
     if question and hasattr(agent, "turn"):
         agent.turn("Reverse-engineering question about " + path + ": " + question

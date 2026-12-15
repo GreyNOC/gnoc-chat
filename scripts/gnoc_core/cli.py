@@ -23,14 +23,21 @@ AGENT_HELP = """  just talk: ask questions, tell it to hunt a program, read a re
                            off (writes, shell and non-GET HTTP run without asking; the scope gate and deny
                            lists still apply). /rt is the short form. A message that is ONLY a URL (or a raw
                            request pasted out of a proxy) starts the same hunt with approvals left on.
-  /re <path> [question]    (/rev, /reverse, /malware) STATIC reverse engineering and malware triage of a
-                           local sample: hashes, PE/ELF/
-                           Mach-O facts, sections and packing, imports, strings (ASCII + UTF-16), IOCs, the
-                           classic script obfuscation layers decoded, behaviour mapped to evidence, entry-point
-                           disassembly, optional YARA; .NET metadata names, Java class/jar members, VBA macro
-                           modules + dangerous calls, and --dynamic to EMULATE the entry point (unicorn: the
-                           syscalls are recorded, none is issued). The sample is DATA - it is never executed -
-                           and the report under .claude/state/re/<sha>/ says so. /malware is an alias.
+  /re <path> [question]    (/rev, /reverse, /malware) DEEP static reverse engineering and malware triage of
+                           a local sample: hashes; PE rich header/section flags+W+X/imports by category/
+                           exports/TLS/resources/version+manifest/embedded PE/PDB/load config/CLR/Authenticode/
+                           overlay/packer hints; ELF hardening (PIE/NX/RELRO/canary) and build-id/imports; Mach-O
+                           fat slices/dylibs/ObjC/encryption; APK binary manifest (permissions, exported
+                           components, debuggable) + DEX + natives; Office OOXML external rels/DDE/templates/
+                           embeddings. OLE Equation.3/Ole10Native, RTF objects; PDF decoded streams/JS/OpenAction/
+                           Launch; script obfuscation features; strings + IOCs, decoded script layers; carving
+                           (embedded PE/ZIP, base64, zlib/gzip, XOR key recovery); recursive disassembly
+                           (blocks, calls, imported APIs, string refs); a MITRE ATT&CK evidence map, an
+                           indicator risk score (not a verdict), builtin YARA plus --yara RULEFILE; .NET
+                           metadata, Java class/jar, VBA macros; --dynamic to EMULATE the entry point (ELF
+                           syscalls recorded, never issued; PE imports become recorded API stubs). The sample
+                           is DATA - it is never executed - and the report under .claude/state/re/<sha>/ says
+                           so. /malware is an alias.
                            Shell: `gnoc re <path> --dynamic`, `gnoc emulate <path>`, and `gnoc sample-run <path>
                            --image <local-image> --consent "..." --yes` (container, no network, read-only,
                            caps dropped - it refuses rather than weaken or pull an image).

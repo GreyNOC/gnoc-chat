@@ -5,6 +5,65 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Security: the internal-IP floor and hostile samples
+
+- **Obfuscated loopback spellings closed across every gate.** `ipaddress.ip_address` rejects the numeric
+  forms libc still resolves to 127.0.0.1/0.0.0.0 (`127.1`, `0177.0.0.1`, `0x7f000001`, `0x7f.0.0.1`,
+  `2130706433`, `127.000.000.001`, `0`). `lib_scope.program_allows()` classified them by SCOPE.txt
+  instead of `internal-ip` (so an in-scope row - and a leg - could lift the safety floor),
+  `gnoc_endpoint._host_floor()` accepted `127.1` as an endpoint host, the public bash fallback allowed
+  them when a scope row named the spelling, and `gnoc_secrets.reaches_gnoc_code()` missed them, so
+  `curl http://2130706433:<port>/` could reach gnoc code's local API on its live port. All four now
+  normalise inet_aton numeric forms (`lib_scope.legacy_ipv4` / `internal_address_reason`,
+  `_loopback_literal`); canonical loopback and other loopback ports stay open.
+  Tests: `scripts/test_gnoc_obfuscated_ip_20261215.py`.
+- **Zip bombs in `/re` are read bounded.** `gnoc_re_lab.apk()`/`office()` and `gnoc_re.java()`/`vba()`
+  called `ZipFile.read()` on hostile entries before slicing, so a ~130 KB APK or macro document whose
+  entry inflates to gigabytes could exhaust the chat process. Every entry read now goes through a
+  bounded `ZipExtFile.read(cap)` (manifest 4 MB, dex 16 MB, embedded objects 4 MB, VBA 8 MB, ...);
+  direct tests pin a 64 MB-per-entry bomb under 56 MB peak.
+- **`apk()` duplicate-name scan is linear.** The old `names.count(n)` over 30k+ zip entries was
+  O(entries^2) and could hang a turn; a single `Counter` pass replaces it.
+- **PE emulation has a total memory budget.** A sample looping `VirtualAlloc(16 MB)` mapped 800 MB in
+  the host process while the instruction/clock budget was unspent. `emulate_pe` now caps total emulated
+  allocation at 128 MB (later calls return 0) and reports `alloc_limit`/`alloc_used`.
+- `elf_deep` caps dynamic-symbol iteration at 20,000 entries against a hostile symbol table.
+
+### Reverse engineering and malware analysis: deep static lab
+
+- **`gnoc_re_lab.py`** (new): the static depth layer behind `/re` and the `malware` tool. Parsers read bytes
+  only - no execution, import, shell or socket.
+  - **PE:** rich header, section flags and W+X, entry-section sanity, imports with API categories, delay
+    imports, exports/forwarders, TLS callbacks, resources (version info, manifest incl. uiAccess/autoElevate/
+    requireAdministrator, embedded PE), debug directory + PDB path, load config/CFG/SafeSEH, CLR header,
+    Authenticode certificate table, checksum, overlay, known-packer signatures and a packing heuristic.
+  - **ELF:** segments/sections + entropy, NEEDED/RPATH/RUNPATH, imports/exports, hardening (PIE, NX, RELRO,
+    canary, FORTIFY, stripped/static), build-id, Go/Rust/GCC markers, W+X indicators.
+  - **Mach-O:** fat slices, segments/sections, dylibs, LC_MAIN entry, UUID, code signature, encryption info,
+    symbol table (ObjC classes and suspicious imports).
+  - **APK:** binary AndroidManifest parser (package/version/SDK, permissions, dangerous permissions,
+    exported components + intent filters, accessibility/device-admin abuse, debuggable/allowBackup/cleartext),
+    DEX string/class extraction, native libs, asset payloads, signer blobs and zip anomalies.
+  - **Office:** OOXML external relationships, attached template, DDE/DDEAUTO field instructions, embedded
+    objects, data connections, XLM sheets; OLE streams (Equation.3, Ole10Native, EncryptedPackage, embedded
+    PE); RTF `\objdata` hex decoding.
+  - **PDF:** object/stream census, bounded Flate/ASCIIHex/ASCII85 decoding, JavaScript snippets, `/OpenAction`,
+    `/AA`, `/Launch`, `/EmbeddedFile`, `/URI`, `/XFA`, encryption and embedded payloads.
+  - **Scripts:** language guess and obfuscation/behaviour features, analysed on decoded layers too.
+  - **Carving:** embedded PE/ZIP/ELF/PDF, base64 literals, zlib/gzip streams, single-byte XOR key recovery.
+  - **Analysis:** MITRE ATT&CK evidence map (import/indicator-backed; benign binaries stay quiet),
+    deterministic 0-100 indicator risk score with reasons (explicitly "not a verdict"), builtin YARA rules
+    (run when none given) with string offsets, and bounded recursive disassembly (blocks, calls, imported
+    API calls, string references, syscall/anti-analysis instructions).
+- **`gnoc_re_dyn.py`:** PE entry emulation with imports replaced by recorded API stubs (VirtualAlloc maps
+  emulated memory, GetProcAddress returns another stub, IsDebuggerPresent returns 0); syscalls are
+  intercepted and never issued.
+- **`malware` tool / `/re`:** new actions `deep`, `macho`, `apk`, `office`, `pdf`, `script`, `carve`,
+  `attack`, `iocs`, `emulate`, `rulegen`; `pe`/`elf`/`analyze` include deep evidence; `/re` accepts
+  `--yara RULEFILE` and prints risk/ATT&CK/format summaries. Everything stays static (the sample is data).
+- Tests: `scripts/test_gnoc_re_lab.py` (33 tests) builds PE/Mach-O/APK+AXML+DEX/PDF/OOXML/RTF/XOR fixtures
+  in code and pins every parser, the PE emulator, ATT&CK/risk calibration and the never-execute invariants.
+
 ### What counts as verified
 
 - **A code review is not a run.** Three edits followed only by a `code_review` closed a coding turn as verified; the

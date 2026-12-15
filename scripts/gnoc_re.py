@@ -50,6 +50,15 @@ ARCH = {0x8664: "x86-64", 0x14c: "x86", 0xaa64: "arm64", 0x1c0: "arm", 0x200: "i
 MACHINE_ELF = {0x3e: "x86-64", 0x03: "x86", 0xb7: "arm64", 0x28: "arm"}
 
 
+def _zip_read(z, name, cap=4 * 1024 * 1024):
+    """A zip entry, bounded to `cap` uncompressed bytes (a hostile sample can be a zip bomb)."""
+    try:
+        with z.open(name) as fh:
+            return fh.read(cap + 1)[:cap]
+    except Exception:  # noqa: BLE001 - a bad entry reads as empty
+        return b""
+
+
 def _sha256(data):
     return hashlib.sha256(data or b"").hexdigest()
 
@@ -476,7 +485,7 @@ def java(data, path=None):
                 out["class_names"] = [c[:-6].replace("/", ".") for c in classes[:120]]
                 for name in classes[:6]:
                     try:
-                        sub = java(z.read(name))
+                        sub = java(_zip_read(z, name, 4 * 1024 * 1024))
                         out["methods"].extend(sub.get("methods") or [])
                         out["strings"].extend(sub.get("strings") or [])
                     except Exception:  # noqa: BLE001
@@ -629,7 +638,7 @@ def vba(data, open_ole=None):
                 if not names:
                     out["note"] = "no vbaProject.bin in the package (no macros)"
                     return out
-                blob = z.read(names[0])
+                blob = _zip_read(z, names[0], 8 * 1024 * 1024)
                 out["source_entry"] = names[0]
         except zipfile.BadZipFile as e:
             out["note"] = f"bad zip: {e}"
@@ -791,12 +800,96 @@ def analyze(path, out_dir=None, yara_rules=None, disasm=True, dynamic=False):
         if vb.get("modules") or vb.get("source_entry") or vb.get("kind") == "ole":
             detail["vba"] = vb
     detail["capabilities"] = capabilities((detail.get("pe") or {}).get("imports") or [], text, kind)
+
+    # ---- deep static layer (gnoc_re_lab): format parsers, carving, code overview, ATT&CK, risk
+    lab = None
+    try:
+        import gnoc_re_lab as lab
+    except Exception:  # noqa: BLE001 - the basic report still stands without the deep layer
+        lab = None
+    if lab is not None:
+        try:
+            if kind == "pe":
+                detail["pe_deep"] = lab.pe_deep(data)
+            elif kind == "elf":
+                detail["elf_deep"] = lab.elf_deep(data, path)
+            elif kind in ("macho", "machofat"):
+                detail["macho"] = lab.macho_deep(data)
+            if data[:2] == b"PK" or data[:4] == b"\xd0\xcf\x11\xe0" or data[:5].lower() == b"{\\rtf":
+                apk_res = lab.apk(data)
+                if apk_res.get("available"):
+                    detail["apk"] = apk_res
+                off_res = lab.office(data)
+                if off_res.get("available"):
+                    detail["office"] = off_res
+            if data[:4] == b"%PDF" or data.find(b"%PDF-", 0, 1024) >= 0:
+                pdf_res = lab.pdf_deep(data)
+                if pdf_res.get("available"):
+                    detail["pdf"] = pdf_res
+            if kind in ("text", "script", "data") or (detail.get("office") or {}).get("kind") == "rtf":
+                sc = lab.script_deep(data)
+                if sc.get("available"):
+                    # analyse the DECODED layers too: an encoded cradle is still a cradle
+                    if layers:
+                        sc2 = lab.script_deep("\n".join(x["text"] for x in layers).encode("utf-8", "replace"))
+                        if sc2.get("available"):
+                            by_name = {f["name"]: f for f in sc.get("features") or []}
+                            for f in sc2.get("features") or []:
+                                if f["name"] in by_name:
+                                    by_name[f["name"]]["count"] += f["count"]
+                                else:
+                                    sc.setdefault("features", []).append(f)
+                            for u in sc2.get("urls") or []:
+                                if u not in sc.setdefault("urls", []):
+                                    sc["urls"].append(u)
+                            sc["decoded_analysis"] = True
+                    detail["script"] = sc
+            detail["carve"] = lab.carve(data)
+            if disasm and kind in ("pe", "elf"):
+                detail["code"] = lab.code_overview(data, kind)
+            imports_for_map = ((detail.get("pe") or {}).get("imports")
+                               or (detail.get("pe_deep") or {}).get("imports") or [])
+            import_names = set()
+            for entry in imports_for_map:
+                if isinstance(entry, dict):
+                    for fn in entry.get("functions") or []:
+                        import_names.add(str(fn).lower())
+            strong_caps = []
+            for cap in detail.get("capabilities") or []:
+                ev = [str(x) for x in (cap.get("evidence") or [])]
+                if kind in ("text", "script", "data"):
+                    strong_caps.append(cap)
+                elif len(ev) >= 2 or any(e.lower() in import_names
+                                         or e.lower().rstrip("aw") in {n.rstrip("aw") for n in import_names}
+                                         for e in ev):
+                    strong_caps.append(cap)
+            extra = []
+            for key in ("pe_deep", "elf_deep", "apk", "office", "pdf"):
+                obj = detail.get(key) or {}
+                if isinstance(obj, dict):
+                    extra.extend(str(x) for x in (obj.get("indicators") or []))
+            sc = detail.get("script") or {}
+            for f in sc.get("features") or []:
+                extra.append(f"{f.get('name')} {f.get('desc')}")
+            extra.extend(sc.get("urls") or [])
+            extra.extend(str(x.get("text", ""))[:4000] for x in layers)
+            detail["attack"] = lab.attack_map(strong_caps, imports_for_map,
+                                              text if kind in ("text", "script", "data") else "",
+                                              extra, kind=kind)
+        except Exception as e:  # noqa: BLE001 - a deep parser must not kill triage
+            detail["deep_note"] = f"deep layer stopped: {type(e).__name__}: {e}"
+
     if disasm and kind == "pe":
         detail["entry"] = disasm_entry(data, (detail.get("pe") or {}).get("entry_rva"))
     if dynamic and kind in ("pe", "elf"):
         import gnoc_re_dyn
         detail["emulation"] = gnoc_re_dyn.emulate(data=data, max_ins=50_000)
     detail["yara"] = _yara(path, yara_rules)
+    if lab is not None:
+        try:
+            detail["risk"] = lab.risk_assess(detail, info, detail.get("attack"), detail.get("yara"))
+        except Exception:  # noqa: BLE001
+            pass
     res = {"identify": info, "detail": detail, "when": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     if out_dir:
         res["report"] = write_report(res, out_dir)
@@ -804,16 +897,41 @@ def analyze(path, out_dir=None, yara_rules=None, disasm=True, dynamic=False):
 
 
 def _yara(path, rules):
+    """Run the caller's rules, or the builtin curated set when none were given. Matches are leads."""
+    source = rules
+    builtin = False
     if not rules:
-        return {"ran": False, "note": "no rules given (--yara PATH)"}
+        try:
+            import gnoc_re_lab
+            source = gnoc_re_lab.default_yara_rules()
+            builtin = True
+        except Exception:  # noqa: BLE001
+            return {"ran": False, "note": "no rules given (--yara PATH)"}
     try:
         import yara
     except Exception:  # noqa: BLE001
         return {"ran": False, "note": "yara module not installed"}
     try:
-        compiled = yara.compile(filepath=rules) if os.path.isfile(rules) else yara.compile(source=rules)
+        if not builtin and os.path.isfile(rules):
+            compiled = yara.compile(filepath=rules)
+        else:
+            compiled = yara.compile(source=source)
         matches = compiled.match(filepath=str(path), timeout=30)
-        return {"ran": True, "matches": [m.rule for m in matches]}
+        details = []
+        for m in matches[:40]:
+            row = {"rule": m.rule, "tags": list(getattr(m, "tags", []) or []), "strings": []}
+            try:
+                for sm in (getattr(m, "strings", None) or [])[:12]:
+                    ident = getattr(sm, "identifier", "")
+                    for inst in (getattr(sm, "instances", None) or [])[:6]:
+                        off = getattr(inst, "offset", None)
+                        if off is not None:
+                            row["strings"].append({"id": ident, "offset": hex(off)})
+            except Exception:  # noqa: BLE001 - offsets are best effort
+                pass
+            details.append(row)
+        return {"ran": True, "matches": [m.rule for m in matches],
+                "details": details, "rules": "builtin" if builtin else "custom"}
     except Exception as e:  # noqa: BLE001
         return {"ran": False, "note": f"{type(e).__name__}: {e}"}
 
@@ -824,6 +942,9 @@ def report_md(res):
          f"- sha256: `{i['sha256']}`", f"- md5: `{i['md5']}`", f"- size: {i['size']} bytes",
          f"- kind: {i['kind']}", f"- file: {i.get('file') or '(file tool absent)'}",
          f"- analysed: {res['when']} (STATIC ONLY - the sample was never executed)", ""]
+    rk = d.get("risk") or {}
+    if rk:
+        L += [f"- **indicator score: {rk.get('level')} {rk.get('score')}/100** — {rk.get('note')}", ""]
     p = d.get("pe") or {}
     if p:
         L += ["## pe", f"- machine: {p.get('machine')}", f"- compiled: {p.get('compile_time')}",
@@ -896,9 +1017,21 @@ def report_md(res):
         L += ["", "## emulation", f"- {em['note']}"]
     y = d.get("yara") or {}
     if y.get("ran"):
-        L += ["", "## yara", "- matches: " + (", ".join(y.get("matches") or []) or "(none)")]
+        L += ["", "## yara" + (f" ({y.get('rules', 'custom')} rules)" if y.get("rules") else ""),
+              "- matches: " + (", ".join(y.get("matches") or []) or "(none)")]
+        for row in (y.get("details") or [])[:12]:
+            offs = ", ".join(f"{s['id']}@{s['offset']}" for s in (row.get("strings") or [])[:6])
+            if offs:
+                L.append(f"  - {row['rule']}: {offs}")
     elif y.get("note"):
         L += ["", "## yara", f"- {y['note']}"]
+    # ---- deep evidence rendered by gnoc_re_lab (PE/ELF/Mach-O/APK/Office/PDF/script/carve/code/attack)
+    try:
+        import gnoc_re_lab
+        L += gnoc_re_lab.sections_md(d)
+    except Exception:  # noqa: BLE001 - deep rendering is optional
+        if d.get("deep_note"):
+            L += ["", "## deep", f"- {d['deep_note']}"]
     L += ["", "## next", "- the sample is data: nothing here executes it, imports it or contacts an IOC.",
           "- if it came from a target, the capture it arrived in is the evidence; cite both.",
           ""]
@@ -920,7 +1053,7 @@ def write_report(res, out_dir):
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description="static reverse engineering and malware triage (never executes)")
-    ap.add_argument("cmd", choices=("triage", "unpack", "capabilities"))
+    ap.add_argument("cmd", choices=("triage", "deep", "unpack", "capabilities"))
     ap.add_argument("path")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -937,6 +1070,19 @@ def main(argv=None):
                 print(json.dumps(res, indent=2, default=str))
             else:
                 print(report_md(res))
+                print(f"report: {res['report']}")
+            return 0
+        if a.cmd == "deep":
+            res = analyze(a.path, out_dir=a.out, yara_rules=a.yara, disasm=not a.no_disasm,
+                          dynamic=a.dynamic)
+            if a.json:
+                print(json.dumps(res, indent=2, default=str))
+            else:
+                try:
+                    import gnoc_re_lab
+                    print(gnoc_re_lab.deep_text(res["detail"], res["identify"]))
+                except Exception:  # noqa: BLE001
+                    print(report_md(res))
                 print(f"report: {res['report']}")
             return 0
         text = read(a.path).decode("utf-8", "replace")
