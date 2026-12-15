@@ -527,22 +527,30 @@ def shell_reads_secret(cmd, cwd=None):
         return True
     # a names/sizes listing (find/ls/tree/du into head/sort/...) opens no file: walking ~ is not reading ~/.ssh.
     # A credential directory NAMED in it is still refused by the path check below.
-    # per command of a chain: "cd ~/.gnoc && find / -name targets ...; echo x" lost the names-only pass for the
-    # ';', and the cd's path was then read as walked (a customer's fresh install, 2026-12-14)
-    rec_words = set()
-    for seg in re.split(r"&&|\|\||;|\n", flat):
-        if re.search(r"(^|\s)-[a-zA-Z]*[rR][a-zA-Z]*\b|--recursive|\b(find|tar|rsync|zip|7z|du|tree)\b", seg) \
-                and not _names_only(seg.strip()):
-            rec_words.update(re.findall(r"[^\s|;&<>()`]+", seg))
-    recursive = bool(rec_words)
+    # The WHOLE line is judged, never one segment: "cd ~ && grep -r PRIVATE ." walks ~ through the cd, and a per-segment
+    # judgement let it read ~/.ssh (QAQC 2026-12-14). A name listing (find/ls into head ...) still opens nothing, and
+    # a /dev/null redirect no longer costs it that pass (_names_only); a ';' chain of name listings and echoes is
+    # judged per command only for THAT pass, and only when no segment changes directory.
+    segs = [x.strip() for x in re.split(r"&&|\|\||;|\n", flat) if x.strip()]
+    names_only = _names_only(flat) or (
+        not any(re.match(r"(?:cd|pushd|popd)\b", x) for x in segs[1:])
+        and all(_names_only(x) or re.match(r"(?:echo|printf|true|cd\s+\S+$|pwd)\b", x) for x in segs))
+    recursive = bool(re.search(r"(^|\s)-[a-zA-Z]*[rR][a-zA-Z]*\b|--recursive|\b(find|tar|rsync|zip|7z|du|tree)\b",
+                               flat)) and not names_only
     base = cwd or os.getcwd()
+    # a relative path is read from every folder the line moves to: "cd && grep -r x ." walks home (bare cd)
+    bases = [base]
+    for m in re.finditer(r"(?:^|[;&|\n]\s*)(?:cd|pushd)(?:\s+(?:-[LP]\s+)?([^\s;&|]+))?\s*(?=$|[;&|\n])", flat):
+        tgt = os.path.expanduser(m.group(1) or "~")
+        bases.append(tgt if os.path.isabs(tgt) else os.path.join(base, tgt))
     for word in re.findall(r"[^\s|;&<>()`]+", flat):
         word = word.split("=", 1)[-1] if re.match(r"^-{1,2}[\w-]+=", word) else word
         if not ("/" in word or word.startswith(("~", ".")) or any(c in word for c in "*?[")):
             continue
         full = os.path.expanduser(word)
-        full = full if os.path.isabs(full) else os.path.join(base, full)   # relative to where the command runs
-        cands = [full]
+        fulls = [full] if os.path.isabs(full) else [os.path.join(b, full) for b in bases]
+        full = fulls[0]
+        cands = list(fulls)
         if any(c in word for c in "*?["):
             import fnmatch
             pat = os.path.basename(word)
@@ -552,15 +560,15 @@ def shell_reads_secret(cmd, cwd=None):
                     and not _names_only(flat):
                 return True
             with contextlib.suppress(Exception):
-                cands = glob.glob(full, recursive=False)[:200] or cands
-        walked = word in rec_words
+                cands = [g for f in fulls for g in glob.glob(f, recursive=False)][:200] or cands
         for c in cands:
             rp = os.path.realpath(c)
-            # walking a folder that HOLDS a secret place reads it, when the place exists: the oracle seal lives in
-            # the workspace, and every "grep -r x ." of a fresh install (no seal) was refused for it (2026-12-14)
+            # walking a folder that HOLDS a secret place reads it (grep -r x ~/.config). The oracle seal lives IN the
+            # workspace, and every "grep -r x ." of a fresh install, which has no seal, was refused for it: the seal
+            # counts only when it exists. The credential stores always count (2026-12-14).
             if is_secret_path(rp) or any(rp == d or rp.startswith(d + os.sep)
-                                         or (walked and (d.startswith(rp.rstrip(os.sep) + os.sep))
-                                             and os.path.exists(d))   # grep -r x ~/.config
+                                         or (recursive and (d.startswith(rp.rstrip(os.sep) + os.sep))
+                                             and (d not in STATE_SECRET_FILES or os.path.exists(d)))
                                          for d in SECRET_DIRS + EXTRA_SECRET_FILES):
                 return True
     return False

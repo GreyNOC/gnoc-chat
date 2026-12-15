@@ -598,15 +598,16 @@ class Agent:
         by design: it never fails the turn, it removes the ability to not notice.
         """
         (
-            ACTIVITY, T, _activity, gnoc_modes, hang, os, red, say, yellow,
+            ACTIVITY, T, _activity, gnoc_modes, hang, os, red, root, say, yellow,
         ) = bind(
-            "ACTIVITY", "T", "_activity", "gnoc_modes", "hang", "os", "red", "say", "yellow",
+            "ACTIVITY", "T", "_activity", "gnoc_modes", "hang", "os", "red", "root", "say", "yellow",
         )
         try:
             rows = gnoc_modes.turn_rows(ACTIVITY, pid=os.getpid())
             # record BEFORE warning: the row is the coding half of the learning loop, and it is written from
             # the journal whether the turn verified itself or not. A turn that changed nothing writes nothing.
-            gnoc_modes.swe_record(gnoc_modes.swe_outcome(rows, user_text, self.s.get("sid") or ""))
+            gnoc_modes.swe_record(gnoc_modes.swe_outcome(rows, user_text, self.s.get("sid") or "",
+                                                         root=root()))
             ok, why = gnoc_modes.done_gate(rows, answer=answer if isinstance(answer, str) else None)
             if not ok:
                 say(hang(red("  ⎿  ") + T.byellow("unverified: ") + yellow(why), indent=5))

@@ -348,6 +348,12 @@ def _cases(G, scratch, prog):
         "a tainted turn cannot leave a skill behind")
     add("propose_skill", lambda: f.t_propose_skill(ctx, "Not A Name!", "one line", "x" * 60), "refuse",
         "bad name")
+    # swarm (2026-12-14): the managed task graph. Read-only list plus the guards; a run would spawn real
+    # workers, so only refusals that fire before any child is created are driven here.
+    add("swarm", lambda: f.t_swarm(ctx, action="list"), "either")
+    add("swarm", lambda: f.t_swarm(ctx, action="nonsense"), "refuse", "off-enum action")
+    add("swarm", lambda: f.t_swarm(ctx, action="status", sid="sw-no-such-id"), "refuse", "unknown swarm id")
+    add("swarm", lambda: f.t_swarm(ctx, action="run", sid="sw-no-such-id"), "refuse", "unknown swarm id")
     return C
 
 

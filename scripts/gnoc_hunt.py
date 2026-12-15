@@ -2515,6 +2515,24 @@ def score_hypothesis(h, known=(), dead="", bounds=(), program=None):
     for line in (dead or "").splitlines():
         if line.strip() and _sim(text, line) >= 0.35:
             return -1, ["matches a do-not-rehunt line"]
+    if program:
+        # technique priors measured on THIS programme: a mechanism that keeps dying is re-ranked down,
+        # one that produced leads/candidates is re-ranked up (never overrides a hard gate above)
+        try:
+            import gnoc_learn
+            st = {x["technique"]: x for x in gnoc_learn.technique_stats(program)}
+            for m in gnoc_learn.classify_techniques(text):
+                x = st.get(m)
+                if not x:
+                    continue
+                if x["score"] > 0:
+                    s += 1.0
+                    why.append(f"measured {m} paid here ({x['wins']}/{x['attempts']}) +1")
+                elif x["attempts"] >= 3 and x["wins"] == 0:
+                    s -= 1.0
+                    why.append(f"measured {m} dead here ({x['attempts']} DEAD) -1")
+        except Exception:   # noqa: BLE001 - a missing ledger never blocks scoring
+            pass
     return round(s, 1), why
 
 

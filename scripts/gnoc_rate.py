@@ -88,7 +88,8 @@ def command(rest, program, state=None):
                 else "  rate for the next hunt: the program's own (3 per second unless its policy says less)")
     arg = words[0].lower()
     if arg in ("off", "default", "clear", "reset"):
-        state.pop("hunt_rate", None)
+        if "hunt_rate" in state:
+            state["hunt_rate"] = None    # kept, not popped: gnoc code changes it beside a turn's save (QAQC 2026-12-14)
         if program:
             clear(program)
             return describe(program)

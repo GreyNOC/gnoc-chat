@@ -26,6 +26,9 @@ WRITE_DENY = re.compile(r"^(reports/submitted/|\.claude/hooks/|harness/hooks/|\.
                         # the outbox: drafts are written by draft_outgoing, which checks for secrets; a write_file
                         # straight into it skipped that check (QAQC r2)
                         r"|\.claude/state/orch/outbox/"
+                        # the swarm's state and the measured SWE/swarm ledgers: code writes them; a forged task, fact or
+                        # outcome row is forged work or forged credit (QAQC 2026-12-14)
+                        r"|\.claude/state/orch/swarm/|\.claude/state/orch/agent/(swe|swarm)-outcomes\.jsonl$"
                         # the linked machines: a record edited to another user@host made an approved name point
                         # at a different machine
                         r"|\.claude/state/orch/links\.json"
@@ -123,13 +126,16 @@ def app_roots():
     refused scripts/ as outside the repo and a customer's lead fell back to bash for gnoc's own helpers (2026-12-14).
     They are readable; _write_refusal keeps them read-only (an update replaces them, and they hold gnoc's gates).
     A real folder there (the operator's tree) is already inside the workspace and is not listed."""
+    # only a link to THIS app counts: a link the model planted at ws/docs -> / must not make / readable (QAQC)
+    app_scripts = os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    mine = {"scripts": app_scripts, "docs": os.path.realpath(os.path.join(app_scripts, os.pardir, "docs"))}
     out = []
-    for d in ("scripts", "docs"):
+    for d, want in mine.items():
         link = os.path.join(STATE.ws, d)
         try:
             if os.path.islink(link) or (hasattr(os.path, "isjunction") and os.path.isjunction(link)):
                 real = os.path.realpath(link)
-                if os.path.isdir(real) and real not in out:
+                if real == want and os.path.isdir(real) and real not in out:
                     out.append(real)
         except OSError:
             pass

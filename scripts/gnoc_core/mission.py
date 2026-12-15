@@ -666,7 +666,7 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
     persist_cap = max(1, int(os.environ.get("GNOC_PERSIST_MAX_TURNS") or 400))
     # a callable is read at each round's end: gnoc code's switch turned off mid-hunt ends it after this round
     _persist = persistent if callable(persistent) else (lambda: bool(persistent))
-    round_no, idle, empties = 1, 0, 0
+    round_no, idle, empties, bare = 1, 0, 0, 0
     mark = len(_capture_files(program) or [])
     while True:
         round_turns = 0
@@ -746,7 +746,15 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
                 break
             sleep(0)
         stopped = round_stop
-        if not _persist() or round_stop in ("STOP", "interrupted"):
+        # NEEDS: is waiting on the person: a persistent hunt stops there too, it does not go round asking again
+        if not _persist() or round_stop in ("STOP", "interrupted") or round_stop.startswith("NEEDS"):
+            break
+        # a round with no model turn (the ledger's phase is past a mission, or its budget is spent at once) still
+        # fired the engine's attack pass: two such rounds in a row end the hunt, so it never loops on the engine
+        # alone, firing 12 requests a round until the routes run out (QAQC 2026-12-14)
+        bare = bare + 1 if round_turns == 0 else 0
+        if bare >= 2:
+            stopped = f"persistent: no step left for the model ({round_stop})"
             break
         if rounds >= persist_cap:
             stopped = f"persistent turn cap ({persist_cap} turns)"
@@ -763,6 +771,7 @@ def run(ctx, say, turn, program, goal="", max_turns=None, stop_file="", sleep=ti
                      goal, inv=inv, moves=moves, attack=attack, options=options, plan=plan)
         round_no += 1
         say(f"  ↻ round {round_no - 1} done ({round_stop}); round {round_no}: the next untested routes")
+        sleep(1)
         used, empties = {}, 0
         attack = attack_pass(program, seed=seed, say=say, http=http, limit=12) if http else []
         plan = mutation_plan(program) if http else []

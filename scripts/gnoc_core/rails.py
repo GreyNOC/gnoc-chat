@@ -99,7 +99,8 @@ TURN_CALL_CAP = 40
 
 
 _TURN_CALL_CAP = {"hunt_hypothesis": 10, "hunt_model": 6, "learn": 6, "goal": 6,
-                  "record_outcome": 10, "hunt_brief": 6, "dedup": 10, "second_opinion": 4, "delegate": 6}
+                  "record_outcome": 10, "hunt_brief": 6, "dedup": 10, "second_opinion": 4, "delegate": 6,
+                  "swarm": 4}
 
 
 # Caps that apply ONLY while /hunt is running (ctx.s["_hunting"]). program-51 2026-11-10 03:04-03:40Z: after
@@ -436,8 +437,8 @@ TOOL_TIMEOUT_S = float(os.environ.get("GNOC_TOOL_TIMEOUT") or 300)
 
 
 # tools that legitimately run model loops, test suites or scanners for many minutes get 4x the wall
-_LONG_TOOLS = {"delegate", "fan_out", "team", "second_opinion", "claude_worker", "ship_chain", "code_review", "hypothesize",
-               "run_tests", "scan", "sast", "recon", "malware", "race", "probe_matrix", "generate_image"}
+_LONG_TOOLS = {"delegate", "fan_out", "team", "swarm", "second_opinion", "claude_worker", "ship_chain", "code_review",
+               "hypothesize", "run_tests", "scan", "sast", "recon", "malware", "race", "probe_matrix", "generate_image"}
 
 
 VIDEO_RENDER_LIMIT_S = 1800
@@ -474,6 +475,18 @@ def _tool_limit(name, args):
             import gnoc_subagents
             rounds = -(-len(args["tasks"]) // gnoc_subagents.delegate_cap())
             iso = any(isinstance(t, dict) and t.get("isolated") for t in args["tasks"]) or bool(args.get("isolated"))
+            wall = gnoc_subagents.child_seconds(int(os.environ.get("GNOC_BUILDER_WALL") or 900) if iso else
+                                                int(os.environ.get("GNOC_WORKER_WALL") or 210))
+            base = max(base, rounds * (wall + 90))
+    if name == "swarm" and isinstance(args, dict) and str(args.get("action") or "").lower() == "run":
+        # a swarm's tasks queue for the pool like delegate's: 24 tasks at width 3 is 8 rounds of 210 s, past the
+        # flat 1200 s, and run_tools abandoned the swarm mid-run with no report (QAQC 2026-12-14). Its own run
+        # also stops at the rounds cap and on Stop; this only keeps run_tools from cutting it off first.
+        with contextlib.suppress(Exception):
+            import gnoc_subagents
+            n = len(args["tasks"]) if isinstance(args.get("tasks"), list) and args["tasks"] else 24
+            rounds = -(-n // max(1, gnoc_subagents.delegate_cap()))
+            iso = any(isinstance(t, dict) and t.get("isolated") for t in (args.get("tasks") or []))
             wall = gnoc_subagents.child_seconds(int(os.environ.get("GNOC_BUILDER_WALL") or 900) if iso else
                                                 int(os.environ.get("GNOC_WORKER_WALL") or 210))
             base = max(base, rounds * (wall + 90))

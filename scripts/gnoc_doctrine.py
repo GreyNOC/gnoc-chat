@@ -535,11 +535,21 @@ def index():
     return _idx_cache
 
 
-def cards(terms, k=5, classes=None):
-    """Best-matching pattern cards for free-text terms (a stack tag, a seam, a crown, a symptom)."""
+def cards(terms, k=5, classes=None, program=None):
+    """Best-matching pattern cards for free-text terms (a stack tag, a seam, a crown, a symptom).
+    With `program`, cards whose mechanism has PAID there (outcomes ledger) get a lift and cards whose
+    mechanism is measured dead get a small penalty, so retrieval follows the programme's own evidence."""
     want = _terms(terms)
     if not want:
         return []
+    weight = {}
+    if program:
+        try:
+            import gnoc_learn
+            weight = {s["technique"]: (1.5 if s["score"] > 0 else -0.5)
+                      for s in gnoc_learn.technique_stats(program)}
+        except Exception:   # noqa: BLE001 - no scoreboard is simply no adjustment
+            weight = {}
     rows = []
     for cid, cls, sev, bounty, trig, fp in index():
         if classes and cls not in classes:
@@ -547,7 +557,14 @@ def cards(terms, k=5, classes=None):
         hay_t = _terms(trig) | _terms(cid)
         hay_f = _terms(fp)
         sc = 2 * len(want & hay_t) + len(want & hay_f)
-        if sc:
+        if sc and weight:
+            try:
+                import gnoc_learn
+                mechs = gnoc_learn.classify_techniques(cid + " " + trig)
+                sc += sum(weight.get(m, 0.0) for m in mechs)
+            except Exception:   # noqa: BLE001
+                pass
+        if sc > 0:
             rows.append((sc, cid, cls, sev, bounty, trig[:160]))
     rows.sort(key=lambda r: -r[0])
     return [r[1:] for r in rows[:k]]
@@ -580,8 +597,8 @@ def card(cid, cap=1600):
     return s[:cap] + ("..." if len(s) > cap else "")
 
 
-def cards_text(terms, k=4, with_bodies=2):
-    rows = cards(terms, k)
+def cards_text(terms, k=4, with_bodies=2, program=None):
+    rows = cards(terms, k, program=program)
     if not rows:
         return ""
     lines = [f"PATTERN CARDS matching '{terms[:60]}' (shapes that paid elsewhere; vary the mechanism, never copy the payload):"]
@@ -631,10 +648,18 @@ def manual(query, k=4, cap=900):
 
 # ---------------------------------------------------------------- the expert pack per phase
 
-def pack(phase, program_terms="", stack_tags=(), crown="", cap=5200):
-    """What an expert would have in mind at this phase, for THIS target: doctrine moves, cards, idioms."""
+def pack(phase, program_terms="", stack_tags=(), crown="", cap=5200, program=None):
+    """What an expert would have in mind at this phase, for THIS target: doctrine moves, cards, idioms,
+    and the measured technique scoreboard (what has paid and what is dead on this program)."""
     parts = []
     terms = f"{program_terms} {' '.join(stack_tags)} {crown}"
+    try:   # measured technique priors from the outcomes ledger; a missing book is simply no scoreboard
+        import gnoc_learn
+        tb = gnoc_learn.technique_block(program, terms)
+        if tb:
+            parts.append(tb)
+    except Exception:   # noqa: BLE001 - the expert pack never fails a brief
+        pass
     if phase == "hypothesize":
         parts.append("EV-RANKED OPENER: " + opener()[:1200])
         parts.append("PAID WIN-PATTERNS (highest prior):\n" + "\n".join(f"- {i}: {t}" for i, t in moves("I", terms, 5, 380)))
@@ -650,7 +675,7 @@ def pack(phase, program_terms="", stack_tags=(), crown="", cap=5200):
     idi = idioms_for(stack_tags)
     if idi:
         parts.append("STACK IDIOMS (fingerprinted):\n- " + "\n- ".join(idi))
-    ct = cards_text(terms, 4, 1)
+    ct = cards_text(terms, 4, 1, program=program)
     if ct:
         parts.append(ct)
     out = "\n\n".join(p for p in parts if p.strip())

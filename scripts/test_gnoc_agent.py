@@ -9776,7 +9776,9 @@ class DefendAndScanGate20261024(unittest.TestCase):
             # 2026-12-11: intake (scope files -> SCOPE.txt) and workspace (choose the hunt workspace folder)
             # joined; a reading turn drops both, since it needs neither. Later that day make_dir and file_op
             # joined; a reading turn drops them too. The pins above still hold.
-            self.assertLessEqual(len(dropped), 32, f"{query!r} dropped too many: {dropped}")
+            # 2026-12-14: swarm (the managed task DAG over the same child pool) joined the registry; a reading
+            # turn that names no swarm drops it, one more irrelevant tool. The pins above still hold.
+            self.assertLessEqual(len(dropped), 34, f"{query!r} dropped too many: {dropped}")
 
     def test_core_tools_survive_any_budget(self):
         allt = G.turn_tools(False, False)
@@ -10567,7 +10569,9 @@ class DefendAndScanGate20261024(unittest.TestCase):
     def test_a_code_repo_turn_gets_the_small_toolset(self):
         full, code = G.turn_tools(False, False), G.turn_tools(False, False, code=True)
         names = {t["function"]["name"] for t in code}
-        self.assertLess(G._tool_tokens(code), G._tool_tokens(full) / 2)
+        # 2026-12-14: swarm (the managed task DAG over the same child pool) joined CODE_TOOLS for SWE work;
+        # the pinned code set is now ~50.4% of the full registry, so the ceiling is 0.52, not "under half".
+        self.assertLess(G._tool_tokens(code), G._tool_tokens(full) * 0.52)
         self.assertTrue({"read_file", "edit_file", "run_tests", "bash", "git", "defend"} <= names)
         self.assertNotIn("provision", names)
         self.assertEqual(len(G.turn_tools(False, False, hunt=True, code=True)),

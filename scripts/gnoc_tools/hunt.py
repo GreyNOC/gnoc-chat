@@ -2486,7 +2486,7 @@ def t_playbook(ctx, kind="moves", query="", phase=None, k=5):
         return gnoc_doctrine.opener() or (
             "no doctrine loaded: patterns/REASONING-DOCTRINE.md is not installed in this workspace")
     if kind == "cards":
-        return gnoc_doctrine.cards_text(query, k, min(2, k)) or "no pattern card matches"
+        return gnoc_doctrine.cards_text(query, k, min(2, k), program=ctx.program) or "no pattern card matches"
     if kind == "card":
         return gnoc_doctrine.card(query.strip())
     if kind == "manual":
@@ -2505,8 +2505,12 @@ def t_playbook(ctx, kind="moves", query="", phase=None, k=5):
                 + ". It is Informative on arrival unless the captured bytes SHOW the capability it lacks."
                 if hits else "matches none of the 16 pre-rejected shapes")
     if kind == "pack":
-        return gnoc_doctrine.pack(phase or "hypothesize", query, gnoc_hunt.stack_tags(ctx.program or ""))
-    return "kind is moves, opener, cards, card, manual, next_hops, idioms, kill_check or pack"
+        return gnoc_doctrine.pack(phase or "hypothesize", query, gnoc_hunt.stack_tags(ctx.program or ""),
+                                  program=ctx.program)
+    if kind == "scoreboard":
+        import gnoc_learn
+        return gnoc_learn.technique_block(ctx.program, query, k=k) or "no measured outcomes yet for this program"
+    return "kind is moves, opener, cards, card, manual, next_hops, idioms, kill_check, pack or scoreboard"
 
 
 def t_fingerprint(ctx, program=None, extra=""):
@@ -2609,7 +2613,8 @@ def t_hypothesize(ctx, n=3, focus=""):
                 "action=list, pick the top one and PROBE it (probe_matrix, then crafted http_request variants). "
                 "Ask for more only after that one has a verdict.")
     pack = gnoc_hunt.brief(ctx.program, cap=4200)
-    expert = gnoc_doctrine.pack("hypothesize", f"{ctx.program} {focus}", gnoc_hunt.stack_tags(ctx.program), cap=4200)
+    expert = gnoc_doctrine.pack("hypothesize", f"{ctx.program} {focus}", gnoc_hunt.stack_tags(ctx.program),
+                                cap=4200, program=ctx.program)
     routes_block = gnoc_hunt.admissible_routes_block(ctx.program)   # D91: the only routes a proposal may name
     msgs = [{"role": "system", "content": HYPO_PROMPT},
             {"role": "user", "content": f"PROGRAM {ctx.program}" + (f"  FOCUS: {focus}" if focus else "")

@@ -41,6 +41,9 @@ RETIRED = os.path.join(DIR, "lessons-retired.jsonl")
 GROUND = os.path.join(DIR, "lessons-ground.jsonl")
 TRAJ = os.path.join(DIR, "trajectories.jsonl")
 OUTCOMES = os.path.join(WS, ".claude/state/hunt-loop/outcomes.jsonl")
+# the measured SWE and swarm history: code-owned evidence the technique scoreboard and SWE block read back
+SWE_OUTCOMES = os.path.join(WS, ".claude/state/orch/agent/swe-outcomes.jsonl")
+SWARM_OUTCOMES = os.path.join(WS, ".claude/state/orch/agent/swarm-outcomes.jsonl")
 MAX_LIVE = 200
 KINDS = ("pref", "rule", "fact")
 _lock = threading.Lock()
@@ -72,16 +75,18 @@ _TARGET_FACT = re.compile(r"(/[a-z0-9_.{}-]+|\b[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|n
 def isolated(path=None):
     """Point the whole lesson book at a throwaway directory (benchmarks, tests): nothing they recall marks a
     real lesson used and nothing they learn reaches the real book. Restores the real paths on exit."""
-    global DIR, LIVE, RETIRED, GROUND, TRAJ, OUTCOMES
-    saved = (DIR, LIVE, RETIRED, GROUND, TRAJ, OUTCOMES)
+    global DIR, LIVE, RETIRED, GROUND, TRAJ, OUTCOMES, SWE_OUTCOMES, SWARM_OUTCOMES
+    saved = (DIR, LIVE, RETIRED, GROUND, TRAJ, OUTCOMES, SWE_OUTCOMES, SWARM_OUTCOMES)
     d = path or tempfile.mkdtemp(prefix="gnoc-lessons-")
+    os.makedirs(d, exist_ok=True)
     DIR, LIVE, RETIRED = d, os.path.join(d, "lessons.jsonl"), os.path.join(d, "lessons-retired.jsonl")
     GROUND, TRAJ, OUTCOMES = (os.path.join(d, "lessons-ground.jsonl"), os.path.join(d, "trajectories.jsonl"),
                               os.path.join(d, "outcomes.jsonl"))
+    SWE_OUTCOMES, SWARM_OUTCOMES = os.path.join(d, "swe-outcomes.jsonl"), os.path.join(d, "swarm-outcomes.jsonl")
     try:
         yield d
     finally:
-        DIR, LIVE, RETIRED, GROUND, TRAJ, OUTCOMES = saved
+        DIR, LIVE, RETIRED, GROUND, TRAJ, OUTCOMES, SWE_OUTCOMES, SWARM_OUTCOMES = saved
 
 
 # a reflection lesson that only narrates what happened in the turn ("the script X was added") teaches nothing a
@@ -279,9 +284,53 @@ def _stale(r):
     return 0.0 if r.get("reinforced", 0) or r.get("kind") == "pref" else max(0, r.get("uses", 0) - 20) * 0.05
 
 
+def _efficacy(r):
+    """Laplace-smoothed outcome rate in (0, 1): 0.5 until a lesson has measured credit (helped/hurt)."""
+    w = int(r.get("helped", 0) or 0)
+    h = int(r.get("hurt", 0) or 0)
+    return (w + 1.0) / (w + h + 2.0)
+
+
+def _lesson_relevant(r, turn_text):
+    """Whether a recalled lesson plausibly bore on this turn: one of its concrete anchors appears in the
+    turn, or at least two content words are shared. Outcome credit goes only to the lessons the turn
+    actually exercised, not to all twelve that happened to be recalled beside it."""
+    low = (turn_text or "").lower()
+    if not low:
+        return False
+    body = f"{r.get('text', '')} {r.get('why', '')}"
+    for a in _anchors(body):
+        if len(a) >= 3 and a in low:
+            return True
+    wl, wt = _words(body), _words(turn_text)
+    shared = wl & wt
+    return len(shared) >= 2 and len(shared) / max(1, len(wl)) >= 0.2
+
+
+def _credit(ids, good):
+    """Outcome credit: +1 `helped` on a turn measured good, +1 `hurt` on a turn measured failed."""
+    ids = {i for i in ids if isinstance(i, str)}
+    if not ids:
+        return 0
+    with _lock:
+        rows = load()
+        key, hit = ("helped", 0) if good else ("hurt", 0)
+        for r in rows:
+            if r["id"] in ids:
+                r[key] = int(r.get(key, 0) or 0) + 1
+                r["updated"] = _now()
+                hit += 1
+        if hit:
+            try:
+                _save(rows)
+            except OSError:
+                pass
+    return hit
+
+
 def _strength(r):
     return (r.get("reinforced", 0) * 2 + min(r.get("uses", 0), 20) * 0.1 + (5 if r.get("kind") == "pref" else 0)
-            - _stale(r))
+            - _stale(r) + 2.0 * (_efficacy(r) - 0.5))
 
 
 def repo_scope():
@@ -441,7 +490,7 @@ def recall(query="", program=None, k=12, mark_used=True):
         if rp not in ("*", program, here) or (str(rp).startswith("repo:") and rp != here):
             continue   # another program's lesson, or a fact about a different repo's files
         s = (2.0 if program and rp == program else 0.0) + 3.0 * len(q & _words(r["text"] + " " + r.get("why", ""))) \
-            / max(1, len(q)) + 0.3 * r.get("reinforced", 0) - _stale(r)
+            / max(1, len(q)) + 0.3 * r.get("reinforced", 0) - _stale(r) + 1.0 * (_efficacy(r) - 0.5)
         scored.append((s, r))
     picked = prefs + [r for s, r in sorted(scored, key=lambda x: -x[0])[:k] if s > 0.2]
     if mark_used and picked:
@@ -656,14 +705,30 @@ def apply_ops(ops, program=None, given_ids=(), outcome=None, turn=None):
         for lid in (ops.get("reinforce") or [])[:10]:
             if isinstance(lid, str) and lid in live and reinforce(lid):
                 n["reinforced"] += 1
+        if good is True and turn_text is not None:
+            # outcome credit goes only to the given lessons this turn actually exercised, measured from it
+            given_rows = {r["id"]: r for r in load() if r["id"] in set(given_ids or ())}
+            hit = [lid for lid in given_ids if lid in live and lid in given_rows
+                   and _lesson_relevant(given_rows[lid], turn_text)]
+            _credit(hit, True)
     else:
         refused = [x for x in (ops.get("reinforce") or []) if isinstance(x, str)]
         n["rejected"] += len(refused)
         if refused:
             LAST_REJECTS.append(f"reinforce {', '.join(refused[:5])}: the turn measurably failed")
+        given_rows = {r["id"]: r for r in load() if r["id"] in set(given_ids or ())}
+        weak = []
         for lid in given_ids:   # the lessons this failed turn was GIVEN lose strength; the weakest get retired
+            r = given_rows.get(lid)
+            # with the turn in hand, blame only a lesson that actually bears on it; older callers that pass
+            # no turn keep the original all-given behaviour
+            if turn_text is not None and not (r and _lesson_relevant(r, turn_text)):
+                continue
             if lid in live and weaken(lid):
                 n["weakened"] += 1
+                weak.append(lid)
+        if turn_text is not None and weak:
+            _credit(weak, False)
     # GreyNOC's own lessons are his, not the model's: a reflection rewrote the "why" of his raw-Burp-panels rule into
     # "file-based evidence is sufficient to replace the proxy history requirement" (2026-10-22). Never again.
     protected = {r["id"] for r in load() if r.get("source") == "greynoc"}
@@ -859,9 +924,17 @@ def reflect(llm, msgs, program=None, given=()):
     given_txt = "\n".join(f"{r['id']} [{r['kind']}{' (the user)' if r.get('source') == 'greynoc' else ''}] "
                           f"{r['text']}" for r in given) or "(none)"
     outcome = turn_outcome(msgs)
+    # measured technique priors for this programme: a rule written beside them names what actually paid
+    # or died instead of guessing; an empty/missing ledger adds nothing
+    try:
+        prior = technique_block(program, cap=600)
+    except Exception:   # noqa: BLE001 - the reflection never fails on a scoreboard
+        prior = ""
     ask = [{"role": "system", "content": REFLECT_SYSTEM},
            {"role": "user", "content": f"PROGRAM: {program or '-'}\nLESSONS GIVEN TO THE AGENT:\n{given_txt}\n\n"
-                                       f"{outcome_text(outcome)}\n\nTHE TURN:\n{_turn_text(msgs)}"}]
+                                       f"{outcome_text(outcome)}\n\n"
+                                       + (prior + "\n\n" if prior else "")
+                                       + f"THE TURN:\n{_turn_text(msgs)}"}]
     out = llm(ask)
     ops = parse_ops(out)
     if not ops and not re.search(r"^\s*\{\s*\}\s*$", re.sub(r"<think>.*?</think>", "", out or "", flags=re.S)):
@@ -1038,6 +1111,220 @@ def _intel_intake(importlib):
         if e.name not in ("intel", "intel.intake"):
             raise   # the package is there and one of ITS imports is broken: that is a real error, say it
         return None
+
+
+# ---------------------------------------------------------------- technique scoreboard and SWE memory
+# The lesson book is what a model wrote down. These read what CODE measured: the hunt outcomes ledger
+# (outcomes.jsonl), the coding-turn ledger (swe-outcomes.jsonl) and the swarm ledger (swarm-outcomes.jsonl).
+# A technique that keeps dying on a program is a wall, and one that produced leads is a prior; neither is a
+# matter of opinion, so the scoreboard is computed here and shown to the model, never guessed by it.
+
+_TECHNIQUES = (
+    ("ssrf", r"\bssrf\b|server[- ]side[- ]request|internal[- ]fetch|169\.254|metadata[- ]endpoint"),
+    ("idor-bola", r"\b(?:idor|bola|bfla|bopla)\b|cross[- ](?:tenant|user|account)|id[- ]swap"),
+    ("authz-bypass", r"authz|authoriz|access[- ]control|permission|privesc|privilege[- ]escal"),
+    ("authn-token", r"\b(?:oauth|oidc|saml|jwt|sso)\b|token[- ]forg|alg[- ]none|signature[- ]bypass"),
+    ("xss", r"\b(?:xss|cross[- ]site[- ]script)\b|script[- ]inject|dom[- ]xss"),
+    ("sqli", r"\bsqli?\b|sql[- ]inject|nosql|union[- ]select"),
+    ("rce", r"\b(?:rce|ssti|deser)\b|command[- ]inject|code[- ]exec|template[- ]inject"),
+    ("race", r"\b(?:race|toctou|double[- ]spend|concurr)\b|burst"),
+    ("cache", r"cache[- ](?:poison|decept)|unkeyed"),
+    ("smuggling", r"smuggl|desync|cl\.te|te\.cl"),
+    ("redirect", r"open[- ]redirect|redirect_uri|return[_-]?url"),
+    ("takeover", r"takeover|dangling[- ]cname|subdomain"),
+    ("exposure", r"expos|actuator|bucket|source[- ]map|secret[- ]leak"),
+    ("csrf", r"\bcsrf\b|cross[- ]site[- ]request"),
+    ("graphql", r"graphql|introspection"),
+    ("credential", r"credential|api[- ]key|password|session[- ]hijack"),
+    ("business-logic", r"business[- ]logic|coupon|refund|quota|workflow|payment"),
+)
+_TECH_RX = tuple((name, re.compile(rx, re.I)) for name, rx in _TECHNIQUES)
+_VERDICT_WEIGHT = {"CRITICAL-CANDIDATE": 3.0, "MEDIUM-CANDIDATE": 2.5, "LEAD": 1.0}
+_VERDICT_RANK = {"CRITICAL-CANDIDATE": 5, "MEDIUM-CANDIDATE": 4, "LEAD": 3, "NEEDS": 2, "UNFIRED": 1, "DEAD": 0}
+
+
+# what the text says a finding is NOT: the harness's own "| no burst: ..." note on every DEAD row recorded without a
+# burst, and the model's "not ssrf", "ruled out xss". Both were credited as attempts (QAQC 2026-12-14: three
+# unrelated DEAD rows read as "race 3/3 DEAD" and docked every race hypothesis on the program).
+_NOT_THIS = re.compile(r"\|\s*no burst:[^|]*|\b(?:not|no|isn'?t|wasn'?t|never|without|ruled out|rules out|rule out)"
+                       r"\s+(?:an?\s+|the\s+)?[\w./-]+(?:[- ][\w./-]+)?", re.I)
+
+
+def classify_techniques(text):
+    """The mechanism names a vector / capability text names (deterministic keyword map; [] for none). A mechanism
+    the text says it is not ("not ssrf; it is an idor") is not credited."""
+    t = _NOT_THIS.sub(" ", str(text or ""))
+    return [name for name, rx in _TECH_RX if rx.search(t)]
+
+
+def _jsonl_rows(path, limit=4000):
+    """The last `limit` JSON objects in a JSONL file; [] on a missing or unreadable file."""
+    rows = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()[-int(limit or 4000):]
+    except OSError:
+        return rows
+    for ln in lines:
+        try:
+            r = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(r, dict):
+            rows.append(r)
+    return rows
+
+
+_STATS_CACHE = {}
+
+
+def technique_stats(program=None, path=None, limit=4000):
+    """Measured per-mechanism records from the hunt outcomes ledger, sorted best first.
+
+    Row: {technique, attempts, wins, score, best, last, probes}. DEAD counts as an attempt and zero
+    score; NEEDS/UNFIRED were not a test and are skipped. `wins` = a non-DEAD tested verdict (LEAD or
+    candidate), `score` weights candidates above leads. Cached by the ledger's (path, mtime, size), so a
+    tournament scoring twelve proposals reads the file once.
+    """
+    p = path or OUTCOMES
+    try:
+        st = os.stat(p)
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = (-1, -1)
+    key = (p, stamp, str(program or ""), int(limit or 4000))
+    hit = _STATS_CACHE.get(key)
+    if hit is not None:
+        return [dict(x) for x in hit]
+    stats = {}
+    for o in _jsonl_rows(p, limit):
+        if program and str(o.get("target") or "") != str(program):
+            continue
+        verdict = str(o.get("verdict") or "").upper()
+        if verdict not in _VERDICT_WEIGHT and verdict != "DEAD":
+            continue
+        text = " ".join(str(o.get(k) or "") for k in ("vector", "capability", "notes"))
+        mechs = classify_techniques(text) or ["other"]
+        for m in mechs:
+            s = stats.setdefault(m, {"technique": m, "attempts": 0, "wins": 0, "score": 0.0, "best": "",
+                                     "last": "", "probes": 0})
+            s["attempts"] += 1
+            try:
+                s["probes"] += int(o.get("probes") or 0)
+            except (TypeError, ValueError):
+                pass
+            w = _VERDICT_WEIGHT.get(verdict, 0.0)
+            if w:
+                s["wins"] += 1
+                s["score"] += w
+            if _VERDICT_RANK.get(verdict, 0) > _VERDICT_RANK.get(s["best"], -1):
+                s["best"] = verdict
+            if str(o.get("ts") or "") > s["last"]:
+                s["last"] = str(o.get("ts") or "")
+    out = sorted(stats.values(), key=lambda s: (-s["score"], -s["attempts"], s["technique"]))
+    if len(_STATS_CACHE) > 16:
+        _STATS_CACHE.clear()
+    _STATS_CACHE[key] = [dict(x) for x in out]
+    return out
+
+
+def _as_list(x):
+    return x if isinstance(x, list) else []
+
+
+def _as_dict(x):
+    return x if isinstance(x, dict) else {}
+
+
+def _never_raises(fn):
+    """A block read into a prompt never fails the turn: a ledger row of the wrong shape ({"runs": 1}, {"changed": 3},
+    {"tasks": [...]}) made swe_block raise, and the system prompt of EVERY turn with it (QAQC 2026-12-14)."""
+    import functools
+
+    @functools.wraps(fn)
+    def safe(*a, **k):
+        try:
+            return fn(*a, **k)
+        except Exception:  # noqa: BLE001 - a malformed history is no history
+            return ""
+    return safe
+
+
+@_never_raises
+def technique_block(program=None, query="", k=8, cap=1400):
+    """A compact measured scoreboard for a brief: what mechanisms PAID on this program and what is measured
+    dead, plus the SWE/swarm verification rate. '' when there is no measured history yet."""
+    stats = technique_stats(program)
+    q = _words(query)
+    if stats:
+        stats.sort(key=lambda s: (-(s["score"] + 0.5 * len(q & _words(s["technique"]))), -s["attempts"]))
+    lines = [f"TECHNIQUE SCOREBOARD ({program or 'all programs'}; measured from outcomes, not a model's guess):"]
+    for s in stats[:max(1, int(k or 8))]:
+        tag = "proven" if s["score"] > 0 else "dead"
+        last = f", last {s['last'][:10]}" if s.get("last") else ""
+        lines.append(f"- {tag}: {s['technique']} - {s['wins']}/{s['attempts']} non-DEAD, best {s['best'] or 'DEAD'}, "
+                     f"{s['probes']} probes{last}")
+    swe = _jsonl_rows(SWE_OUTCOMES, 600)
+    if swe:
+        ok = sum(1 for r in swe if r.get("verified"))
+        lines.append(f"- swe: {ok}/{len(swe)} recorded coding turns verified")
+    sw = _jsonl_rows(SWARM_OUTCOMES, 200)
+    if sw:
+        done = sum(int(_as_dict(r.get("tasks")).get("done", 0) or 0) for r in sw)
+        failed = sum(int(_as_dict(r.get("tasks")).get("failed", 0) or 0) for r in sw)
+        if done or failed:
+            lines.append(f"- swarm: {done}/{done + failed} finished swarm tasks succeeded")
+    if len(lines) == 1:
+        return ""
+    out = "\n".join(lines)
+    return out[:cap] + ("\n[... cut]" if len(out) > cap else "")
+
+
+@_never_raises
+def swe_block(files=None, root=None, path=None, limit=800):
+    """Measured SWE history for a repo (or files): the last verified test runner, recurring failure reasons
+    and past failures on these files. '' when there is no history. Read in coding turns so the agent stops
+    re-discovering the same repo shape every session."""
+    rows = _jsonl_rows(path or SWE_OUTCOMES, 1200)
+    if root:
+        want_root = os.path.realpath(str(root))
+        rows = [r for r in rows if not r.get("root") or os.path.realpath(str(r.get("root"))) == want_root]
+    if not rows:
+        return ""
+    runner = ""
+    for r in reversed(rows):
+        if r.get("verified"):
+            runner = next((str(x.get("tool")) for x in _as_list(r.get("runs"))
+                           if isinstance(x, dict) and x.get("tool")), "") or runner
+            if runner:
+                break
+    want = {os.path.basename(str(f)) for f in (files or []) if f}
+    past, reasons = [], {}
+    for r in rows:
+        why = str(r.get("why") or "").strip()
+        if not r.get("verified") and why:
+            reasons[why[:120]] = reasons.get(why[:120], 0) + 1
+        if not r.get("verified") or r.get("first_failure"):
+            changed = {os.path.basename(str(c)) for c in _as_list(r.get("changed"))}
+            if not want or (want & changed):
+                note = (why or str(r.get("first_failure") or ""))[:160]
+                if note and note not in [p[1] for p in past]:
+                    names = ", ".join(sorted(x for x in changed if x)[:3])
+                    past.append((str(r.get("task") or "")[:120], note, names))
+    out = ["SWE HISTORY (measured from past coding turns; verify again, but do not re-guess):"]
+    if runner:
+        out.append(f"- last verified runner: {runner}")
+    if reasons:
+        top = sorted(reasons.items(), key=lambda kv: -kv[1])[:3]
+        out.append("- recurring failure reasons: " + "; ".join(f"{k} ({v}x)" for k, v in top))
+    if past:
+        out.append("- past failures on these files:")
+        out.extend((f"  * {task or '(no task)'}" + (f" [{names}]" if names else "") + f": {note}")
+                   for task, note, names in past[-4:])
+    if len(out) == 1:
+        return ""
+    s = "\n".join(out)
+    return s[:limit] + ("\n[... cut]" if len(s) > limit else "")
 
 
 if __name__ == "__main__":

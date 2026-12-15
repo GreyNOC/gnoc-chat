@@ -34,7 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 LEAD_ONLY = ("set_program", "pick_target", "write_file", "edit_file", "bash", "desktop", "scan", "claude_worker",
-             "fan_out", "delegate", "ship_chain", "draft_outgoing")
+             "fan_out", "delegate", "swarm", "ship_chain", "draft_outgoing")
 
 
 def modules():

@@ -780,8 +780,9 @@ _WS = (os.environ.get("GNOC_WORKSPACE") or os.environ.get("GNOC_WS")
 SWE_LEDGER = os.path.join(_WS, ".claude/state/orch/agent/swe-outcomes.jsonl")
 
 
-def swe_outcome(rows, user_text="", sid=""):
-    """One ledger row for a coding turn, or None when the turn changed no file."""
+def swe_outcome(rows, user_text="", sid="", root=""):
+    """One ledger row for a coding turn, or None when the turn changed no file. `root` names the repo so
+    swe_history/swe_block can read THIS repo's past failures instead of another repo's."""
     changed, runs, fails = [], [], []
     for r in rows or []:
         if r.get("ev") != "tool" or r.get("phase") != "end" or not r.get("ok"):
@@ -798,7 +799,7 @@ def swe_outcome(rows, user_text="", sid=""):
     if not changed:
         return None
     ok, why = done_gate(rows)
-    return {"ts": round(time.time(), 3), "sid": sid, "kind": "swe",
+    return {"ts": round(time.time(), 3), "sid": sid, "kind": "swe", "root": str(root or "")[:300],
             "task": " ".join((user_text or "").split())[:160],
             "changed": changed[:12], "runs": runs[:12],
             "verified": bool(ok), "why": "" if ok else why[:240],
@@ -819,7 +820,7 @@ def swe_record(row, path=None):
         return False
 
 
-def swe_history(files, path=None, limit=400):
+def swe_history(files, path=None, limit=400, root=None):
     """What this repo already knows about the files about to be touched: (runner, past_failures). The runner is
     the one this repo's verified turns actually used, so the bot stops guessing npm test on a pytest repo."""
     p = path or SWE_LEDGER
@@ -833,6 +834,9 @@ def swe_history(files, path=None, limit=400):
                     continue
     except OSError:
         return "", []
+    if root:
+        want_root = os.path.realpath(str(root))
+        rows = [r for r in rows if not r.get("root") or os.path.realpath(str(r.get("root"))) == want_root]
     runner = ""
     for r in reversed(rows):
         if r.get("verified"):

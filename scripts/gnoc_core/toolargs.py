@@ -194,8 +194,8 @@ _SHELLISH = re.compile(r"^\s*(?:(?:bash|sh|zsh)\s+-c\b|(?:python3?|pytest|npm|no
 # go / cargo dev server) was refused as "bg does not run commands"; the lead fell back to `bash ... &`, which needs
 # approval, and no server ever started (verification drive 2026-11-21).
 _COMMAND_TOOLS = {"bash", "bg", "run_tests", "apply_patch", "write_file", "edit_file", "delegate", "fan_out",
-                  "team", "second_opinion", "claude_worker", "hypothesize", "code_review", "provision", "desktop",
-                  "gnoc", "goal", "notes", "todo", "scan", "recon", "sast", "plan"}
+                  "team", "swarm", "second_opinion", "claude_worker", "hypothesize", "code_review", "provision",
+                  "desktop", "gnoc", "goal", "notes", "todo", "scan", "recon", "sast", "plan"}
 
 
 _FREE_TEXT_KEYS = frozenset({"message", "query", "text", "body", "js", "content", "brief", "task", "title",

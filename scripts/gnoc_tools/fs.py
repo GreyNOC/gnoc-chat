@@ -283,6 +283,12 @@ def t_file_op(ctx, src, dst, action="copy", overwrite=False):
             if not overwrite:
                 return (f"refused: {_rel(dst_p)} already exists; pass overwrite=true to replace that file")
         why = _write_refusal(dst_p, whole_file=bool(overwrite and exists))
+        if not why and act == "move":
+            # a move DELETES its source: gnoc's own program files and the protected paths (submitted reports, hooks)
+            # are refused as a source too; only the destination was checked (QAQC 2026-12-14)
+            why = _write_refusal(os.path.realpath(src_p), whole_file=True)
+            if why:
+                why = "refused: that source cannot be moved (moving deletes it). " + why.split(": ", 1)[-1]
         if why:
             return why
         if is_dir:

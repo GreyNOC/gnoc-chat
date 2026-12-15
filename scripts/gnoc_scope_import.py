@@ -138,7 +138,7 @@ def build_scope(handle, csv_rows, burp_inc, burp_exc, sources):
         if not r["submit"]:
             below.append(f"# NOT ELIGIBLE {r['type']} {r['id']}")
             if host_like(r["type"], r["id"]):
-                h = re.sub(r"^https?://", "", r["id"], flags=re.I).split("/")[0].lower()
+                h = bare_host(r["id"])
                 if h not in burp_exc:
                     burp_exc.append(h)     # ineligible under a wildcard above: NOSCOPE.txt makes the gate refuse it
             continue
@@ -296,7 +296,20 @@ PUBLIC_MAX_BYTES = 96 * 1024 * 1024
 
 
 def _public_cache(ws):
-    return os.path.join(ws, ".cache", "bounty-targets", "hackerone_data.json")
+    """Outside the workspace and the repo, where write_file cannot reach: the list BECOMES a SCOPE.txt, which the
+    model may not write, so a copy the model could write would let it choose the scope (QAQC 2026-12-14)."""
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "gnoc", "bounty-targets", "hackerone_data.json")
+
+
+def bare_host(ident):
+    """'https://Legacy.acme.example:8443/x' -> 'legacy.acme.example': the gate matches a bare hostname, and a port or a
+    trailing dot left in an exclusion let the host it names stay in scope under a wildcard (QAQC 2026-12-14)."""
+    h = re.sub(r"^[a-z][a-z0-9+.-]*://", "", str(ident or "").strip(), flags=re.I).split("/")[0].split("?")[0]
+    h = h.rsplit("@", 1)[-1]
+    if not h.startswith("["):
+        h = h.split(":")[0]
+    return h.strip().rstrip(".").lower()
 
 
 def _download(url):
@@ -364,7 +377,9 @@ def intake_public(ws, program, fetch=None):
     if not p:
         return "", (f"not run: no public HackerOne program named {program!r} (a private program is not in the public "
                     "list: put a HackerOne token in secrets.env, or name a host: hunt <host>)"), False
-    handle = str(p.get("handle") or name).lower()
+    handle = str(p.get("handle") or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,80}", handle):
+        return "", f"not run: the public list's handle for {program!r} is not a plain program name", False
     t = p.get("targets") or {}
     rows = []
     for a in t.get("in_scope") or []:
@@ -376,7 +391,7 @@ def intake_public(ws, program, fetch=None):
     exc = []
     for a in t.get("out_of_scope") or []:
         if isinstance(a, dict) and host_like(a.get("asset_type"), a.get("asset_identifier")):
-            h = re.sub(r"^https?://", "", str(a["asset_identifier"]).strip(), flags=re.I).split("/")[0].lower()
+            h = bare_host(a["asset_identifier"])
             if h and h not in exc:
                 exc.append(h)
     if not rows:

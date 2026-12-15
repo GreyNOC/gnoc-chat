@@ -962,6 +962,11 @@ def _system_core(ctx, query=""):
         notes = (notes + "\n\n" + lessons).strip()
     in_ws = root() == WS or root().startswith(WS + os.sep)
     convo = is_conversation(query) and not ctx.s.get("_turn_continues")
+    if not convo:
+        # SWE memory for a coding turn: the verified runner and past failures of this repo, measured
+        swe = gnoc_learn.swe_block(root=root()) if ctx.s.get("learn", True) else ""
+        if swe and (not in_ws or effective_mode(ctx, query) in ("swe", "design", "review")):
+            notes = (notes + "\n\n" + swe).strip()
     if in_ws and (convo or not hunt_stance(ctx, query)):
         # the workspace's gchat.md is the HUNT handoff, so the general prompt carries only the recalled lessons
         # A conversation gets no mode block at all: "how are you today?" must not read loop text even in a chat

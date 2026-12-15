@@ -86,6 +86,8 @@ dashboard; retest/retests schedule and close re-tests; rules lists the operator 
   /agents list [n]         every sub-agent (workers, fan_out bots, reflection, gates, Claude jobs): status, model,
                            steps, tokens, seconds since its last sign of life (⚠ = quiet > 90 s)
   /agent <id> [n|follow]   that sub-agent's log; follow tails it live. Also from another terminal: gnoc chat /agents
+  /swarm [list|status [sid]|report [sid]|cancel <sid>]   managed task-graph swarms: tasks that depend on each
+                           other, workers, retries, budgets and one report; the agent starts one with the swarm tool
   /bench [lead|worker|both|<model>] [quick]   grade local models on gnoc chat's own jobs (tool choice, acting
                            not explaining, hypothesis/reflection JSON, report prose, refusals, prompt-injection
                            resistance, speed); synthetic cases, graded by code. /bench recommend | apply
@@ -977,7 +979,10 @@ def defender_cmd(agent, rest):
 
 
 _KEY_COMMAND = re.compile(r"(?i)^\s*/(cloud|hf|claude|anthropic|openai|gpt|chatgpt|gemini|google|xai|grok|meta|llama|"
-                          r"mistral|deepseek|moonshot|kimi|qwen|alibaba)\b.*\b(api|key|token|add)\b")
+                          r"mistral|deepseek|moonshot|kimi|qwen|alibaba)\b.*(\b(api|key|token|add)\b|"
+                          # a key pasted with no "api" in front (/deepseek sk-..., quoted or not), even one too short
+                          # to be saved, which redact() then does not know (QAQC 2026-12-14)
+                          r"(?:^|[\s\"'])(?:sk|pk|rk|xai|gsk|pplx|or)[-_][A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z_\-]{10,})")
 
 
 def _model_ready(one_shot, boot=None):

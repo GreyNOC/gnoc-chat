@@ -671,7 +671,14 @@ _GATE_OWNED = ("/hunts/gnoc/known-paths.txt", "/hunts/gnoc/ledger.json", "/SCOPE
                # gnoc_endpoint.for_host resolves, so a model that could write it could mint its own
                # in-scope host (the same reason SCOPE.txt is here). Both are written by gnoc_endpoint
                # from the operator's own typed line, never by a tool call.
-               "/ENDPOINT.json")
+               "/ENDPOINT.json",
+               # the hunt's request rate (/rate, gnoc code's rate box): a model that could write it could raise its
+               # own rate, to 50/s on an endpoint engagement (QAQC 2026-12-14). gnoc_rate writes it.
+               "/RATE.json",
+               # the measured ledgers the scoreboard and lesson credit read: a forged row is forged credit, and one of
+               # the wrong shape broke every turn's prompt (QAQC 2026-12-14). Code appends them, never a tool call.
+               "/swe-outcomes.jsonl", "/swarm-outcomes.jsonl", "/hunt-loop/outcomes.jsonl",
+               "/learning/outcomes.jsonl")
 
 
 # A RAW CAPTURE IS EVIDENCE AND IS IMMUTABLE. Everything downstream - the byte-faithfulness check, the
@@ -816,7 +823,8 @@ _COPY_RUN = 24
 _COPY_GATED = {"bash": ("command",), "bg": ("command", "text"), "mcp": ("arguments",),
                "write_file": ("content",), "edit_file": ("new", "edits"),
                "apply_patch": ("patch",),
-               "claude_worker": ("brief",), "delegate": ("task", "tasks"), "fan_out": ("tasks",), "team": ("brief", "members")}
+               "claude_worker": ("brief",), "delegate": ("task", "tasks"), "fan_out": ("tasks",), "team": ("brief", "members"),
+               "swarm": ("goal", "tasks", "members")}
 
 
 _NOTE_EXT = (".md", ".txt", ".json", ".log", ".jsonl", ".csv", ".yaml", ".yml")
@@ -846,7 +854,7 @@ ACTING_TOOLS = {"bash", "write_file", "make_dir", "file_op", "edit_file", "http_
                 "probe_matrix", "race",
                 "burp_panels", "browser",
                 "recon", "js_mine", "scan", "touch", "desktop", "lint",  # desktop: look / release exempted in _needs_approval
-                "git", "run_tests", "claude_worker", "fan_out", "delegate", "team", "identities", "gnoc", "change_dir",
+                "git", "run_tests", "claude_worker", "fan_out", "delegate", "team", "swarm", "identities", "gnoc", "change_dir",
                 "learn", "generate_image", "apply_patch", "tasks",
                 # these act too: they move the hunt target, read a file off disk, or send bytes outward.
                 # draft_outgoing is deliberately NOT here: drafting never sends, /send is the gated step.
@@ -1218,7 +1226,7 @@ from gnoc_tools.agents import (  # noqa: E402,F401
     _record_failed_job, t_jobs, t_bot, bot_events_since, _bot_slots, _slot_answers, _ultra_plan,
     _oversized_file_in, _oversized_note, _placeholder_in, _lead_tool_in, t_fan_out, _bot_probed,
     _fan_out_run, _team_members, t_team, t_delegate, t_second_opinion, t_econ_status,
-    t_office_funnel, t_lessons, t_econ_bet, t_econ_bounty
+    t_office_funnel, t_lessons, t_econ_bet, t_econ_bounty, t_swarm, _swarm_task_list
 )
 from gnoc_tools.comms import (  # noqa: E402,F401
     taint, remember_untrusted, _is_program_note, copies_untrusted, t_draft_outgoing,
@@ -1530,9 +1538,12 @@ TOOLS = {
                     "kind=idioms (first probes for the fingerprinted stack), kind=kill_check query=<finding in one "
                     "sentence> (does it read like a shape we were closed on), kind=attack_tree query=<crown> (the "
                     "crown decomposed into prerequisite capabilities from the chain table, held ones marked), "
-                    "kind=pack phase=hypothesize|probe|escalate|stuck (everything for that phase at once).",
+                    "kind=scoreboard (what techniques have PAID vs died on this program, measured from the "
+                    "outcomes ledger; query narrows), kind=pack phase=hypothesize|probe|escalate|stuck "
+                    "(everything for that phase at once, scoreboard included).",
         {"kind": {"type": "string", "enum": ["moves", "opener", "cards", "card", "manual", "next_hops", "idioms",
-                                            "kill_check", "pack", "attack_tree"]}, "query": S, "phase": S, "k": I}, ["kind"]), None),
+                                            "kill_check", "pack", "attack_tree", "scoreboard"]},
+         "query": S, "phase": S, "k": I}, ["kind"]), None),
     "fingerprint": (t_fingerprint, _fn(
         "fingerprint", "Stack tags for the program from the raw captures and recon on disk (php/laravel/wordpress, "
                        "jvm/spring, node/nextjs/nestjs, python/django, rails, dotnet, graphql, firebase, aws/gcp/azure, "
@@ -2041,6 +2052,16 @@ TOOLS = {
                                   "change, then implement yourself. Width is capped by /reasoning.",
                          {"brief": S,
                           "members": {"type": "array", "items": {"type": ["object", "string"]}}}, ["brief"]), None),
+    "swarm": (t_swarm, _fn(
+        "swarm", "MANAGED SWARM: a persistent task DAG of worker children with depends_on, a shared blackboard, "
+                 "retries, budgets and one report. Use when work is too big for one turn (many files/hosts/angles, "
+                 "a multi-step plan, a long hunt/SWE job). action=run goal=<outcome> kind=hunt|swe|general "
+                 "tasks=[text or {title, brief, role, depends_on, isolated}] (isolated=true or role=builder: "
+                 "edits in its own worktree, returns a patch NOT applied). open_questions become follow-up tasks. "
+                 "action=status|report|add|cancel|list with sid=<id> inspects or resumes; state survives the turn.",
+        {"action": {"type": "string", "enum": ["run", "status", "report", "add", "cancel", "list"]},
+         "goal": S, "tasks": {"type": "array", "items": {"type": ["string", "object"]}}, "sid": S,
+         "kind": {"type": "string", "enum": ["hunt", "swe", "review", "general"]}, "max_workers": I}, []), None),
     "second_opinion": (t_second_opinion, _fn("second_opinion", "Ask the worker model on the other GPU for an "
                                                                "independent view of a hypothesis, draft or plan "
                                                                "(paste it into context; it has no tools). Not for "
@@ -2252,7 +2273,7 @@ ACTIVITY_MAX, ACTIVITY_KEEP = 512_000, 128_000  # trim to the last ~128 KB once 
 
 
 # Withheld on a direct-question turn: the tools that start work nobody asked for.
-_SPAWN_TOOLS = {"fan_out", "delegate", "team"}
+_SPAWN_TOOLS = {"fan_out", "delegate", "team", "swarm"}
 
 
 # HUNT TURN TOOLSET (2026-10-23): a hunt directive turn used to carry all 74 tool schemas (~16.6k tokens, about two
@@ -2272,7 +2293,7 @@ HUNT_TOOLS = {
     "hunt_phase",
     "playbook", "identities", "provision", "dedup", "pay_check", "goal",
     "build_report", "liveness", "ship_chain", "repro_check", "record_outcome",
-    "fan_out", "delegate", "escalate", "second_opinion",
+    "fan_out", "delegate", "swarm", "escalate", "second_opinion",
     # the dual graph (2026-11-16): assets, exploration, coverage, durable todos and worker traces
     # (todo_* and trace_* are node actions, so the state layer costs two schemas, not five)
     "graph_overview", "asset", "node",
@@ -2293,12 +2314,12 @@ HUNT_PHASE_TOOLS = {
                                  "recon", "host_sweep"},
     "SURFACE": _PHASE_CORE | {"hypothesize", "hunt_model", "graphql", "browser", "fingerprint", "sweep"},
     "HYPOTHESIZE": _PHASE_CORE | {"hypothesize", "hunt_model", "hunt_edge", "playbook", "hunt_search",
-                                  "probe_matrix", "race"},
+                                  "probe_matrix", "race", "swarm"},
     "PROBE": _PHASE_CORE | {"probe_matrix", "race", "sweep", "graphql", "browser", "oast", "identities",
                             "provision", "hunt_edge", "hypothesize"},
     "VERDICT": _PHASE_CORE | {"hunt_edge", "hypothesize", "identities", "provision", "race", "probe_matrix"},
     "ESCALATE": _PHASE_CORE | {"hunt_edge", "hypothesize", "race", "escalate", "probe_matrix", "identities",
-                               "graphql", "browser", "oast", "playbook"},
+                               "graphql", "browser", "oast", "playbook", "swarm"},
     "CHAIN": _PHASE_CORE | {"hunt_edge", "hunt_chains", "hypothesize", "identities", "provision",
                             "record_outcome", "probe_matrix", "race"},
     "CONTROL": _PHASE_CORE | {"hunt_edge", "hunt_chains", "build_report", "liveness", "ship_chain"},
@@ -2316,7 +2337,7 @@ CODE_TOOLS = {
     "find_symbol",
     "repo_map", "bash",
     "find_file", "bg", "typecheck",  # 2026-11-19: find_file was never in the code set; bg / typecheck are new
-    "run_tests", "lint", "git", "code_review", "sast", "decode", "delegate", "fan_out", "second_opinion",
+    "run_tests", "lint", "git", "code_review", "sast", "decode", "delegate", "fan_out", "swarm", "second_opinion",
     "claude_worker", "jobs", "web_search", "web_fetch", "osint", "http_request", "browser", "change_dir", "set_program",
     "intake", "workspace",
     "goal", "tasks", "defend", "malware", "gnoc", "hunt_search",

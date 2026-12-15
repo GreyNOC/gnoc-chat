@@ -882,6 +882,32 @@ def handle_slash(agent, line, legacy):
             with contextlib.suppress(Exception):
                 BAR.rearm()        # curses' endwin resets the scroll region the input bar lives under
                 BAR.paint(TYPED.buf)
+    elif cmd == "swarm":
+        import gnoc_swarm as SW
+        w = rest.split()
+        sub = w[0].lower() if w else "list"
+        sid = w[1] if len(w) > 1 else ""
+        try:
+            if sub in ("list", "ls"):
+                rows = SW.list_swarms(15)
+                if not rows:
+                    say(dim("  no swarms yet: the agent starts one with the swarm tool "
+                            "(or ask it for a multi-step swarm job)"))
+                for r in rows:
+                    say(f"  {yellow(r['id'])} {blue(r['status'])} {r['kind']:<8} tasks "
+                        f"{r.get('done', 0)}/{r['tasks']} open {r.get('pending', 0)} failed {r.get('failed', 0)}  "
+                        + dim(str(r.get('goal', ''))[:90]))
+            elif sub == "status":
+                say(SW.status_text(SW.get(sid)))
+            elif sub == "report":
+                say(SW.report_text(SW.get(sid)))
+            elif sub == "cancel":
+                say(SW.status_text(SW.cancel(SW.get(sid)["id"])))
+            else:
+                say(red("  usage: /swarm [list|status [sid]|report [sid]|cancel <sid>]")
+                    + dim("  the agent starts or resumes one with the swarm tool"))
+        except Exception as e:  # noqa: BLE001 - a slash command never raises
+            say(red(f"  {str(e)[:200]}"))
     elif cmd == "agents":
         nums = [w for w in rest.split() if w.isdigit()]
         rows = MON.load_all()[: int(nums[0]) if nums else 20]

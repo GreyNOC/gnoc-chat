@@ -996,6 +996,7 @@ CHAT_TOOL_ACT = {
     # the lab bench: a job handed to a worker bot
     "delegate": ("handing a job to a bot", "table", "order", None, "LAB", 25),
     "fan_out": ("fanning the job out to the bots", "table", "order", None, "LAB", 25),
+    "swarm": ("running a managed swarm", "table", "order", None, "LAB", 25),
     "claude_worker": ("handing a job to a worker", "table", "order", None, "LAB", 25),
     "second_opinion": ("asking for a second opinion", "table", "order", None, "LAB", 30),
     # desk work

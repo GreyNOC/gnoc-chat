@@ -55,7 +55,7 @@ FILE_WRITE_TOOLS = frozenset({"write_file", "edit_file", "apply_patch", "bash", 
 # What a child is refused whatever list it was given. Grandchildren: a child that fans out multiplies the pool by
 # itself and nobody bounds the tree. Schedules: only the user sets one (the Hermes/OpenClaw lesson). Scope: a
 # child works the program and repo it was handed. Standing policy: a lesson or a goal outlives the turn.
-_SPAWN = frozenset({"delegate", "fan_out", "team", "claude_worker", "second_opinion", "escalate"})
+_SPAWN = frozenset({"delegate", "fan_out", "team", "swarm", "claude_worker", "second_opinion", "escalate"})
 _SCHEDULE = frozenset({"goal", "tasks", "defend", "gnoc", "bg"})
 _SCOPE = frozenset({"set_program", "pick_target", "change_dir"})
 _POLICY = frozenset({"learn"})

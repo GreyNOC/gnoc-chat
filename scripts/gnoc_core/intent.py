@@ -1315,6 +1315,19 @@ _NOT_PROGRAM = {"for", "down", "the", "this", "that", "it", "them", "bugs", "bug
                 "more", "again", "around", "through", "with", "and", "a", "an", "all", "any", "me", "here", "there"}
 
 
+# Words that follow "hunt" and are not a program: how, what for, or a command (QAQC 2026-12-14: "hunt harder",
+# "hunt xss", "hunt stop" each fetched the public list and, had the word been a program's name, hunted it)
+_NOT_A_NAME = frozenset("""
+it this that them these those here there now again more less harder deeper faster slower longer better well hard
+deep fast slow quick quickly properly carefully everything anything something all some any none nothing on off stop
+status resume continue pause start restart begin end done finish quit exit help mode loop report reports findings
+finding bugs bug vulns vuln vulnerabilities vulnerability issues targets target scope recon subdomains endpoints
+endpoint apis api routes login logins auth authentication session sessions cookies tokens xss sqli sql idor ssrf rce
+csrf xxe lfi rfi ssti cors redirect redirects injection bypass bypasses secrets keys creds credentials leaks
+misconfigs dupes duplicates mine yours ours their hers theirs please thanks round rounds persistent persist mission
+""".split())
+
+
 def unknown_program_hunt(line):
     """'hunt program-82' when no program program-82 is set up here -> 'program-82', else None. A fresh install has none, and the
     line became a model turn that tried a HackerOne intake with no token and stopped there (2026-12-14, a customer's
@@ -1326,15 +1339,15 @@ def unknown_program_hunt(line):
         "_AUTO_HUNT", "_BACKGROUND", "_NOT_PROGRAM", "resolve_program",
     )
     m = _AUTO_HUNT.match(line or "")
-    if not m or _BACKGROUND.search(line):
+    if not m or _BACKGROUND.search(line) or "?" in line:
         return None
-    words = m.group(1).strip().strip(".!?").split()
+    words = m.group(1).strip().strip(".!").split()
     if words and words[0].lower() in ("on", "the", "program"):
         words = words[1:]
     if not words or len(words) > 2:
         return None
     name = words[0].lower().strip(",.")
-    if (name in _NOT_PROGRAM or "." in name or "/" in name or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{2,40}", name)
+    if (name in _NOT_PROGRAM or name in _NOT_A_NAME or "." in name or "/" in name or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{2,40}", name)
             or (len(words) == 2 and words[1].lower() not in ("program", "bbp", "vdp"))):
         return None
     try:
@@ -1345,8 +1358,11 @@ def unknown_program_hunt(line):
     return name
 
 
-_PUBLIC_INTAKE = re.compile(r"^\s*(?:please\s+)?(?:intake|set\s*up|import)\s+(?:the\s+)?([a-z0-9][a-z0-9_-]{1,40})"
-                            r"(?:\s+(?:program|from\s+hackerone|from\s+h1|on\s+hackerone|on\s+h1))?\s*[.!]?\s*$", re.I)
+# "intake <name>" alone, or "set up / import <name> from HackerOne": "import json", "set up python" and "setup docker"
+# are not programs, and each one cost a 19 MB fetch (QAQC 2026-12-14)
+_PUBLIC_INTAKE = re.compile(r"^\s*(?:please\s+)?(?:intake\s+(?:the\s+)?([a-z0-9][a-z0-9_-]{1,40})(?:\s+program)?|"
+                            r"(?:set\s*up|import|intake)\s+(?:the\s+)?([a-z0-9][a-z0-9_-]{1,40})(?:\s+program)?\s+"
+                            r"(?:from|on)\s+(?:hackerone|h1))\s*[.!]?\s*$", re.I)
 
 
 def public_intake_request(line):
@@ -1356,8 +1372,8 @@ def public_intake_request(line):
     m = _PUBLIC_INTAKE.match(line or "")
     if not m:
         return None
-    name = m.group(1).lower()
-    if name in ("it", "this", "that", "them", "scope", "the", "a", "my", "program", "files", "file"):
+    name = (m.group(1) or m.group(2)).lower()
+    if name in _NOT_A_NAME or name in ("scope", "the", "a", "my", "program", "files", "file", "failed"):
         return None
     try:
         if resolve_program(name):

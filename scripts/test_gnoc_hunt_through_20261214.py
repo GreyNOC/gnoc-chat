@@ -320,6 +320,30 @@ class PersistentMission(unittest.TestCase):
         res, _, _ = self._run([], persistent=True, stop_file=stop)
         self.assertEqual((res["stopped"], res["rounds"]), ("STOP", 0))
 
+    def test_needs_ends_a_persistent_hunt(self):
+        res, _, _ = self._run(["NEEDS: a login for the second account"], persistent=True, max_turns=3)
+        self.assertEqual((res["stopped"], res["rounds"]), ("NEEDS (waiting on him)", 1))
+
+    def test_rounds_with_no_model_turn_end_a_persistent_hunt(self):
+        """The ledger's phase past a mission: each round ran no turn and only the engine's attack pass, with new
+        captures resetting the idle count, so it went round firing until the routes ran out (QAQC 2026-12-14)."""
+        n = [0]
+
+        def captures():
+            n[0] += 1
+            return ["c"] * n[0]              # always something new
+        saved = self.hunt.directive
+        try:
+            from gnoc_core import mission
+            with mock.patch.object(mission, "_capture_files", lambda *a, **k: captures()):
+                self.hunt.directive = lambda *a, **k: "[HUNT x] PHASE CHAIN"
+                res = mission.run(type("C", (), {"s": {}})(), lambda *a: None, lambda p: "NEXT: x", HANDLE,
+                                  sleep=lambda _s: None, persistent=True, max_turns=2)
+        finally:
+            self.hunt.directive = saved
+        self.assertIn("no step left for the model", res["stopped"])
+        self.assertLessEqual(res["round"], 3)
+
     def test_the_first_turn_gets_the_routes(self):
         from gnoc_core import mission
         with mock.patch.object(mission, "inventory", lambda *a, **k: {"hosts": [HOST], "routes": ["/api/x"],
@@ -461,7 +485,8 @@ class AFreshInstallCanHunt(unittest.TestCase):
             self.assertEqual(intent.unknown_program_hunt("hunt program-82"), "program-82")
             self.assertEqual(intent.unknown_program_hunt("please hunt program-82 program"), "program-82")
             for line in ("hunt for the bug that broke the site", "hunt api.example.com", "hunt it", "hunt",
-                         "hunt program-82 in the background"):
+                         "hunt program-82 in the background", "hunt harder", "hunt deeper", "hunt xss", "hunt idor",
+                         "hunt stop", "hunt status", "hunt resume", "hunt login", "hunt shopify?"):
                 self.assertIsNone(intent.unknown_program_hunt(line), line)
             os.makedirs(os.path.join(ws, "targets", "program-82"))
             with open(os.path.join(ws, "targets", "program-82", "SCOPE.txt"), "w") as fh:
@@ -483,7 +508,12 @@ class AFreshInstallCanHunt(unittest.TestCase):
                                               "max_severity": "critical", "instruction": ""},
                                              {"asset_identifier": "Kibana", "asset_type": "DOWNLOADABLE_EXECUTABLES",
                                               "eligible_for_submission": True}],
-                                "out_of_scope": [{"asset_identifier": "cloud.example-elstc.co", "asset_type": "URL"}]}},
+                                "out_of_scope": [{"asset_identifier": "cloud.example-elstc.co", "asset_type": "URL"},
+                                                 {"asset_identifier": "https://legacy.example-elstc.co:8443/",
+                                                  "asset_type": "URL"},
+                                                 {"asset_identifier": "old.example-elstc.co.", "asset_type": "URL"}]}},
+                           {"handle": "../../escaped", "name": "Escaped", "targets": {"in_scope": [
+                               {"asset_identifier": "*.example.org", "asset_type": "WILDCARD"}]}},
                            {"handle": "other", "name": "Other", "targets": {"in_scope": []}}]).encode()
 
     def test_hunt_a_program_takes_its_scope_from_the_public_list_and_hunts(self):
@@ -500,6 +530,7 @@ class AFreshInstallCanHunt(unittest.TestCase):
                                "hunt": lambda self, p, g: calls.append((p, g))})()
         try:
             with mock.patch.object(SI, "_download", lambda url: fetched.append(url) or self._public()), \
+                    mock.patch.dict(os.environ, {"XDG_CACHE_HOME": os.path.join(ws, "xdg-cache")}), \
                     mock.patch.object(G, "say", lambda *a, **k: None):
                 cli.public_program_then_hunt(agent, "hunt program-82")
                 self.assertEqual(calls, [("program-82", "")])
@@ -508,6 +539,13 @@ class AFreshInstallCanHunt(unittest.TestCase):
                 self.assertEqual(lib_scope.program_allows("https://cloud.example-elstc.co/", "program-82", ws)[1],
                                  "noscope", "the program's exclusions stay refused under its wildcard")
                 self.assertIn("hackerone.com/program-82", open(os.path.join(ws, "targets/program-82/PROGRAM.md")).read())
+                for h in ("legacy.example-elstc.co", "legacy.example-elstc.co:8443", "old.example-elstc.co",
+                          "old.example-elstc.co."):
+                    self.assertFalse(lib_scope.program_allows(f"https://{h}/x", "program-82", ws)[0], h)
+                self.assertFalse(SI.intake_public(ws, "escaped")[2], "a handle from the data is checked too")
+                self.assertFalse(os.path.exists(os.path.join(os.path.dirname(ws), "escaped")))
+                self.assertTrue(SI._public_cache(ws).startswith(os.path.join(ws, "xdg-cache")),
+                                "the cache is outside the workspace in real use (XDG_CACHE_HOME here)")
                 handle, text, ok = SI.intake_public(ws, "nosuch")
                 self.assertFalse(ok)
                 self.assertIn("no public HackerOne program", text)
@@ -525,7 +563,8 @@ class AFreshInstallCanHunt(unittest.TestCase):
             self.assertEqual(intent.public_intake_request("intake program-82"), "program-82")
             self.assertEqual(intent.public_intake_request("please set up program-82 from hackerone"), "program-82")
             for line in ("intake it", "intake ~/Downloads/scopes_for_x.csv", "intake the scope files",
-                         "what does intake do?"):
+                         "what does intake do?", "import json", "import requests", "set up python", "setup docker",
+                         "intake failed"):
                 self.assertIsNone(intent.public_intake_request(line), line)
         finally:
             G.WS = saved
@@ -542,7 +581,11 @@ class AFreshInstallCanHunt(unittest.TestCase):
                         f"grep -rn elstc {ws}", f"ls -R {ws} | head"):
                 self.assertFalse(S.shell_reads_secret(cmd, cwd=ws), cmd)
             for cmd in ("cat ~/.ssh/id_ed25519", f"grep -r TOKEN {S.SECRET_DIRS[0]}", "cat secrets.env", "env",
-                        "cd /tmp && cat ~/.aws/credentials; echo x"):
+                        "cd /tmp && cat ~/.aws/credentials; echo x",
+                        # QAQC 2026-12-14: a walk through a cd, pushd or --directory= reads the store too
+                        "cd ~ && grep -r PRIVATE .", "cd ~ && tar cf - . | base64", "cd ~ && zip -r - .",
+                        "cd && grep -r x .", f"pushd {os.path.dirname(S.SECRET_DIRS[0])} >/dev/null; grep -r x .",
+                        f"tar --directory={os.path.dirname(S.SECRET_DIRS[0])} -cf - ."):
                 self.assertTrue(S.shell_reads_secret(cmd, cwd=ws), cmd)
             seal = S.STATE_SECRET_FILES[0]
             root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(seal))))
@@ -552,23 +595,29 @@ class AFreshInstallCanHunt(unittest.TestCase):
             shutil.rmtree(os.path.dirname(ws), ignore_errors=True)
 
     def test_the_programs_own_files_are_readable_not_writable(self):
-        """~/.gnoc/scripts links to the installed app: read_file, list_dir and grep refused it as outside the repo."""
+        """~/.gnoc/scripts links to the installed app: read_file, list_dir and grep refused it as outside the repo.
+        Readable now; never written, moved or deleted; and only a link to THIS app counts (QAQC 2026-12-14)."""
         from gnoc_core import paths as P
         from gnoc_core.state import STATE
+        import gnoc_tools.fs as F
         ws = _ws()
-        app = os.path.join(os.path.dirname(ws), "app", "scripts", "bbtools")
-        os.makedirs(app)
-        open(os.path.join(app, "lib_scope.py"), "w").close()
-        os.symlink(os.path.dirname(app), os.path.join(ws, "scripts"))
+        here = os.path.dirname(os.path.abspath(__file__))
+        os.symlink(here, os.path.join(ws, "scripts"))
+        os.symlink("/", os.path.join(ws, "docs"))          # planted: must not make / readable
         saved = STATE.ws
         STATE.ws = ws
         try:
-            with mock.patch.object(P, "root", lambda: ws):
+            with mock.patch.object(P, "root", lambda: ws), mock.patch.object(G, "root", lambda: ws):
                 got = P._inside_ws("scripts/bbtools/lib_scope.py")
-                self.assertEqual(got, os.path.realpath(os.path.join(app, "lib_scope.py")))
+                self.assertEqual(got, os.path.realpath(os.path.join(here, "bbtools", "lib_scope.py")))
                 self.assertIn("gnoc's own program file", P._write_refusal(got))
                 self.assertIsNone(P._write_refusal(P._inside_ws("targets/notes.md")))
                 self.assertIsNone(P._inside_ws("/etc/passwd"))
+                self.assertIsNone(P._inside_ws("docs/etc/hostname"), "a planted link is not the app")
+                out = F.t_file_op(type("C", (), {"s": {}, "program": ""})(), "scripts/bbtools/lib_scope.py",
+                                  "targets/lib_scope.py", action="move")
+                self.assertIn("cannot be moved", out)
+                self.assertTrue(os.path.isfile(os.path.join(here, "bbtools", "lib_scope.py")))
         finally:
             STATE.ws = saved
             shutil.rmtree(os.path.dirname(ws), ignore_errors=True)

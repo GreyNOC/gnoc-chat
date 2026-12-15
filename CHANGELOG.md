@@ -5,6 +5,35 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### QAQC of the swarm and the measured scoreboard
+
+- One SWE or swarm ledger row of the wrong shape no longer breaks every turn's prompt.
+- A DEAD outcome is no longer counted as a failed race attempt (the harness's own "no burst" note), and a technique
+  the notes say a finding is NOT ("not ssrf") is not credited.
+- A swarm task that hit its time, token or step limit, or was refused, retries and then fails; it is no longer marked
+  done with its partial text on the blackboard. Builders get the builder's 15 minutes.
+- A task left running by a Stop or a crash runs again on the next run; `/swarm cancel` from elsewhere is no longer
+  saved over by the running swarm; a large swarm is no longer cut off by the tool timeout.
+- The swarm's state and ledgers go through the secret scrubber, and only code writes them. A follow-up task made
+  from a worker's open questions passes the same checks as the first tasks, and nothing is handed to a swarm while
+  an action waits for approval.
+
+### QAQC of the fresh-install release
+
+- **The shell's secret guard is whole-line again.** 2026.12.14.7 judged each command of a chain on its own, and
+  `cd ~ && grep -r PRIVATE .`, `cd && tar cf - .` and `tar --directory=~/.config ...` read credential stores. Every
+  folder a line moves to is now checked, and only the fresh-install fixes stay: a `2>/dev/null` or a `;` chain of name
+  listings keeps its pass, and the hunt's signing key counts only when it exists.
+- **Public intake:** a handle from the data is checked like a typed one; the list is cached in `~/.cache/gnoc`, out
+  of reach of the file tools (it becomes a SCOPE.txt); an excluded host with a port or a trailing dot is excluded.
+- **"hunt harder", "hunt xss", "hunt status", "hunt shopify?", "import json", "set up python"** no longer fetch the
+  public list or start a hunt; `intake <name>` or `set up <name> from HackerOne` does.
+- **file_op move** checks its source too: gnoc's own files and protected paths (submitted reports, hooks) are not
+  moved away. Only a link to the running app counts as gnoc's own files.
+- **Persistent hunting** stops on NEEDS:, and two rounds with no model turn end it.
+- **RATE.json** is written by /rate only, not by the model. A key pasted as `/deepseek sk-...` (quoted, or rejected)
+  never stays in the terminal's history.
+
 ### Paste a key to use a cloud model
 
 - **`/deepseek <key>`** (and `/gpt <key>`, `/claude <key>`, any provider): saves the key, checks it against the live
