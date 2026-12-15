@@ -1815,16 +1815,19 @@ TOOLS = {
          "tags": S, "wordlist": S, "extensions": S, "param": S, "data": S, "method": S, "as_identity": S},
         ("tool", "url")), "always"),
     "malware": (t_malware, _fn(
-        "malware", "Defensive malware analysis and reverse engineering: action=analyze (full pipeline: hashes, "
-        "headers, entropy, strings, sandbox indicators), action=hashes (MD5/SHA1/SHA256/size/type), action=pe "
-        "(PE imports/exports/sections/compile time/TLS), action=elf (ELF headers/dynamic libs/symbols), "
-        "action=entropy (per-section entropy; >7.0 = packed/encrypted), action=strings (tagged: URLs, IPs, "
-        "emails, registry, crypto, commands; min_len, encoding=ascii|utf-16le|both), action=yara (scan with "
-        "rules_path or rules_string or system rules), action=disassemble (capstone/objdump at entry point or "
-        "start=0x..., length=N, arch=x86|x64|arm64), action=sandbox (anti-debug/anti-VM/persistence indicators). "
-        "Static only, nothing is executed; for a sample file, never for source code (sast) or a credential file.",
-        {"path": S, "action": {"type": "string", "enum": ["analyze", "hashes", "pe", "elf", "entropy",
-         "strings", "yara", "disassemble", "sandbox"]},
+        "malware", "Defensive malware analysis and reverse engineering (STATIC). action=analyze (hashes, "
+        "headers, entropy, strings, sandbox + deep evidence), action=deep (PE rich header/W+X/imports/"
+        "exports/TLS/resources/PDB/CLR/cert/overlay/packing, ELF hardening, Mach-O, carving, ATT&CK, risk, "
+        "builtin YARA, recursive disassembly), action=pe, elf, macho, apk (binary manifest permissions/"
+        "exported components + DEX), office (OOXML external rels/DDE/embeds, OLE, RTF), pdf (streams/JS/"
+        "OpenAction/Launch), script, carve (embedded PE/ZIP, base64, zlib, XOR key), attack, iocs, entropy, "
+        "strings (tagged; min_len, encoding=ascii|utf-16le|both), yara (rules_path/rules_string/builtin), "
+        "disassemble (start=0x..., length=N, arch=x86|x64|arm64), sandbox, emulate (unicorn CPU: PE imports "
+        "become recorded API stubs; no syscall issued), rulegen (draft YARA). Never executes the sample; "
+        "never for source code (sast) or a credential file.",
+        {"path": S, "action": {"type": "string", "enum": ["analyze", "deep", "hashes", "pe", "elf", "macho",
+         "apk", "office", "pdf", "script", "carve", "attack", "iocs", "entropy", "strings", "yara",
+         "disassemble", "sandbox", "emulate", "rulegen"]},
          "rules_path": S, "rules_string": S, "start": I, "length": I, "arch": S, "min_len": I, "encoding": S},
         ("path",)), None),
     "recon": (t_recon, _fn(

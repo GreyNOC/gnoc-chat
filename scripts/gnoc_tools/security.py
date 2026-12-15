@@ -284,8 +284,14 @@ def t_malware(ctx, path, action="analyze", rules_path=None, rules_string=None, s
             return _spill(gnoc_malware.disassemble(p, start, length, arch), "disasm")
         elif action == "sandbox":
             return gnoc_malware.sandbox_indicators(p)
+        elif action == "deep":
+            return _spill(gnoc_malware.deep_info(p), "re-deep")
+        elif action in ("macho", "apk", "office", "pdf", "script", "carve", "attack", "iocs",
+                        "emulate", "rulegen"):
+            return _spill(gnoc_malware._format_info(p, action), f"re-{action}")
         else:
-            return "action is analyze, hashes, pe, elf, entropy, strings, yara, disassemble or sandbox"
+            return ("action is analyze, deep, hashes, pe, elf, macho, apk, office, pdf, script, carve, "
+                    "attack, iocs, entropy, strings, yara, disassemble, sandbox, emulate or rulegen")
     except Exception as e:
         return f"{action} failed: {type(e).__name__}: {str(e)[:200]}"
 

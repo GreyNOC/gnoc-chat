@@ -287,8 +287,355 @@ def emulate_code(code, base=0x10000, stack=0x20000, stack_size=0x10000, max_ins=
             "syscalls": state["syscalls"], "stop": state["stop"], "unmapped": state["unmapped"]}
 
 
+def _uc_cstr(uc, addr, cap=200):
+    """Read a NUL-terminated ASCII string out of emulated memory (never a host read)."""
+    try:
+        raw = bytes(uc.mem_read(addr, cap))
+    except Exception:  # noqa: BLE001
+        return ""
+    z = raw.find(b"\x00")
+    if z >= 0:
+        raw = raw[:z]
+    if len(raw) < 3:
+        return ""
+    s = raw.decode("ascii", "replace")
+    if sum(1 for c in s if 32 <= ord(c) < 127) < len(s) * 0.8:
+        return ""
+    return s
+
+
+def _uc_wstr(uc, addr, cap=200):
+    """Read a NUL-terminated UTF-16LE string out of emulated memory."""
+    try:
+        raw = bytes(uc.mem_read(addr, cap * 2))
+    except Exception:  # noqa: BLE001
+        return ""
+    txt = raw.decode("utf-16-le", "ignore")
+    z = txt.find("\x00")
+    if z >= 0:
+        txt = txt[:z]
+    if len(txt) < 3 or sum(1 for c in txt if c.isprintable()) < len(txt) * 0.8:
+        return ""
+    return txt
+
+
+def _api_base(low):
+    if low.endswith(("a", "w")) and len(low) > 5:
+        return low[:-1]
+    return low
+
+
+def emulate_pe(data=None, path=None, max_ins=50_000, timeout=10):
+    """Emulate a PE entry point with its imports replaced by named API stubs.
+
+    No host call is made: every imported function is a stub whose hit is recorded with its arguments
+    and strings, a few common APIs get a modelled return (VirtualAlloc maps emulated memory,
+    GetProcAddress returns another stub, IsDebuggerPresent returns 0), and the CPU continues.
+    Syscalls are intercepted and stop the run (never issued).  Bounded by max_ins and timeout.
+    """
+    if data is None:
+        if not path:
+            return {"ok": False, "note": "no sample"}
+        with open(path, "rb") as fh:
+            data = fh.read(MAX_BYTES)
+    try:
+        import pefile
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "note": f"pefile not installed ({e})"}
+    try:
+        p = pefile.PE(data=data, fast_load=False)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "note": f"not a parseable PE ({type(e).__name__})"}
+    arch = {0x14C: "x86", 0x8664: "x86-64", 0xAA64: "arm64"}.get(int(p.FILE_HEADER.Machine or 0), "x86-64")
+    if arch not in ("x86", "x86-64"):
+        return {"ok": False, "note": f"{arch} PE emulation is not modelled (x86/x86-64 only)"}
+    is64 = arch == "x86-64"
+    ptr = 8 if is64 else 4
+    try:
+        from unicorn import (Uc, UcError, UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_INSN, UC_HOOK_MEM_UNMAPPED,
+                             UC_MODE_32, UC_MODE_64)
+        from unicorn.x86_const import (UC_X86_INS_INT, UC_X86_INS_SYSCALL,
+                                       UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDX,
+                                       UC_X86_REG_ESP, UC_X86_REG_EIP, UC_X86_REG_FS_BASE,
+                                       UC_X86_REG_GS_BASE, UC_X86_REG_R10, UC_X86_REG_R8, UC_X86_REG_R9,
+                                       UC_X86_REG_RAX, UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_RDI,
+                                       UC_X86_REG_RIP, UC_X86_REG_RSI, UC_X86_REG_RSP)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "note": f"unicorn not installed ({e})"}
+
+    base = int(p.OPTIONAL_HEADER.ImageBase or 0)
+    entry_rva = int(p.OPTIONAL_HEADER.AddressOfEntryPoint or 0)
+    entry = base + entry_rva
+    size_of_image = int(p.OPTIONAL_HEADER.SizeOfImage or 0) or len(data)
+    map_base = base & ~(BLOCK - 1)
+    delta = base - map_base
+    map_size = ((delta + size_of_image) + BLOCK - 1) // BLOCK * BLOCK
+    if map_size <= 0 or map_size > 256 * 1024 * 1024:
+        return {"ok": False, "note": f"PE image too large or empty to map ({map_size} bytes)"}
+    uc = Uc(UC_ARCH_X86, UC_MODE_64 if is64 else UC_MODE_32)
+    try:
+        uc.mem_map(map_base, map_size)
+    except UcError as e:
+        return {"ok": False, "note": f"could not map image at {hex(map_base)}: {e}"}
+    hdr_len = min(int(getattr(p.OPTIONAL_HEADER, "SizeOfHeaders", 0) or 0x400), len(data), 0x10000)
+    uc.mem_write(base, data[:hdr_len])
+    for s in getattr(p, "sections", []) or []:
+        try:
+            rptr, rsize = int(s.PointerToRawData or 0), int(s.SizeOfRawData or 0)
+            if rsize <= 0 or rptr >= len(data):
+                continue
+            chunk = data[rptr:min(len(data), rptr + rsize)]
+            dest = base + int(s.VirtualAddress or 0)
+            if dest < map_base or dest + len(chunk) > map_base + map_size:
+                chunk = chunk[:max(0, map_base + map_size - dest)]
+            if chunk:
+                uc.mem_write(dest, chunk)
+        except Exception:  # noqa: BLE001
+            continue
+
+    # stack + sentinel + minimal TEB/PEB (GS/FS based) + stub region
+    occupied = [(map_base, map_base + map_size)]
+    stack_addr = 0x7FFF00000000 if is64 else 0x0FF00000
+    stack_size = 0x20000
+    uc.mem_map(stack_addr, stack_size)
+    occupied.append((stack_addr, stack_addr + stack_size))
+    sp = stack_addr + stack_size - 0x200
+    sentinel = 0xDEAD0000
+    try:
+        uc.mem_map(sentinel, BLOCK)
+    except UcError:
+        sentinel = 0xDEAD1000
+        uc.mem_map(sentinel, BLOCK)
+    uc.mem_write(sp, sentinel.to_bytes(ptr, "little"))
+    if is64:
+        uc.reg_write(UC_X86_REG_RSP, sp)
+    else:
+        uc.reg_write(UC_X86_REG_ESP, sp)
+
+    teb, peb = 0x7FFF0000, 0x7FFF1000
+    uc.mem_map(teb, 0x2000)
+    uc.mem_write(teb + (0x60 if is64 else 0x30), peb.to_bytes(ptr, "little"))
+    uc.mem_write(peb + (0x10 if is64 else 0x8), base.to_bytes(ptr, "little"))
+    try:
+        if is64:
+            uc.reg_write(UC_X86_REG_GS_BASE, teb)
+        else:
+            uc.reg_write(UC_X86_REG_FS_BASE, teb)
+    except Exception:  # noqa: BLE001 - older unicorn may lack the base register
+        pass
+
+    stub_base, stub_size = 0x70000000, 0x10000
+    for start, end in occupied:
+        if not (stub_base + stub_size <= start or stub_base >= end):
+            stub_base = ((end + BLOCK - 1) // BLOCK) * BLOCK + 0x100000
+    alloc_next = [max(0x50000000, ((map_base + map_size + 0x100000 + BLOCK - 1) // BLOCK) * BLOCK)]
+    uc.mem_map(stub_base, stub_size)
+    uc.mem_write(stub_base, b"\xC3" * stub_size)
+    next_stub = [stub_base]
+    stubs = {}
+    by_pair = {}
+    by_name = {}
+
+    def add_stub(name, dll=""):
+        key = (str(dll).lower(), str(name).lower())
+        if key in by_pair:
+            return by_pair[key]
+        if next_stub[0] + 16 > stub_base + stub_size:
+            return 0
+        addr = next_stub[0]
+        next_stub[0] += 16
+        stubs[addr] = {"dll": dll, "name": name}
+        by_pair[key] = addr
+        by_name.setdefault(str(name).lower(), addr)
+        return addr
+
+    iat_written = 0
+    try:
+        for ent in getattr(p, "DIRECTORY_ENTRY_IMPORT", []) or []:
+            dll = ent.dll.decode("ascii", "replace") if isinstance(ent.dll, bytes) else str(ent.dll)
+            for imp in ent.imports or []:
+                nm = (imp.name.decode("ascii", "replace") if isinstance(imp.name, bytes) else str(imp.name)) \
+                    if imp.name else f"ord_{imp.ordinal}"
+                addr = add_stub(nm, dll)
+                slot = int(imp.address or 0)
+                if addr and slot:
+                    try:
+                        uc.mem_write(slot, addr.to_bytes(ptr, "little"))
+                        iat_written += 1
+                    except Exception:  # noqa: BLE001
+                        pass
+    except Exception:  # noqa: BLE001
+        pass
+
+    state = {"insn": 0, "api_calls": [], "api_counts": {}, "syscalls": [], "unmapped": [],
+             "stop": "ran off the end"}
+
+    def emu_alloc(size):
+        try:
+            size = int(size or 0)
+        except Exception:
+            size = 0
+        size = max(BLOCK, min(size, 16 * 1024 * 1024))
+        size = (size + BLOCK - 1) // BLOCK * BLOCK
+        addr = alloc_next[0]
+        try:
+            uc.mem_map(addr, size)
+        except UcError:
+            return 0
+        alloc_next[0] += size + BLOCK * 4
+        return addr
+
+    def read_args(uc_):
+        if is64:
+            return [uc_.reg_read(r) for r in (UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9)]
+        sp_ = uc_.reg_read(UC_X86_REG_ESP)
+        vals = []
+        for i in range(4):
+            try:
+                vals.append(int.from_bytes(bytes(uc_.mem_read(sp_ + 4 + 4 * i, 4)), "little"))
+            except Exception:  # noqa: BLE001
+                vals.append(0)
+        return vals
+
+    def model_call(uc_, name, args):
+        low = name.split("!")[-1].lower()
+        b = _api_base(low)
+        try:
+            if b == "virtualalloc" and len(args) > 1:
+                return emu_alloc(args[1])
+            if b == "virtualallocex" and len(args) > 2:
+                return emu_alloc(args[2])
+            if b in ("virtualprotect", "virtualprotectex", "writeprocessmemory", "createremotethread",
+                     "createremotethreadEx".lower(), "createthread", "createremoteprocess", "createfile",
+                     "writefile", "createprocess", "openprocess", "createprocessinternal"):
+                return 1
+            if b == "getmodulehandle":
+                return base
+            if b in ("loadlibrary", "loadlibraryex"):
+                return 0x60000000
+            if b == "getprocaddress" and len(args) > 1:
+                nm = _uc_cstr(uc_, args[1]) or (f"ord_{args[1]}" if args[1] < 0x10000 else f"ptr_{args[1]:x}")
+                st = add_stub(nm, f"module_{args[0]:x}")
+                return st or 1
+            if b == "isdebuggerpresent":
+                return 0
+            if b == "checkremotedebuggerpresent" and len(args) > 1:
+                try:
+                    uc_.mem_write(args[1], (0).to_bytes(4, "little"))
+                except Exception:  # noqa: BLE001
+                    pass
+                return 1
+            if b == "ntqueryinformationprocess" and len(args) > 2:
+                try:
+                    uc_.mem_write(args[2], b"\x00" * 8)
+                except Exception:  # noqa: BLE001
+                    pass
+                return 0
+            if b in ("lstrlen", "strlen") and args:
+                return len(_uc_cstr(uc_, args[0]) or _uc_wstr(uc_, args[0]))
+            if b in ("gettickcount", "timegettime", "getcurrentprocessid", "getcurrentthreadid"):
+                return 1234567
+            if b == "queryperformancecounter" and args:
+                try:
+                    uc_.mem_write(args[0], (1234567).to_bytes(8, "little"))
+                except Exception:  # noqa: BLE001
+                    pass
+                return 1
+            if b in ("sleep", "switchtothread", "exitprocess", "terminateprocess"):
+                return 0
+            if b in ("heapalloc",) and len(args) > 2:
+                return emu_alloc(args[2])
+            if b in ("malloc", "localalloc", "globalalloc") and len(args) > (1 if b != "malloc" else 0):
+                return emu_alloc(args[0] if b == "malloc" else args[1])
+            if b in ("getprocessheap",):
+                return 0x40000000
+            if b in ("getcurrentprocess",):
+                return 0xFFFFFFFFFFFFFFFF if is64 else 0xFFFFFFFF
+        except Exception:  # noqa: BLE001
+            pass
+        return 1
+
+    def handle_api(uc_, address, info):
+        args = read_args(uc_)
+        strings = []
+        for a in args:
+            if 0x1000 <= a < 0x800000000000:
+                s = _uc_cstr(uc_, a)
+                if not s:
+                    s = _uc_wstr(uc_, a)
+                if s and s not in strings:
+                    strings.append(s)
+        name = f"{info['dll']}!{info['name']}" if info.get("dll") else info["name"]
+        ret = model_call(uc_, name, args)
+        rec = {"api": name, "args": [hex(a) for a in args], "return": hex(ret & (2 ** 64 - 1))}
+        if strings:
+            rec["strings"] = strings[:4]
+        state["api_calls"].append(rec)
+        state["api_counts"][info["name"]] = state["api_counts"].get(info["name"], 0) + 1
+        if is64:
+            uc_.reg_write(UC_X86_REG_RAX, ret & (2 ** 64 - 1))
+        else:
+            uc_.reg_write(UC_X86_REG_EAX, ret & 0xFFFFFFFF)
+        # the stub byte is `ret` (0xC3), so unicorn returns to the caller naturally
+
+    table = SYSCALLS_64 if is64 else SYSCALLS_32
+
+    def on_syscall(uc_, _u=None):
+        nr = uc_.reg_read(UC_X86_REG_RAX if is64 else UC_X86_REG_EAX)
+        if is64:
+            args = [uc_.reg_read(r) for r in (UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RDX,
+                                              UC_X86_REG_R10, UC_X86_REG_R8, UC_X86_REG_R9)]
+        else:
+            args = [uc_.reg_read(r) for r in (UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDX)]
+        nm, str_args = table.get(nr, (f"syscall_{nr}", ()))
+        rec = {"nr": nr, "name": nm, "args": [hex(a) for a in args]}
+        strings = [_cstr(uc_, args[i]) for i in str_args if i < len(args)]
+        if strings:
+            rec["strings"] = strings
+        state["syscalls"].append(rec)
+        state["stop"] = f"{nm} (syscall intercepted, never issued)"
+        uc_.emu_stop()
+
+    def on_code(uc_, address, _size, _ud=None):
+        if address == sentinel:
+            state["stop"] = "returned"
+            uc_.emu_stop()
+            return
+        info = stubs.get(address)
+        if info is not None:
+            handle_api(uc_, address, info)
+            return
+        state["insn"] += 1
+        if state["insn"] > max_ins:
+            state["stop"] = f"instruction budget ({max_ins})"
+            uc_.emu_stop()
+
+    def on_unmapped(uc_, access, address, size_, value, _ud=None):
+        state["unmapped"].append({"access": access, "address": hex(address), "size": size_, "value": value})
+        state["stop"] = f"unmapped memory access at {hex(address)}"
+        return False
+
+    try:
+        uc.hook_add(UC_HOOK_INSN, on_syscall, None, 1, 0, UC_X86_INS_SYSCALL if is64 else UC_X86_INS_INT)
+    except Exception:  # noqa: BLE001
+        pass
+    uc.hook_add(UC_HOOK_CODE, on_code)
+    uc.hook_add(UC_HOOK_MEM_UNMAPPED, on_unmapped)
+    try:
+        uc.emu_start(entry, 0, timeout=max(1, int(timeout)) * 1_000_000, count=max_ins + 1)
+    except UcError as e:  # noqa: PERF203
+        if not state["unmapped"] and not state["syscalls"] and state["stop"] == "ran off the end":
+            state["stop"] = f"{type(e).__name__}: {e}"
+    return {"ok": True, "arch": arch, "entry": hex(entry), "image_base": hex(base),
+            "insns": state["insn"], "api_calls": state["api_calls"][:300],
+            "api_counts": state["api_counts"], "syscalls": state["syscalls"],
+            "unmapped": state["unmapped"], "stop": state["stop"], "iat_written": iat_written,
+            "note": "PE entry emulated with API stubs; no host call or syscall issued "
+                    "(x86 stdcall argument cleanup is not modelled)"}
+
+
 def emulate(path=None, data=None, max_ins=200_000, timeout=10):
-    """Emulate a sample's ENTRY. ELF via its PT_LOAD segments; anything else via the raw bytes as code."""
+    """Emulate a sample's ENTRY. ELF via its PT_LOAD segments; PE with API stubs; else raw code."""
     if data is None:
         if not path:
             return {"ok": False, "note": "no sample"}
@@ -350,15 +697,9 @@ def emulate(path=None, data=None, max_ins=200_000, timeout=10):
                     "note": "ELF entry emulated; syscalls recorded, never issued"}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "note": f"ELF emulation failed: {type(e).__name__}: {e}"}
-    arch = "x86-64"
     if data[:2] == b"MZ":
-        try:
-            import pefile
-            arch = {0x14c: "x86", 0x8664: "x86-64"}.get(pefile.PE(data=data, fast_load=True)
-                                                      .FILE_HEADER.Machine, "x86-64")
-        except Exception:  # noqa: BLE001
-            arch = "x86-64"
-    return emulate_code(data, max_ins=max_ins, timeout=timeout, arch=arch)
+        return emulate_pe(data=data, max_ins=max_ins, timeout=timeout)
+    return emulate_code(data, max_ins=max_ins, timeout=timeout, arch="x86-64")
 
 
 # ------------------------------------------------------------------ CLI
@@ -369,6 +710,9 @@ def summary_text(res):
              f"{res['insns']} instruction(s), stop: {res['stop']}"]
     for s in res.get("syscalls") or []:
         lines.append(f"  syscall {s['nr']} {s['name']}({', '.join(s.get('strings') or s['args'])})")
+    for a in res.get("api_calls") or []:
+        bits = ", ".join(a.get("strings") or a.get("args") or [])
+        lines.append(f"  api {a['api']}({bits}) -> {a.get('return')}")
     if res.get("unmapped"):
         lines.append(f"  unmapped: {res['unmapped'][0]}")
     return "\n".join(lines)

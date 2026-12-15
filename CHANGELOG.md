@@ -5,6 +5,41 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Reverse engineering and malware analysis: deep static lab
+
+- **`gnoc_re_lab.py`** (new): the static depth layer behind `/re` and the `malware` tool. Parsers read bytes
+  only - no execution, import, shell or socket.
+  - **PE:** rich header, section flags and W+X, entry-section sanity, imports with API categories, delay
+    imports, exports/forwarders, TLS callbacks, resources (version info, manifest incl. uiAccess/autoElevate/
+    requireAdministrator, embedded PE), debug directory + PDB path, load config/CFG/SafeSEH, CLR header,
+    Authenticode certificate table, checksum, overlay, known-packer signatures and a packing heuristic.
+  - **ELF:** segments/sections + entropy, NEEDED/RPATH/RUNPATH, imports/exports, hardening (PIE, NX, RELRO,
+    canary, FORTIFY, stripped/static), build-id, Go/Rust/GCC markers, W+X indicators.
+  - **Mach-O:** fat slices, segments/sections, dylibs, LC_MAIN entry, UUID, code signature, encryption info,
+    symbol table (ObjC classes and suspicious imports).
+  - **APK:** binary AndroidManifest parser (package/version/SDK, permissions, dangerous permissions,
+    exported components + intent filters, accessibility/device-admin abuse, debuggable/allowBackup/cleartext),
+    DEX string/class extraction, native libs, asset payloads, signer blobs and zip anomalies.
+  - **Office:** OOXML external relationships, attached template, DDE/DDEAUTO field instructions, embedded
+    objects, data connections, XLM sheets; OLE streams (Equation.3, Ole10Native, EncryptedPackage, embedded
+    PE); RTF `\objdata` hex decoding.
+  - **PDF:** object/stream census, bounded Flate/ASCIIHex/ASCII85 decoding, JavaScript snippets, `/OpenAction`,
+    `/AA`, `/Launch`, `/EmbeddedFile`, `/URI`, `/XFA`, encryption and embedded payloads.
+  - **Scripts:** language guess and obfuscation/behaviour features, analysed on decoded layers too.
+  - **Carving:** embedded PE/ZIP/ELF/PDF, base64 literals, zlib/gzip streams, single-byte XOR key recovery.
+  - **Analysis:** MITRE ATT&CK evidence map (import/indicator-backed; benign binaries stay quiet),
+    deterministic 0-100 indicator risk score with reasons (explicitly "not a verdict"), builtin YARA rules
+    (run when none given) with string offsets, and bounded recursive disassembly (blocks, calls, imported
+    API calls, string references, syscall/anti-analysis instructions).
+- **`gnoc_re_dyn.py`:** PE entry emulation with imports replaced by recorded API stubs (VirtualAlloc maps
+  emulated memory, GetProcAddress returns another stub, IsDebuggerPresent returns 0); syscalls are
+  intercepted and never issued.
+- **`malware` tool / `/re`:** new actions `deep`, `macho`, `apk`, `office`, `pdf`, `script`, `carve`,
+  `attack`, `iocs`, `emulate`, `rulegen`; `pe`/`elf`/`analyze` include deep evidence; `/re` accepts
+  `--yara RULEFILE` and prints risk/ATT&CK/format summaries. Everything stays static (the sample is data).
+- Tests: `scripts/test_gnoc_re_lab.py` (33 tests) builds PE/Mach-O/APK+AXML+DEX/PDF/OOXML/RTF/XOR fixtures
+  in code and pins every parser, the PE emulator, ATT&CK/risk calibration and the never-execute invariants.
+
 ### What counts as verified
 
 - **A code review is not a run.** Three edits followed only by a `code_review` closed a coding turn as verified; the
