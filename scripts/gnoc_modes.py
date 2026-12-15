@@ -429,9 +429,27 @@ REAL_FAILURE = re.compile(r"(AssertionError|\bFAIL\b|assert\w* failed|\d+ failed
                           r"Expected .* but got|!= )", re.I)
 
 
-_RUNNER = re.compile(r"^\s*(python3?|pytest|node|npm|npx|go|cargo|ruby|php|java|bash|sh|make|jest|mocha|deno|"
-                     r"timeout|env)\b")
+# the interpreter forms python_cmd() can return: python3, python, py, or a full path to one (quoted when it holds a
+# space), so a check normalize_check wrapped on Windows is still read as a runner
+_PY_RUNNER = r"(?:'[^']*[\\/])?(?:\S*[\\/])?(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?'?(?=\s|$)"
+_RUNNER = re.compile(r"^\s*(" + _PY_RUNNER + r"|(?:pytest|node|npm|npx|go|cargo|ruby|php|java|bash|sh|make|jest|mocha|"
+                     r"deno|timeout|env)\b)")
 _PY_STMT = re.compile(r"^\s*(assert |from \w|import \w|print\()")
+
+
+def python_cmd():
+    """The interpreter a wrapped check runs with. One place, never a hardcoded python3: a Windows install has only
+    `python` or `py` on PATH (QAQC 2026-12-14). The person's PATH first (their project's packages), skipping the
+    Windows Store stub that only opens the Store; else the interpreter running gnoc."""
+    import shutil
+    import sys
+    names = ("python", "py", "python3") if os.name == "nt" else ("python3", "python")
+    for n in names:
+        found = shutil.which(n)
+        if found and "WindowsApps" not in found:
+            return n
+    exe = sys.executable or "python3"
+    return _q(exe) if re.search(r"[\s'\"]", exe) else exe
 
 
 def normalize_check(cmd, imports=()):
@@ -442,7 +460,7 @@ def normalize_check(cmd, imports=()):
         return c
     if _PY_STMT.match(c):
         pre = "".join(f"from {m} import *; " for m in imports)
-        return f"python3 -c {_q(pre + c)}"
+        return f"{python_cmd()} -c {_q(pre + c)}"
     return c
 
 
@@ -453,7 +471,11 @@ def _q(s):
 def check_verdict(code, out):
     """('confirmed' | 'clean' | 'not-run', why) for one check command's result."""
     text = out or ""
-    if code == 127 or (code != 0 and HARNESS_ERROR.search(text) and not REAL_FAILURE.search(text)):
+    # A harness error FIRST, whatever the exit code and whatever else the output says: a check that could not run
+    # is no evidence either way. It was consulted only for a non-zero exit with no failure text, so `check | tail`
+    # (exit 0) over a ModuleNotFoundError read as clean, and an import error printed beside "1 failed" read as a
+    # CONFIRMED bug (QAQC 2026-12-14). A malformed check never produces CONFIRMED.
+    if code == 127 or HARNESS_ERROR.search(text):
         return "not-run", "the check never executed (" + " ".join(text.split())[:100] + ")"
     if REAL_FAILURE.search(text):
         return "confirmed", "the assertion failed: " + " ".join(text.split())[-140:]
@@ -611,8 +633,12 @@ _WEB_FILE = re.compile(r"\.(html?|jsx?|tsx?|vue|svelte|css|scss|ejs|hbs|jinja2?|
 
 def _bash_runs_something(arg):
     """True when a bash call is a real runner (pytest, npm test, go test, make), not a cat or a grep."""
-    first = (arg or "").strip().split("&&")[-1].strip()
-    return bool(_RUNNER.match(first))
+    # ANY segment of a chain, not only the last `&&` one: `pytest -q; echo done` and `pytest -q | tail` ran the tests
+    # and read as nothing ran (QAQC 2026-12-14). Quoted text is blanked first, so `echo "a; pytest"` is no run, and a
+    # bare `env` or `timeout` with nothing after it is no runner.
+    masked = re.sub(r"'[^']*'|\"[^\"]*\"", "''", str(arg or ""))
+    return any(_RUNNER.match(seg) and not re.fullmatch(r"\s*(?:env|timeout)\s*", seg)
+               for seg in re.split(r"\|\||&&|;|\|", masked))
 
 
 _REFUSED_OUT = re.compile(r"\s*(?:refused|bad arguments|not run|no such|NOTHING CHANGED|patch (?:did not|does not|failed))\b", re.I)
@@ -677,6 +703,11 @@ def done_gate(rows, web=None, answer=None):
                 continue   # a picture, a note or a standalone page has nothing to run ("run the tests" for an SVG)
             changed.append(arg or name)
             since_change = []
+        elif name == "code_review":
+            # a model reading the diff, not the code executing: "three edits, then a review that found nothing"
+            # closed a turn as verified (QAQC 2026-12-14). Its checks are the reviewer's own, about its suspicions,
+            # never the changed code run. It neither verifies nor counts as the last run.
+            continue
         elif name in RUNNERS or name in WEB_RUNNERS or (name == "bash" and _bash_runs_something(arg)):
             ran.append(name if name != "bash" else f"bash: {arg[:60]}")
             since_change.append(name)
@@ -820,6 +851,33 @@ def swe_record(row, path=None):
         return False
 
 
+def file_key(path, root=None):
+    """(key, repo_relative) for one changed file in the SWE ledger. Inside `root` the key is the repo-relative path
+    ('public/index.html'), so two index.html files never share a history; outside it, or with no root, the basename
+    (the only key the ledger had before 2026-12-14, so old rows still match by it)."""
+    p = str(path or "").strip().replace("\\", "/")
+    if not p:
+        return "", False
+    if root:
+        try:
+            r = os.path.realpath(str(root))
+            full = os.path.realpath(p if os.path.isabs(p) else os.path.join(r, p))
+            rel = os.path.relpath(full, r).replace("\\", "/")
+            if rel != "." and not rel.startswith("../") and rel != "..":
+                return rel, True
+        except (ValueError, OSError):   # another drive on Windows
+            pass
+    return p.rsplit("/", 1)[-1], False
+
+
+def same_file(a, b):
+    """Two file_key results name the same file: repo-relative paths compare whole; a basename (an old row, or a
+    path outside the repo) compares by basename."""
+    if a[1] and b[1]:
+        return a[0] == b[0]
+    return bool(a[0]) and a[0].rsplit("/", 1)[-1] == b[0].rsplit("/", 1)[-1]
+
+
 def swe_history(files, path=None, limit=400, root=None):
     """What this repo already knows about the files about to be touched: (runner, past_failures). The runner is
     the one this repo's verified turns actually used, so the bot stops guessing npm test on a pytest repo."""
@@ -846,9 +904,11 @@ def swe_history(files, path=None, limit=400, root=None):
                     break
         if runner:
             break
-    want = {os.path.basename(f) for f in files or []}
+    # keyed on the repo-relative path: on the basename alone public/index.html and src/index.html shared one
+    # history (QAQC 2026-12-14). A row's paths are relative to ITS root, the cwd it was written in.
+    want = [file_key(f, root) for f in files or [] if f]
     past = [r for r in rows if not r.get("verified") or r.get("first_failure")
-            if want & {os.path.basename(c) for c in r.get("changed") or []}]
+            if any(same_file(w, file_key(c, r.get("root"))) for w in want for c in r.get("changed") or [])]
     return runner, past[-3:]
 
 

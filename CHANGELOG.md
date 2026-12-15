@@ -5,6 +5,19 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### What counts as verified
+
+- **A code review is not a run.** Three edits followed only by a `code_review` closed a coding turn as verified; the
+  done check now needs the changed code to have executed (tests, a runner, the page).
+- **A check that could not run is "not run", never a confirmed bug.** An import error, a missing command or a syntax
+  error is read first, even when the check exited 0 through `| tail` or printed "1 failed" beside it.
+- **Windows:** a check written as a bare Python line runs with the interpreter the machine has (`python` or `py`),
+  not a hardcoded `python3` that Windows does not have, and still counts as a run.
+- `pytest -q; echo done`, `pytest -q | tail` and `npm test || true` count as having run the tests.
+- Past coding failures are remembered per file path in the repo, so `public/index.html` and `src/index.html` no
+  longer share one history. Older history is still read.
+- A plain question asked from a folder that is no repo no longer carries the coding history into the prompt.
+
 ### QAQC of the swarm and the measured scoreboard
 
 - One SWE or swarm ledger row of the wrong shape no longer breaks every turn's prompt.

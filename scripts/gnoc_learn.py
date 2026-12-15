@@ -1298,15 +1298,19 @@ def swe_block(files=None, root=None, path=None, limit=800):
                            if isinstance(x, dict) and x.get("tool")), "") or runner
             if runner:
                 break
-    want = {os.path.basename(str(f)) for f in (files or []) if f}
+    # the repo-relative path, as gnoc_modes.swe_history keys it: on the basename alone public/index.html and
+    # src/index.html shared one history (QAQC 2026-12-14). Old rows with no root still match by basename.
+    from gnoc_modes import file_key, same_file
+    want = [file_key(f, root) for f in (files or []) if f]
     past, reasons = [], {}
     for r in rows:
         why = str(r.get("why") or "").strip()
         if not r.get("verified") and why:
             reasons[why[:120]] = reasons.get(why[:120], 0) + 1
         if not r.get("verified") or r.get("first_failure"):
-            changed = {os.path.basename(str(c)) for c in _as_list(r.get("changed"))}
-            if not want or (want & changed):
+            raw = [str(c) for c in _as_list(r.get("changed")) if c]
+            changed = {os.path.basename(c.replace("\\", "/")) for c in raw}
+            if not want or any(same_file(w, file_key(c, r.get("root"))) for w in want for c in raw):
                 note = (why or str(r.get("first_failure") or ""))[:160]
                 if note and note not in [p[1] for p in past]:
                     names = ", ".join(sorted(x for x in changed if x)[:3])

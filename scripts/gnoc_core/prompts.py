@@ -937,6 +937,18 @@ def _skills_block(repo, query):
         return ""
 
 
+def _inside_git_repo(path):
+    """True when `path` or a folder above it holds .git. Up to the drive's root, whatever it is called."""
+    d = os.path.realpath(str(path or ""))
+    while d:
+        if os.path.exists(os.path.join(d, ".git")):
+            return True
+        if os.path.dirname(d) == d:
+            return False
+        d = os.path.dirname(d)
+    return False
+
+
 def _system_core(ctx, query=""):
     (
         CODE_SYSTEM, GCHAT, GENERAL_SYSTEM, MEDIA_RULE, PLAIN, PLAIN_SYSTEM, SYSTEM, WS, _collab_block, _endpoint_block,
@@ -965,7 +977,11 @@ def _system_core(ctx, query=""):
     if not convo:
         # SWE memory for a coding turn: the verified runner and past failures of this repo, measured
         swe = gnoc_learn.swe_block(root=root()) if ctx.s.get("learn", True) else ""
-        if swe and (not in_ws or effective_mode(ctx, query) in ("swe", "design", "review")):
+        # a coding mode, or a cwd inside a git repo outside the workspace. Not "any cwd outside the workspace": a
+        # plain question asked from ~/Documents carried the SWE history of whatever rows had no root (QAQC
+        # 2026-12-14), and there is no repo there for it to be about.
+        if swe and (effective_mode(ctx, query) in ("swe", "design", "review")
+                    or (not in_ws and _inside_git_repo(root()))):
             notes = (notes + "\n\n" + swe).strip()
     if in_ws and (convo or not hunt_stance(ctx, query)):
         # the workspace's gchat.md is the HUNT handoff, so the general prompt carries only the recalled lessons
