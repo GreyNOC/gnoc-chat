@@ -50,6 +50,15 @@ ARCH = {0x8664: "x86-64", 0x14c: "x86", 0xaa64: "arm64", 0x1c0: "arm", 0x200: "i
 MACHINE_ELF = {0x3e: "x86-64", 0x03: "x86", 0xb7: "arm64", 0x28: "arm"}
 
 
+def _zip_read(z, name, cap=4 * 1024 * 1024):
+    """A zip entry, bounded to `cap` uncompressed bytes (a hostile sample can be a zip bomb)."""
+    try:
+        with z.open(name) as fh:
+            return fh.read(cap + 1)[:cap]
+    except Exception:  # noqa: BLE001 - a bad entry reads as empty
+        return b""
+
+
 def _sha256(data):
     return hashlib.sha256(data or b"").hexdigest()
 
@@ -476,7 +485,7 @@ def java(data, path=None):
                 out["class_names"] = [c[:-6].replace("/", ".") for c in classes[:120]]
                 for name in classes[:6]:
                     try:
-                        sub = java(z.read(name))
+                        sub = java(_zip_read(z, name, 4 * 1024 * 1024))
                         out["methods"].extend(sub.get("methods") or [])
                         out["strings"].extend(sub.get("strings") or [])
                     except Exception:  # noqa: BLE001
@@ -629,7 +638,7 @@ def vba(data, open_ole=None):
                 if not names:
                     out["note"] = "no vbaProject.bin in the package (no macros)"
                     return out
-                blob = z.read(names[0])
+                blob = _zip_read(z, names[0], 8 * 1024 * 1024)
                 out["source_entry"] = names[0]
         except zipfile.BadZipFile as e:
             out["note"] = f"bad zip: {e}"

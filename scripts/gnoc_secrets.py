@@ -16,6 +16,7 @@ Private-key blocks are redacted by pattern even when they are not in any store.
 import base64
 import contextlib
 import glob
+import ipaddress
 import json
 import os
 import re
@@ -119,6 +120,65 @@ def gnoc_code_ports():
     return ports
 
 
+def _loopback_literal(host):
+    """True when `host` names this machine in ANY spelling libc accepts: localhost, ::1, IPv4-mapped
+    IPv6, and the legacy inet_aton numeric forms (127.1, 0177.0.0.1, 0x7f000001, 0x7f.0.0.1,
+    2130706433, 127.000.000.001, 0). `ipaddress` alone rejected every numeric form while curl and
+    httpx still reached 127.0.0.1 with them, which walked past the gnoc-code port guard."""
+    h = str(host or "").strip().strip("[]").rstrip(".").lower()
+    if not h:
+        return False
+    if h in ("localhost", "localhost.localdomain") or h.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(h.split("%")[0])
+    except ValueError:
+        ip = None
+    if ip is not None:
+        base = getattr(ip, "ipv4_mapped", None) or ip
+        return bool(base.is_loopback or base.is_unspecified)
+    if ":" in h:
+        return False
+    parts = h.split(".")
+    if not (1 <= len(parts) <= 4):
+        return False
+    nums = []
+    for part in parts:
+        if not part or len(part) > 16:
+            return False
+        try:
+            if part.startswith("0x"):
+                val = int(part, 16)
+            elif len(part) > 1 and part.startswith("0"):
+                val = int(part, 8)
+            else:
+                val = int(part, 10)
+        except ValueError:
+            return False
+        if val < 0:
+            return False
+        nums.append(val)
+    try:
+        if len(nums) == 1 and nums[0] <= 0xFFFFFFFF:
+            value = nums[0]
+        elif len(nums) == 2 and nums[0] <= 0xFF and nums[1] <= 0xFFFFFF:
+            value = (nums[0] << 24) | nums[1]
+        elif len(nums) == 3 and nums[0] <= 0xFF and nums[1] <= 0xFF and nums[2] <= 0xFFFF:
+            value = (nums[0] << 24) | (nums[1] << 16) | nums[2]
+        elif len(nums) == 4 and all(n <= 0xFF for n in nums):
+            value = (nums[0] << 24) | (nums[1] << 16) | (nums[2] << 8) | nums[3]
+        else:
+            return False
+        ip = ipaddress.IPv4Address(value)
+    except ValueError:
+        return False
+    return bool(ip.is_loopback or ip.is_unspecified)
+
+
+# host:port (optional scheme and userinfo), used to normalise the host before comparing its port
+_HOST_PORT_RX = re.compile(r"(?i)(?:[a-z][a-z0-9+.-]*://)?(?:[^/@\s]+@)?(\[[0-9a-f:.]+\]|[a-z0-9_.-]+):(\d{1,5})(?!\d)")
+
+
 def reaches_gnoc_code(text):
     """Does this command or URL talk to gnoc code's own API? Its write calls carry the X-Gnoc-Code header, and the
     server listens on 127.0.0.1:<port>. A model that reached it with the launch token could switch its own session to
@@ -126,8 +186,16 @@ def reaches_gnoc_code(text):
     t = str(text or "")
     if re.search(r"(?i)x-gnoc-code", t):
         return True
-    for port in gnoc_code_ports():
-        if re.search(r"(?i)(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|::1)\]?:" + str(port) + r"(?!\d)", t):
+    ports = gnoc_code_ports()
+    if not ports:
+        return False
+    for m in _HOST_PORT_RX.finditer(t):
+        host, port = m.group(1), m.group(2)
+        try:
+            p = int(port)
+        except ValueError:
+            continue
+        if p in ports and _loopback_literal(host):
             return True
     return False
 

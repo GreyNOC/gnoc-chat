@@ -365,6 +365,28 @@ def _build_pdf(embed_pe=False, launch=False):
     return b"".join(parts)
 
 
+def _build_pe_virtualalloc_loop(count=50, size_bytes=16 * 1024 * 1024):
+    """A PE entry that calls VirtualAlloc(count, size_bytes) in a loop: a hostile sample trying to
+    make the emulator map unbounded host memory while the instruction budget is still unspent."""
+    raw = bytearray(_build_pe_with_loadlibrary())
+    code = bytearray()
+    code += b"\x48\x83\xec\x28"                                    # sub rsp, 0x28
+    code += b"\x49\xc7\xc4" + struct.pack("<I", count)             # mov r12, count
+    loop_off = 0x200 + len(code)
+    code += b"\x48\xc7\xc1\x00\x00\x00\x00"                        # mov rcx, 0
+    code += b"\x48\xc7\xc2" + struct.pack("<I", size_bytes)        # mov rdx, size
+    call_at = 0x200 + len(code)
+    next_rva = 0x1000 + (call_at - 0x200) + 6
+    code += b"\xff\x15" + struct.pack("<i", 0x1080 - next_rva)     # call [VirtualAlloc IAT]
+    code += b"\x49\xff\xcc"                                        # dec r12
+    j_at = 0x200 + len(code)
+    next_j = 0x1000 + (j_at - 0x200) + 2
+    code += b"\x75" + struct.pack("<b", (0x1000 + (loop_off - 0x200)) - next_j)
+    code += b"\x48\x83\xc4\x28\xc3"
+    raw[0x200:0x200 + len(code)] = code
+    return bytes(raw)
+
+
 # ------------------------------------------------------------------ tests
 class PeDeep(unittest.TestCase):
     def test_rich_header_imports_resources_debug_overlay(self):
@@ -468,6 +490,19 @@ class PeDeep(unittest.TestCase):
         self.assertFalse(res["syscalls"])
         self.assertGreaterEqual(res["iat_written"], 3)
 
+    def test_pe_emulation_caps_total_allocated_memory(self):
+        """A sample looping VirtualAlloc(16 MB) must not map hundreds of MB in the host process."""
+        import gnoc_re_dyn as D
+        res = D.emulate_pe(data=_build_pe_virtualalloc_loop(count=50), max_ins=20_000)
+        self.assertTrue(res.get("ok"), res.get("note"))
+        self.assertEqual(res["stop"], "returned")
+        self.assertLessEqual(res["alloc_used"], res["alloc_limit"])
+        self.assertEqual(res["alloc_limit"], 128 * 1024 * 1024)
+        self.assertEqual(res["alloc_used"], res["alloc_limit"])       # 8 x 16 MB fills the budget
+        returns = [a["return"] for a in res["api_calls"]]
+        self.assertEqual(sum(1 for r in returns if r != "0x0"), 8)
+        self.assertEqual(sum(1 for r in returns if r == "0x0"), 42)
+
     def test_elf_code_overview_runs_bounded(self):
         if not os.path.exists("/usr/bin/ls"):
             self.skipTest("no /usr/bin/ls")
@@ -521,6 +556,40 @@ class ApkDeep(unittest.TestCase):
         with zipfile.ZipFile(buf, "w") as z:
             z.writestr("readme.txt", "hi")
         self.assertFalse(L.apk(buf.getvalue())["available"])
+
+    def test_apk_zip_bomb_is_read_bounded(self):
+        """A 128 KB APK whose manifest/dex expand to 64 MB each must not balloon the chat process."""
+        import tracemalloc
+        zeros = b"\x00" * (64 * 1024 * 1024)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("AndroidManifest.xml", zeros)
+            z.writestr("classes.dex", zeros)
+        raw = buf.getvalue()
+        self.assertLess(len(raw), 512 * 1024)
+        tracemalloc.start()
+        try:
+            a = L.apk(raw)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertTrue(a["available"])
+        self.assertLess(peak, 56 * 1024 * 1024, f"zip bomb allocated {peak / 1048576:.1f} MB")
+
+    def test_apk_many_zip_entries_is_linear(self):
+        """30k entries must not hit the old O(entries^2) duplicate-name scan."""
+        import time
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+            z.writestr("AndroidManifest.xml", _build_axml())
+            for i in range(30000):
+                z.writestr(f"assets/f{i}.txt", b"")
+        raw = buf.getvalue()
+        t0 = time.time()
+        a = L.apk(raw)
+        elapsed = time.time() - t0
+        self.assertEqual(a["zip"]["entries"], 30001)
+        self.assertLess(elapsed, 3.0, f"apk() took {elapsed:.1f}s on 30k entries")
 
 
 class OfficePdfDeep(unittest.TestCase):
@@ -724,6 +793,23 @@ class Integration(unittest.TestCase):
         R.analyze(p, disasm=False)
         self.assertFalse(os.path.exists(canary))
         self.assertIn("never executed", R.report_md(R.analyze(p, disasm=False)))
+
+    def test_vba_zip_bomb_is_read_bounded(self):
+        """A macro doc whose vbaProject.bin expands to 48 MB must not be read whole into the chat."""
+        import tracemalloc
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("word/vbaProject.bin", b"Z" * (48 * 1024 * 1024))
+        raw = buf.getvalue()
+        self.assertLess(len(raw), 256 * 1024)
+        tracemalloc.start()
+        try:
+            got = R.vba(raw)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(got.get("kind"), "ooxml")
+        self.assertLess(peak, 32 * 1024 * 1024, f"vba zip bomb allocated {peak / 1048576:.1f} MB")
 
     def test_malware_module_deep_actions(self):
         import gnoc_malware as M

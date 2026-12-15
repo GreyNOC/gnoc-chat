@@ -48,6 +48,7 @@ import struct
 import time
 import zipfile
 import zlib
+from collections import Counter
 
 MAX_BYTES = 64 * 1024 * 1024
 MAX_STR = 4000
@@ -923,7 +924,9 @@ def elf_deep(data, path=None):
         try:
             ds = elf.get_section_by_name(".dynsym")
             if ds:
-                for sym in ds.iter_symbols():
+                for sym_i, sym in enumerate(ds.iter_symbols()):
+                    if sym_i >= 20000:        # a hostile ELF can carry millions of symbol entries
+                        break
                     nm = sym.name
                     if not nm:
                         continue
@@ -1553,6 +1556,20 @@ def _zip_open(data):
         return None
 
 
+def _zip_read(z, name, cap=4 * 1024 * 1024):
+    """At most `cap` uncompressed bytes from one zip entry.
+
+    Never trusts the entry's declared size and never calls z.read() unbounded: a 1 MB zip bomb can
+    inflate to gigabytes and would otherwise exhaust the chat process while analysing a hostile APK
+    or Office document.  ZipExtFile.read(n) stops after n decompressed bytes.
+    """
+    try:
+        with z.open(name) as fh:
+            return fh.read(cap + 1)[:cap]
+    except Exception:
+        return b""
+
+
 def _scan_blob(blob):
     """Tiny embedded-payload scan used by Office/APK/PDF."""
     out = {"pe": False, "zip": False, "ole": False, "pdf": False, "elf": False, "urls": []}
@@ -1588,13 +1605,16 @@ def apk(data):
             return out
         out["available"] = True
         total_uncomp = sum(max(0, i.file_size) for i in infos[:5000])
+        # names.count(n) per unique name is O(entries^2): a 64 MB zip of ~800k tiny entries hung the
+        # chat. Counter is one linear pass.
+        name_counts = Counter(names)
         out["zip"] = {"entries": len(names), "uncompressed": total_uncomp,
-                      "traversal": [n for n in names if ".." in n.split("/")][:10],
-                      "duplicates": [n for n in set(names) if names.count(n) > 1][:10],
+                      "traversal": [n for n, _ in name_counts.items() if ".." in n.split("/")][:10],
+                      "duplicates": [n for n, c in name_counts.items() if c > 1][:10],
                       "high_ratio": [f"{i.filename} ({i.compress_size}:{i.file_size})" for i in infos[:5000]
                                      if i.compress_size and i.file_size > 100000 and i.file_size / i.compress_size > 100][:10]}
         # manifest
-        man = z.read("AndroidManifest.xml")[:4 * 1024 * 1024]
+        man = _zip_read(z, "AndroidManifest.xml", 4 * 1024 * 1024)
         if man[:1] == b"<":
             parsed = _xml_manifest_fallback(man)
         else:
@@ -1608,7 +1628,7 @@ def apk(data):
         for nm in names:
             if nm.startswith("classes") and nm.endswith(".dex") or nm.endswith("/classes.dex"):
                 try:
-                    d = dex_info(z.read(nm)[:16 * 1024 * 1024])
+                    d = dex_info(_zip_read(z, nm, 16 * 1024 * 1024))
                     if d.get("available"):
                         d["name"] = nm
                         out["dex"].append(d)
@@ -1622,7 +1642,8 @@ def apk(data):
             if nm.startswith("lib/") and nm.endswith(".so"):
                 try:
                     info = z.getinfo(nm)
-                    out["native_libs"].append({"name": nm, "size": info.file_size, "sha256": _sha256(z.read(nm)[:2 * 1024 * 1024], 16)})
+                    out["native_libs"].append({"name": nm, "size": info.file_size,
+                                               "sha256": _sha256(_zip_read(z, nm, 2 * 1024 * 1024), 16)})
                 except Exception:
                     continue
         # assets (flag embedded dex/elf/zip payloads)
@@ -1631,7 +1652,7 @@ def apk(data):
                 try:
                     info = z.getinfo(nm)
                     if info.file_size <= 8 * 1024 * 1024 and len(out["assets"]) < 60:
-                        head = z.read(nm)[:4096]
+                        head = _zip_read(z, nm, 4096)
                         kind = ("dex" if head[:4] == b"dex\n" else "elf" if head[:4] == b"\x7fELF"
                                 else "zip" if head[:4] == b"PK\x03\x04" else "")
                         rec = {"name": nm, "size": info.file_size, "magic": kind}
@@ -1644,7 +1665,7 @@ def apk(data):
         for nm in names:
             if nm.upper().startswith("META-INF/") and nm.upper().endswith((".RSA", ".DSA", ".EC", ".SF")):
                 try:
-                    blob = z.read(nm)[:1024 * 1024]
+                    blob = _zip_read(z, nm, 1024 * 1024)
                     out["signatures"].append({"name": nm, "size": len(blob), "sha256": _sha256(blob, 32),
                                               "strings": [s for _, s in _ascii_runs(blob, 6, 8)]})
                 except Exception:
@@ -1687,7 +1708,7 @@ def office(data):
                 if not nm.lower().endswith(".rels"):
                     continue
                 try:
-                    raw = z.read(nm)[:2 * 1024 * 1024].decode("utf-8", "replace")
+                    raw = _zip_read(z, nm, 2 * 1024 * 1024).decode("utf-8", "replace")
                 except Exception:
                     continue
                 for m in re.finditer(r"<Relationship\b[^>]*>", raw, re.I):
@@ -1705,7 +1726,7 @@ def office(data):
             # settings: attached template
             try:
                 if "word/settings.xml" in names:
-                    st = z.read("word/settings.xml")[:2 * 1024 * 1024].decode("utf-8", "replace")
+                    st = _zip_read(z, "word/settings.xml", 2 * 1024 * 1024).decode("utf-8", "replace")
                     if "attachedTemplate" in st:
                         m = re.search(r"attachedTemplate[^>]*r:id\s*=\s*\"([^\"]+)\"", st, re.I)
                         rid = m.group(1) if m else ""
@@ -1723,7 +1744,7 @@ def office(data):
                 if low.endswith(".rels"):
                     continue
                 try:
-                    raw = z.read(nm)[:4 * 1024 * 1024].decode("utf-8", "replace")
+                    raw = _zip_read(z, nm, 4 * 1024 * 1024).decode("utf-8", "replace")
                 except Exception:
                     continue
                 instrs = re.findall(r"<(?:w:)?instrText[^>]*>(.*?)</(?:w:)?instrText>", raw, re.I | re.S)
@@ -1747,7 +1768,7 @@ def office(data):
             for nm in names:
                 if nm.lower().endswith("vbaproject.bin"):
                     try:
-                        blob = z.read(nm)[:4 * 1024 * 1024]
+                        blob = _zip_read(z, nm, 4 * 1024 * 1024)
                         out["macros"].append({"part": nm, "size": len(blob), "sha256": _sha256(blob, 32)})
                     except Exception:
                         continue
@@ -1759,7 +1780,7 @@ def office(data):
                 if ("embeddings/" in low or "activex/" in low or low.endswith((".bin", ".exe", ".dll", ".scr"))
                         and not low.endswith("vbaproject.bin")):
                     try:
-                        blob = z.read(nm)[:4 * 1024 * 1024]
+                        blob = _zip_read(z, nm, 4 * 1024 * 1024)
                         rec = {"part": nm, "size": len(blob), "sha256": _sha256(blob, 32)}
                         rec.update(_scan_blob(blob))
                         out["embedded"].append(rec)

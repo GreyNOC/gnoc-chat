@@ -203,6 +203,79 @@ def in_scope(host_or_url: str, scope_file: str) -> bool:
     return host_in_scope(h, scope_file)
 
 
+def legacy_ipv4(host: str):
+    """The IPv4Address an inet_aton-style numeric spelling denotes, or None.
+
+    libc's getaddrinfo (and therefore curl, httpx and the rest) still accepts numeric IPv4 spellings
+    that `ipaddress.ip_address` rejects: 127.1, 0177.0.0.1, 0x7f000001, 2130706433, 0x7f.0.0.1,
+    127.000.000.001 and 0 all reach 127.0.0.1 / 0.0.0.0 on Linux. A gate that only asks ipaddress
+    treats those as ordinary hostnames, so the internal-IP floor (and the leg "never lifts it" rule)
+    did not apply to them. Returns None for anything containing a non-numeric part or IPv6.
+    """
+    if not host or ":" in str(host):
+        return None
+    parts = str(host).strip("[]").rstrip(".").split(".")
+    if not (1 <= len(parts) <= 4):
+        return None
+    nums = []
+    for part in parts:
+        if not part or len(part) > 16:
+            return None
+        try:
+            if part.lower().startswith("0x"):
+                val = int(part, 16)
+            elif len(part) > 1 and part.startswith("0"):
+                val = int(part, 8)
+            else:
+                val = int(part, 10)
+        except ValueError:
+            return None
+        if val < 0:
+            return None
+        nums.append(val)
+    if len(nums) == 1:
+        if nums[0] > 0xFFFFFFFF:
+            return None
+        value = nums[0]
+    elif len(nums) == 2:
+        if nums[0] > 0xFF or nums[1] > 0xFFFFFF:
+            return None
+        value = (nums[0] << 24) | nums[1]
+    elif len(nums) == 3:
+        if nums[0] > 0xFF or nums[1] > 0xFF or nums[2] > 0xFFFF:
+            return None
+        value = (nums[0] << 24) | (nums[1] << 16) | nums[2]
+    else:
+        if any(n > 0xFF for n in nums):
+            return None
+        value = (nums[0] << 24) | (nums[1] << 16) | (nums[2] << 8) | nums[3]
+    try:
+        return ipaddress.IPv4Address(value)
+    except ValueError:
+        return None
+
+
+def internal_address_reason(host: str) -> str:
+    """'internal-ip' when host is loopback/private/link-local/reserved/multicast/unspecified in ANY
+    spelling (localhost names, IPv4/IPv6 literals, legacy inet_aton numeric forms), else ''."""
+    h = str(host or "").strip().strip("[]").rstrip(".").lower()
+    if not h:
+        return ""
+    if h in ("localhost", "localhost.localdomain") or h.endswith(".localhost"):
+        return "internal-ip"
+    try:
+        ip = ipaddress.ip_address(h.split("%")[0])
+    except ValueError:
+        ip = legacy_ipv4(h)
+    if ip is None:
+        return ""
+    mapped = getattr(ip, "ipv4_mapped", None)
+    ip = mapped or ip
+    if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+        return "internal-ip"
+    return ""
+
+
 def _scope_paths(program: str, root: str) -> tuple[str, str]:
     d = os.path.join(root, "targets", program)
     return os.path.join(d, "SCOPE.txt"), os.path.join(d, "NOSCOPE.txt")
@@ -216,6 +289,8 @@ def program_allows(host_or_url: str, program: str, root: str = WS_ROOT) -> tuple
     host = extract_host(host_or_url or "").lower().rstrip(".")
     if not host:
         return False, "no-host"
+    if internal_address_reason(host):
+        return False, "internal-ip"
     scope_f, noscope_f = _scope_paths(program, root)
     ip = None
     try:

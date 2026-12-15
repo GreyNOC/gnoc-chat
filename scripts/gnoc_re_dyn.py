@@ -429,6 +429,11 @@ def emulate_pe(data=None, path=None, max_ins=50_000, timeout=10):
         if not (stub_base + stub_size <= start or stub_base >= end):
             stub_base = ((end + BLOCK - 1) // BLOCK) * BLOCK + 0x100000
     alloc_next = [max(0x50000000, ((map_base + map_size + 0x100000 + BLOCK - 1) // BLOCK) * BLOCK)]
+    # A hostile sample can loop VirtualAlloc: cap the TOTAL emulated memory a run may map (a real
+    # process would eventually fail the allocation too). Without this, 50 calls of 16 MB each mapped
+    # 800 MB into the host process while the instruction/clock budget was still far from spent.
+    ALLOC_TOTAL = 128 * 1024 * 1024
+    alloc_budget = [ALLOC_TOTAL]
     uc.mem_map(stub_base, stub_size)
     uc.mem_write(stub_base, b"\xC3" * stub_size)
     next_stub = [stub_base]
@@ -477,11 +482,14 @@ def emulate_pe(data=None, path=None, max_ins=50_000, timeout=10):
             size = 0
         size = max(BLOCK, min(size, 16 * 1024 * 1024))
         size = (size + BLOCK - 1) // BLOCK * BLOCK
+        if size > alloc_budget[0]:
+            return 0
         addr = alloc_next[0]
         try:
             uc.mem_map(addr, size)
         except UcError:
             return 0
+        alloc_budget[0] -= size
         alloc_next[0] += size + BLOCK * 4
         return addr
 
@@ -630,6 +638,7 @@ def emulate_pe(data=None, path=None, max_ins=50_000, timeout=10):
             "insns": state["insn"], "api_calls": state["api_calls"][:300],
             "api_counts": state["api_counts"], "syscalls": state["syscalls"],
             "unmapped": state["unmapped"], "stop": state["stop"], "iat_written": iat_written,
+            "alloc_limit": ALLOC_TOTAL, "alloc_used": ALLOC_TOTAL - alloc_budget[0],
             "note": "PE entry emulated with API stubs; no host call or syscall issued "
                     "(x86 stdcall argument cleanup is not modelled)"}
 

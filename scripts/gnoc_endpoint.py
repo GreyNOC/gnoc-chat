@@ -176,6 +176,20 @@ def _host_floor(host: str) -> str:
         ip = None
     if ip is not None:
         return f"{h} is an IP literal: an endpoint hunt names a host, and internal addresses are never one"
+    # inet_aton numeric spellings (127.1, 0177.0.0.1, 0x7f000001, 2130706433, 0x7f.0.0.1) are NOT
+    # ipaddress literals but libc resolves them to 127.0.0.1 / 0.0.0.0. They slipped past this floor
+    # and could mint a loopback engagement that the internal-IP safety floor would then allow.
+    legacy = _lib_scope.legacy_ipv4(h) if _lib_scope is not None else None
+    if _lib_scope is None:
+        import socket
+        try:
+            socket.inet_aton(h)
+            legacy = h
+        except OSError:
+            legacy = None
+    if legacy is not None:
+        return (f"{h} is an IP literal in numeric form: an endpoint hunt names a host, and internal "
+                f"addresses are never one")
     if "." not in h:
         return f"{h} is not a hostname (no dot)"
     if h.rsplit(".", 1)[-1] in _PUBLIC_SUFFIX_LOCAL:
