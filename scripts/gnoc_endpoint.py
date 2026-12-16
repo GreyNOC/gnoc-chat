@@ -68,6 +68,11 @@ _EXACT_ORDER = re.compile(r"(?i)\b(exact(?:ly)?(?:\s+(?:host|this\s+host|that\s+
                           r"only\s+(?:this|that|the(?:\s+one)?)\s+host|no\s+sub-?domains?|"
                           r"(?:without|not|excluding)\s+(?:its\s+|the\s+)?sub-?domains?)\b")
 HISTORY_MAX = 20        # consent lines kept per engagement
+# The one-line answer to "do i have to approve each step?" when an endpoint hunt is minted (2026-12-16): reads and
+# in-scope GET probes never ask, so name what does and how to turn the rest off. Kept in step with
+# gnoc_core.approval.APPROVAL_HINT.
+APPROVAL_HINT = ("reads and in-scope GET probes run on their own; writes, shell and non-GET ask "
+                 "(/auto approves them for this session; /redteam runs with approvals off)")
 # the folders an intaken program has, so a program MADE FROM AN ENDPOINT behaves like one everywhere
 # (recon writes here, the ledger and drafts live here, and the pickers/hunt phases expect them)
 PROGRAM_SUBDIRS = ("recon", "poc", "evidence", "hunts")
@@ -998,6 +1003,7 @@ def summary(handle: str, ws: str | None = None) -> str:
     lines.append("  probes go through http_request / probe_matrix / sweep / browser with "
                  f"program={handle!r}")
     lines.append("  no bug bounty program behind it: nothing is filed from here")
+    lines.append("  approvals: " + APPROVAL_HINT)
     return "\n".join(lines)
 
 

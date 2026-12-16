@@ -365,6 +365,9 @@ def t_pay_check(ctx, program=None, host=None, refresh=False):
     program = (resolve_program(program) if program else None) or ctx.program
     if not program:
         return "no active program: set_program first, or pass program=<handle>"
+    if gnoc_pay.is_endpoint(program):
+        # no platform program behind an endpoint hunt: no bounty row, no filing, and no H1 lookup for it
+        return gnoc_pay.summary(program, offline=True)
     if isinstance(refresh, str):
         refresh = refresh.strip().lower() in ("true", "1", "yes")
     if refresh:

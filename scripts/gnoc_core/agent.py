@@ -1,5 +1,6 @@
 """The Agent state machine, extracted from the gnoc_agent facade."""
 from .runtime import bind
+from .approval import APPROVAL_HINT
 from . import mission
 from . import receipts as _receipts
 from .compact import chat_kwargs as _compact_kwargs
@@ -3831,6 +3832,9 @@ class Agent:
             say(dim("  release: " + gnoc_oracle.banner(self.ctx.program)[:220]))
         except Exception:  # noqa: BLE001
             pass
+        if not self.ctx.auto and not gnoc_endpoint.is_profile(self.ctx.program, WS):
+            # "do i have to approve each step?" - say what asks before a hunt begins (a customer, 2026-12-16)
+            say(dim("  approvals: " + APPROVAL_HINT))
         say(dim(f"  hunting {self.ctx.program} continuously; Ctrl-C hands control back to you"))
         self.s.setdefault("briefed", {})[self.ctx.program] = False  # every /hunt starts from the brief
         rounds, last_phase = 0, None
@@ -3983,6 +3987,9 @@ class Agent:
         say(dim(f"  bounded: {max_turns or mission.cap(deep)} turns, {mission.budgets(deep)}"
                 + ("  (deep)" if deep else "")
                 + ("  · persistent: round after round until you stop it (/persist off)" if on else "")))
+        if not self.ctx.auto and not gnoc_endpoint.is_profile(prog, WS):
+            # an endpoint order from the chat already printed this line; other missions get it here
+            say(dim("  approvals: " + APPROVAL_HINT))
         stop_f = os.path.join(WS, ".claude/state/hunt-loop/STOP")
         self.s["_hunting"] = True
         try:

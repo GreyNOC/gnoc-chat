@@ -570,6 +570,9 @@ def endpoint_then_hunt(agent, req):
                      f"{got.get('seed')}"), indent=4))
     if len(made) > 1:
         say(dim("  other endpoints on this line: " + ", ".join(f"program={g['program']}" for g in made[1:])))
+    if not req.get("auto") and not agent.s.get("auto"):
+        # the customer's question ("do i have to approve each step?"): name what asks before the hunt starts
+        say(hang(dim("  approvals: " + gnoc_endpoint.APPROVAL_HINT), indent=4))
     if req.get("auto"):
         # "hunt https://x on auto": the same switch /auto on flips, said out loud
         agent.s["auto"] = True
@@ -1410,7 +1413,9 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
     # every banner row goes through hang(): at 80 columns these two folded at column 0 (2026-10-24)
     say(hang(dim(f"  dir {_rel_home(root())}  ·  "
                  + (f"program {agent.ctx.program}  ·  " if agent.ctx.program else "") + f"effort {EFFORT[0]}  ·  "
-                 f"auto-approve {'ON' if agent.ctx.auto else 'off'}  ·  /help  ·  q to leave"), indent=4))
+                 # "off" alone read as "every step asks"; say what actually asks (a customer, 2026-12-16)
+                 f"auto-approve {'ON (writes/shell/non-GET run)' if agent.ctx.auto else 'off (reads run; writes/shell/non-GET ask)'}"
+                 "  ·  /help  ·  q to leave"), indent=4))
     if agent.ctx.program:
         say(hang(dim(f"  program {agent.ctx.program}: {program_origin(agent)}"), indent=4))
     collab_now = agent.s.get("collab") or {}

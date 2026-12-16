@@ -5,6 +5,26 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### The approval question, endpoint payability, and a fresh hunt index
+
+- **"Do I have to approve each step?" is answered.** Every system prompt now says what asks (writes and edits,
+  non-read-only shell, non-GET HTTP, scans, desktop control, commits/pushes, gnoc control) and what does not
+  (reads, searches, in-scope GET/HEAD/OPTIONS probes, recon without a crawl, js_mine, host_sweep, fingerprint),
+  that `/auto` approves writes, shell and non-GET HTTP for the session and `/redteam` runs with approvals off,
+  and not to end a routine plan with "say the word" as if each step needed a yes. The startup line says
+  `auto-approve off (reads run; writes/shell/non-GET ask)`; an endpoint hunt's summary, a typed hunt order and
+  `/hunt` print the same one-line answer.
+- **An endpoint hunt no longer reports "0 bounty rows".** It has no bug bounty program behind it, so
+  `hunt_brief` / `pay_check` now say payability and filing do not apply instead of counting scope rows and
+  telling the model to verify a reward table; `pay_check` makes no platform lookup for one. The endpoint prompt
+  also says not to call `pay_check` or `build_report`, and never to tell the person to edit `SCOPE.txt`
+  (a new host gets its own order; recon adds the subdomains of this host itself).
+- **A workspace with no hunt index no longer advertises `hunt_search`.** The prompt names `past hunts via
+  hunt_search` only when `.hunt-index/hunts.db` exists; otherwise it says there is no index yet, and a fresh
+  install's empty answer is normal (the tool already said so; the prompt did not).
+- README: what approvals mean in a chat, and `/auto` in the command table.
+- Tests: `scripts/test_gnoc_ux_20261216.py`.
+
 ### Security: the internal-IP floor and hostile samples
 
 - **Obfuscated loopback spellings closed across every gate.** `ipaddress.ip_address` rejects the numeric
