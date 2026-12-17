@@ -492,6 +492,35 @@ class AgentTools(Base):
         self.assertIn("approved", buf.getvalue())
         self.assertEqual(GRAPH.approval_get(rows[0]["id"], program="prog")["state"], "approved")
 
+    def test_approvals_off_switches_auto_and_on_switches_it_back(self):
+        ctx = G.Ctx({"program": "prog", "sid": "approval-toggle-test"})
+        saved_skip = G.SKIP_PERMS[0]
+        G.SKIP_PERMS[0] = False
+        try:
+            agent = type("A", (), {"ctx": ctx, "s": ctx.s, "save": lambda self: None})()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                G.handle_slash(agent, "/approvals off", {})
+            text = buf.getvalue()
+            self.assertNotIn("failed", text.lower())
+            self.assertIn("approvals off", text)
+            self.assertIs(agent.s.get("auto"), True)
+            self.assertTrue(agent.ctx.auto)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                G.handle_slash(agent, "/approvals on", {})
+            self.assertIn("approvals on", buf.getvalue())
+            self.assertIs(agent.s.get("auto"), False)
+            self.assertFalse(agent.ctx.auto)
+            # an unknown state is a usage line, not a ValueError dump
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                G.handle_slash(agent, "/approvals nonsense", {})
+            self.assertIn("must be one of", buf.getvalue())
+            self.assertIn("/approvals [pending", buf.getvalue())
+        finally:
+            G.SKIP_PERMS[0] = saved_skip
+
     def test_graph_overview_and_prompt_block(self):
         G._graph_import_scope("prog")
         out = G.t_graph_overview(self.ctx)

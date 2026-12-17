@@ -66,7 +66,8 @@ AGENT_HELP = """  just talk: ask questions, tell it to hunt a program, read a re
 dashboard; retest/retests schedule and close re-tests; rules lists the operator approval rules; export writes the self-contained
                            visual cockpit page and opens it; draft <finding_id> assembles a REPORT-FORMAT
                            report draft from a confirmed finding (files nothing)
-  /approvals [state]       the intercept approval queue: calls that needed your yes but had no prompt
+  /approvals [state|on|off]  the intercept approval queue: calls that needed your yes but had no prompt;
+                           on|off switches approval prompts for this session (off = /auto on)
   /approve <id> [reason]   approve one queued call (single use; the model must retry the exact call)
   /deny <id> [reason]      deny one queued call
   /gpu1 <request>          ask the worker model on the second GPU directly (it answers, no tools); typed WHILE

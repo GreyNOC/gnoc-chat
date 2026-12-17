@@ -5,6 +5,14 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### `/approvals off` switches approval prompts off
+
+- **`/approvals off` and `/approvals on` work.** `off` is the same session switch as `/auto on` (writes, shell
+  and non-GET HTTP run without asking; the scope gate and deny lists still apply), and `on` asks again. Before,
+  `/approvals off` was parsed as a queue state filter and failed with `approval state must be one of: ... (got
+  'off')`; an unknown state now prints the valid states and the usage line instead.
+- Tests: `scripts/test_gnoc_graph.py`.
+
 ### Subdomains stop reading as scope problems
 
 - **A subdomain of an endpoint hunt is adopted on first probe.** `http_request`, `probe_matrix`, `sweep`, `race`,

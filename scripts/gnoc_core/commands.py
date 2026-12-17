@@ -37,6 +37,8 @@ def _slash_kept(line):
     if parts[0].lower() == "defender" and len(parts) > 1 and parts[1].lower() in (
             "enforce", "undo", "auto", "watch", "allow", "deny", "admin", "target", "install", "setup"):
         return False   # a change, not a view: what it did is in the journal, and it is not a view to talk about
+    if parts[0].lower() == "approvals" and len(parts) > 1 and parts[1].lower() in ("on", "off"):
+        return False   # a session switch, not a view of the approval queue
     return True
 
 
@@ -1344,10 +1346,29 @@ def handle_slash(agent, line, legacy):
             say(red("  " + err) if err else green(f"  lead -> {spec}"))
     elif cmd in ("approvals", "approve", "deny"):
         w = rest.split(maxsplit=1)
-        if cmd == "approvals":
-            state = (w[0].strip().lower() if w and w[0].strip() else "pending")
+        arg = (w[0].strip().lower() if w and w[0].strip() else "")
+        if cmd == "approvals" and arg in ("on", "off"):
+            # `/approvals off` is the same session switch as `/auto on`: writes, shell and non-GET HTTP
+            # run without asking. `/approvals on` asks again. Kept in step with the /auto branch below.
+            agent.s["auto"] = arg == "off"
+            agent.save()
+            if arg == "off":
+                say(green("  approvals off") + dim("   writes, shell and non-GET HTTP run without asking; "
+                                                     "the scope gate and deny lists still apply"))
+                tip = __import__("gnoc_sandbox").auto_tip(agent.s)
+                if tip:
+                    say(dim("  " + tip))
+            elif agent.ctx.auto:
+                say(yellow("  approvals stay off: skip-permissions is on for this whole launch "
+                           "(gnoc chat -s-p)"))
+            else:
+                say(dim("  approvals on") + dim("   writes, shell and non-GET HTTP ask again"))
+        elif cmd == "approvals":
+            state = arg or "pending"
             try:
                 say(gnoc_graph.approvals_text(agent.ctx.program or None, state=state, db_path=_graph_db()))
+            except ValueError as e:
+                say(red(f"  {e}") + dim("   (/approvals [pending|approved|denied|expired|all|used] | on | off)"))
             except Exception as e:  # noqa: BLE001 - a bad state must not kill the REPL
                 say(red(f"  approvals failed: {type(e).__name__}: {str(e)[:200]}"))
         elif not w or not w[0].strip().isdigit():
