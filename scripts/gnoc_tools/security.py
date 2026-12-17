@@ -98,9 +98,20 @@ def t_js_mine(ctx, url, program=None):
     pol, err = _program_gate(program, url)
     if err:
         return err
+    program = (pol or {}).get("program") or program   # the gate resolved the handle/target/subdomain
     try:  # 15s per bundle inside lib_jsintel; the whole page + bundles walk is capped here
         gap = 1.0 / max(float((pol or {}).get("rps") or 1.0), 0.1)   # the program's rate, as every _send keeps it
-        text = _deadline(lambda: gnoc_sec.js_mine(url, os.path.join(WS, "targets", program, "SCOPE.txt"), gap),
+        adopt = None
+        try:
+            import gnoc_endpoint
+            if gnoc_endpoint.adopts_subdomains(program, WS):
+                # the page's same-site subdomain (static.<host>, cdn.<host>) is adopted with the same
+                # floor/DNS check as a probe, so its bundles are mined instead of skipped as out of scope
+                adopt = lambda h: bool(gnoc_endpoint.adopt_probe_host(program, h, WS).get("added"))
+        except Exception:  # noqa: BLE001 - no adoption; an out-of-scope bundle is skipped as before
+            adopt = None
+        text = _deadline(lambda: gnoc_sec.js_mine(url, os.path.join(WS, "targets", program, "SCOPE.txt"), gap,
+                                                    adopt=adopt),
                          JS_MINE_DEADLINE_S, f"js_mine {url[:80]}")
         learned = _learn_paths(program, "", text or "")  # mined routes feed the ghost-path index (2026-10-23)
         _note_mined_host(program, url)   # D89: the directive lists the in-scope hosts not yet mined

@@ -473,7 +473,18 @@ def handle_slash(agent, line, legacy):
         else:
             say(red("usage: /deep <request>"))
     elif cmd == "hunt":
+        import gnoc_endpoint
         w = rest.split(maxsplit=1)
+        first = w[0] if w else ""
+        # A URL or bare host is an endpoint hunt, not a program name: mint its scope and run the loop,
+        # exactly as "hunt <host>" typed at the prompt does. Before, '/hunt example.com' refused with
+        # "no program matches" and left the person to discover /hunt-endpoint or name the host differently.
+        if rest and not resolve_program(first):
+            eps = gnoc_endpoint.endpoints("hunt " + rest)
+            if eps and (gnoc_endpoint.is_hunt_order("hunt " + rest) or gnoc_endpoint.bare_target(rest)):
+                say(dim(f"  no program named {first!r} - starting an endpoint hunt on {eps[0]['host']}"))
+                endpoint_cmd(agent, rest, loop=True)
+                return
         d = _dir_from(w[0]) if w and ("/" in w[0] or w[0].startswith("~")) else None
         prog = resolve_program(d or w[0]) if w else None
         goal = (w[1] if len(w) > 1 else "") if (prog or d) else rest

@@ -116,6 +116,7 @@ def t_http_request(ctx, url, program=None, method="GET", headers=None, body=None
         pol, err = _program_gate(program, url)   # unchanged call shape: old callers/mocks stay valid
     if err:
         return err
+    program = (pol or {}).get("program") or program   # the gate resolved the handle/target/subdomain
     leg_used = (pol or {}).get("leg") or ""
     leg_id = leg_used[4:] if leg_used.startswith("leg ") else ""
     if isinstance(headers, str):

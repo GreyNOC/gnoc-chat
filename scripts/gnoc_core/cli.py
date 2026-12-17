@@ -527,6 +527,26 @@ def endpoint_hunt_request(line):
             "auto": gnoc_endpoint.asks_auto(text), "bare": bare}
 
 
+def mission_endpoint_request(line):
+    """CHAT-INPUT: "mission <url|host> [goal]" typed at the prompt is the same bounded /mission run.
+
+    Returns the argument mission_cmd takes (without the "mission" word), or None. The endpoint scope is
+    minted by mission_cmd, so a mission on a domain/endpoint never needs an edited SCOPE.txt first.
+    """
+    import gnoc_endpoint
+    text = str(line or "").strip()
+    if not text or text.startswith("/"):
+        return None
+    m = re.match(r"(?i)^\s*(?:please\s+)?(?:mission|mis)\s+(.+)$", text)
+    if not m:
+        return None
+    rest = m.group(1).strip()
+    probe = rest[5:].strip() if rest.lower().startswith("deep ") else rest
+    if not probe or not (gnoc_endpoint.bare_target(probe) or gnoc_endpoint.is_hunt_order("hunt " + probe)):
+        return None
+    return rest
+
+
 def endpoint_then_hunt(agent, req):
     """Mint the scope for the endpoint(s) their line named, make it active, then hunt or take the turn.
 
@@ -1142,6 +1162,9 @@ def handle_line(agent, line, legacy=None):
     # an endpoint HE names in an order ("hunt https://host/path", a pasted raw request): spotted on
     # the line as typed, before @-mentions append a file's content to it
     ep_req = None if line.startswith("/") or ws_req or intake_req else endpoint_hunt_request(line)
+    # "mission <url|host> [goal]" typed at the prompt mints the endpoint scope and runs the bounded mission
+    mission_req = (None if line.startswith("/") or ws_req or intake_req or ep_req
+                   else mission_endpoint_request(line))
     # @-mentions attach file content to GreyNOC's own message; slash commands never get expanded.
     if not line.startswith("/"):
         line = expand_mentions(line)
@@ -1171,6 +1194,10 @@ def handle_line(agent, line, legacy=None):
         # CHAT-INPUT HUNTING: the endpoint he named becomes an exact-host scope, then the line
         # either starts the continuous hunt ("hunt <url>") or takes a normal turn with it.
         endpoint_then_hunt(agent, ep_req)
+    elif mission_req:
+        # "mission <url|host> [goal]": the same bounded run as /mission <url>, scope minted in code
+        from .commands import mission_cmd
+        mission_cmd(agent, mission_req)
     elif auto_hunt_request(line):
         prog, goal = auto_hunt_request(line)
         agent.hunt(prog or agent.ctx.program, goal)
@@ -1325,6 +1352,10 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                 # CHAT-INPUT HUNTING, one-shot: "gnoc chat -x \"hunt https://host/path\"" mints that
                 # endpoint's scope and works it - no program intake required.
                 endpoint_then_hunt(agent, endpoint_hunt_request(one_shot))
+            elif mission_endpoint_request(one_shot):
+                # one-shot "mission <url|host> [goal]": mint the endpoint scope and run the bounded mission
+                from .commands import mission_cmd
+                mission_cmd(agent, mission_endpoint_request(one_shot))
             elif auto_hunt_request(one_shot):
                 prog, goal = auto_hunt_request(one_shot)
                 agent.hunt(prog or agent.ctx.program, goal)

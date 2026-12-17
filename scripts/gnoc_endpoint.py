@@ -591,16 +591,18 @@ def _public(ip: str) -> bool:
     return a.is_global
 
 
-def adopt_subdomains(handle: str, names, ws: str | None = None, resolve=None) -> dict:
-    """Add to this engagement's scope the SUBDOMAINS of its host among `names` (what recon found).
+def adopt_subdomains(handle: str, names, ws: str | None = None, resolve=None, via: str = "recon",
+                     timeout: float | None = None) -> dict:
+    """Add to this engagement's scope the SUBDOMAINS of its host among `names` (what recon found, or a probe named).
 
     -> {"added": [...], "kept": n already in scope, "skipped": {name: why}, "reason": why nothing could be added}.
     Each name must be a subdomain of the engagement's own host (not a sibling, not the parent), pass the same
-    floor the host passed (_host_floor), not be listed in NOSCOPE.txt, and resolve - within ADOPT_DNS_S, to public
-    addresses only, with any alias (CNAME) inside the engagement's own site: an alias of another party's host is a
-    SaaS or hosting platform's machine, not something the operator can authorize. Each one is written as its own
-    `=sub` row, so nothing below it comes along. Never for an intaken program (no profile), a revoked engagement,
-    or one the operator kept to the exact host. resolve(names) -> _dns's shape; injected by tests.
+    floor the host passed (_host_floor), not be listed in NOSCOPE.txt, and resolve - within ADOPT_DNS_S (or
+    `timeout` when given), to public addresses only, with any alias (CNAME) inside the engagement's own site: an
+    alias of another party's host is a SaaS or hosting platform's machine, not something the operator can
+    authorize. Each one is written as its own `=sub` row, so nothing below it comes along. Never for an intaken
+    program (no profile), a revoked engagement, or one the operator kept to the exact host.
+    resolve(names) -> _dns's shape; injected by tests. `via` records whether recon or a probe brought it in.
     """
     ws = ws or WS
     data = profile(handle, ws)
@@ -653,7 +655,15 @@ def adopt_subdomains(handle: str, names, ws: str | None = None, resolve=None) ->
         for n in todo[max(room, 0):]:
             skipped[n] = f"this engagement already holds {MAX_ADOPTED} subdomains"
         todo = todo[:max(room, 0)]
-    answers = (resolve or _dns)(todo) if todo else {}
+    if todo:
+        if resolve:
+            answers = resolve(todo)
+        elif timeout is not None:
+            answers = _dns(todo, timeout)
+        else:
+            answers = _dns(todo)
+    else:
+        answers = {}
     site = _site(host)
     added = []
     for n in todo:
@@ -682,7 +692,7 @@ def adopt_subdomains(handle: str, names, ws: str | None = None, resolve=None) ->
     if added:
         rows = [r for r in (fresh.get("adopted") or []) if isinstance(r, dict) and r.get("host")]
         known = {str(r["host"]).lower() for r in rows}
-        rows += [{"host": n, "at": at, "via": "recon"} for n in added if n not in known]
+        rows += [{"host": n, "at": at, "via": via} for n in added if n not in known]
         fresh["adopted"] = rows[:MAX_ADOPTED]
         fresh["updated"] = at
         fresh.pop("program", None)
@@ -694,6 +704,23 @@ def adopt_subdomains(handle: str, names, ws: str | None = None, resolve=None) ->
     fresh.pop("program", None)
     _atomic_write(os.path.join(pdir, META), json.dumps(fresh, indent=2, sort_keys=True) + "\n")
     return {"added": added, "kept": kept, "skipped": skipped, "reason": ""}
+
+
+# How long a probe-time adoption waits for DNS. A live request already waited on the human's turn; recon's
+# 20 s bulk allowance would make an obvious subdomain feel like a hang, and a name that does not answer in
+# this window stays refused (the gate is closed) until recon or another probe sees it.
+PROBE_ADOPT_DNS_S = 4.0
+
+
+def adopt_probe_host(handle: str, host: str, ws: str | None = None, resolve=None) -> dict:
+    """Adopt ONE host into an endpoint engagement when it is a subdomain of the engagement's host.
+
+    The same floor, NOSCOPE, public-DNS and same-site alias checks as recon (`adopt_subdomains`) run before
+    anything is written; a sibling, the parent domain, an exact-host engagement or an intaken program adds
+    nothing. Used by the probe gate so an obvious subdomain (a redirect to www.<host>, an API host named in
+    the page) works on first use instead of reading as a scope problem. Returns adopt_subdomains' dict.
+    """
+    return adopt_subdomains(handle, [host], ws=ws, resolve=resolve, via="probe", timeout=PROBE_ADOPT_DNS_S)
 
 
 def adopt_note(handle: str, names, ws: str | None = None, resolve=None) -> str:
@@ -776,11 +803,12 @@ def _scope_txt(handle: str, host: str, seed: str, line: str, source: str, adopte
     rows = [r for r in (adopted or ()) if isinstance(r, dict) and r.get("host")]
     out = (f"# endpoint hunt {handle} - minted from an operator instruction ({source})\n"
            f"# {_now()}: {str(line or '').strip()[:300]}\n"
-           f"# this engagement covers {host} itself, the subdomains of it listed below (each one found by recon\n"
-           f"# and checked: resolves publicly, under the same site, not another party's host) and nothing else.\n"
+           f"# this engagement covers {host} itself and the subdomains of it listed below (each one found by\n"
+           f"# recon or named by a probe, and checked: resolves publicly, under the same site, not another party's\n"
+           f"# host) and nothing else.\n"
            f"={host}\n")
     if rows:
-        out += f"# {len(rows)} subdomain(s) of {host} found by recon:\n"
+        out += f"# {len(rows)} subdomain(s) of {host} adopted into this scope:\n"
         out += "".join(f"={r['host']}\n" for r in rows)
     return out
 
@@ -795,9 +823,9 @@ def _program_md(handle: str, host: str, seed: str, line: str, source: str, as_pr
             f"Seed endpoint: {seed}\n\n"
             f"The instruction as typed (verbatim):\n\n"
             f"> {str(line or '').strip()[:2000]}\n\n"
-            f"In scope: `{host}`, and each subdomain of it that recon finds (written to SCOPE.txt as its own\n"
-            f"row, after the same safety floor: it resolves publicly, under the same site, and is not another\n"
-            f"party's host). No sibling, no parent domain and no other asset of any kind is in scope. Every\n"
+            f"In scope: `{host}`, and each subdomain of it that recon finds or a probe names (written to\n"
+            f"SCOPE.txt as its own row, after the same safety floor: it resolves publicly, under the same site,\n"
+            f"and is not another party's host). No sibling, no parent domain and no other asset is in scope. Every\n"
             f"probe still goes through the normal gate, capture, rate and approval path (`http_request`,\n"
             f"`probe_matrix`, `sweep`, `browser`).\n\n"
             f"Nothing is filed from here: this engagement has no bug bounty program behind it, so a\n"
@@ -991,7 +1019,8 @@ def summary(handle: str, ws: str | None = None) -> str:
         f"  host: {data.get('host')}  " + (
             "(EXACT host only - kept to the one host, no subdomains, no other asset)"
             if data.get("subdomains") == "exact" else
-            f"(+ {len(adopted_hosts(data))} subdomain(s) recon found; recon(domain='{data.get('host')}') adds more)"),
+            f"(+ {len(adopted_hosts(data))} subdomain(s) in scope; recon(domain='{data.get('host')}') or any probe "
+            f"adds a subdomain that passes the floor)"),
         f"  seed: {data.get('seed')}",
         f"  authorized: {data.get('created')} from {(data.get('consent') or {}).get('source') or '?'}"
         f"  ({n} instruction(s) on record)",

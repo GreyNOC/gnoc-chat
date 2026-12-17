@@ -99,12 +99,12 @@ def _endpoint_program(host, ws):
         return ""
 
 
-def _endpoint_subdomain_refusal(host, ws):
+def _endpoint_subdomain_refusal(host, ws, why_not=""):
     """The OUT_OF_SCOPE text when `host` is a SUBDOMAIN of a live endpoint engagement, else ''.
 
-    The engagement covers one EXACT host, so www.<it> is out of scope - but saying "no program
-    named" for it reads like the feature is broken. This names the engagement and what it covers.
-    A refusal only; it never lets anything through.
+    An endpoint engagement grows into the subdomains of its host that pass the floor, and the probe gate
+    adopts one on demand (below), so this only answers the cases that stayed out: an exact-host engagement,
+    or a name the floor/DNS/site check refused. A refusal only; it never lets anything through.
     """
     try:
         import gnoc_endpoint
@@ -118,12 +118,44 @@ def _endpoint_subdomain_refusal(host, ws):
     except Exception:  # noqa: BLE001
         grows = False
     if grows:
-        return (f"OUT_OF_SCOPE {host}: the endpoint hunt {handle} covers {eng} and the subdomains of it that recon "
-                f"found, and {host} is not one of them. recon(domain='{eng}', program='{handle}') adds the ones the "
-                f"certificate logs name; if {host} is authorized and recon does not find it, the user names it: "
-                f"/endpoint https://{host}/")
+        try:
+            inside = ", ".join(gnoc_endpoint.scope_hosts(handle, ws)[:6])
+        except Exception:  # noqa: BLE001
+            inside = eng
+        if why_not:
+            return (f"OUT_OF_SCOPE {host}: it is a subdomain of {eng}, but it was not added to {handle}'s scope "
+                    f"({why_not}). Nothing was sent. In scope: {inside}. If {host} is authorized and answers "
+                    f"publicly, name it: /endpoint https://{host}/")
+        return (f"OUT_OF_SCOPE {host}: the endpoint hunt {handle} covers {eng} and the subdomains of it that pass "
+                f"the floor; {host} was not in scope and was not added. In scope: {inside}. If {host} is "
+                f"authorized, name it: /endpoint https://{host}/")
     return (f"OUT_OF_SCOPE {host}: the endpoint hunt {handle} covers {eng} EXACTLY - not its subdomains. "
             f"If {host} is authorized too, name it: /endpoint https://{host}/path")
+
+
+def _adopt_probe_subdomain(handle, host, ws):
+    """Adopt `host` into a live endpoint engagement's scope when it is a subdomain of its host.
+
+    Returns (added, why): added True when the row was written; otherwise why is the short skip reason
+    ('' when this handle is not an endpoint engagement that grows, or `host` is not below it).
+    """
+    try:
+        import gnoc_endpoint
+        h = (host or "").lower().rstrip(".")
+        data = gnoc_endpoint.profile(handle, ws) if handle else None
+        if not data or data.get("revoked") or not gnoc_endpoint.adopts_subdomains(handle, ws):
+            return False, ""
+        eng = str(data.get("host") or "").lower()
+        if not h or h == eng or not h.endswith("." + eng):
+            return False, ""
+        got = gnoc_endpoint.adopt_probe_host(handle, h, ws)
+        if got.get("added"):
+            return True, ""
+        if got.get("kept") and h in gnoc_endpoint.adopted_hosts(gnoc_endpoint.profile(handle, ws) or {}):
+            return True, ""   # another probe/recon added it between the check and the adoption
+        return False, str((got.get("skipped") or {}).get(h) or got.get("reason") or "not adopted")
+    except Exception as e:  # noqa: BLE001 - adoption is a convenience; the gate stays closed on failure
+        return False, f"{type(e).__name__}: {e}"
 
 
 def _program_gate(program, url, leg=None, method="GET"):
@@ -149,8 +181,9 @@ def _program_gate(program, url, leg=None, method="GET"):
             return None, ("refused: that is gnoc code's own server on this machine. Its API changes approvals and "
                           "modes, so no tool may call it.")
         return {"network_ok": True, "status": "loopback", "rate": 0}, None
+    host = lib_scope.extract_host(url)
     if not program:
-        program = _endpoint_program(lib_scope.extract_host(url), WS)
+        program = _endpoint_program(host, WS)
     if program:
         # A model often passes the TARGET where the handle belongs ("api.acme.test") or abbreviates the
         # handle ("endpoint" for endpoint-your-site.example). Resolve to an EXISTING targets/<handle>/SCOPE.txt
@@ -160,13 +193,30 @@ def _program_gate(program, url, leg=None, method="GET"):
             program = gnoc_endpoint.resolve_handle(program, WS) or program
         except Exception:  # noqa: BLE001 - no endpoint module: keep the gate as it was
             program = _endpoint_program(program, WS) or program
+    adopt_why = ""
+    scope_file = os.path.join(WS, "targets", program, "SCOPE.txt") if program else ""
+    if not (program and valid_handle(program) and os.path.isfile(scope_file)):
+        # No usable handle. If this host is below a live endpoint engagement, adopt it there (the same
+        # floor/DNS/site check as recon) and work that engagement: an obvious subdomain no longer reads as
+        # a missing or broken scope.
+        try:
+            import gnoc_endpoint
+            near_handle, _eng = gnoc_endpoint.near_miss(host, WS)
+        except Exception:  # noqa: BLE001
+            near_handle = ""
+        if near_handle:
+            added, adopt_why = _adopt_probe_subdomain(near_handle, host, WS)
+            if added:
+                program = near_handle
+                scope_file = os.path.join(WS, "targets", program, "SCOPE.txt")
+            else:
+                near = _endpoint_subdomain_refusal(host, WS, adopt_why)
+                if near:
+                    return None, near
     if not program:
-        near = _endpoint_subdomain_refusal(lib_scope.extract_host(url), WS)
-        if near:
-            return None, near
         return None, ("refused: no program named and none active: pass program=<handle>, call set_program first, "
                       "or name the endpoint itself (/endpoint https://host/path makes that exact host the scope)")
-    if not valid_handle(program) or not os.path.isfile(os.path.join(WS, "targets", program, "SCOPE.txt")):
+    if not valid_handle(program) or not os.path.isfile(scope_file):
         known = []
         try:
             tdir = os.path.join(WS, "targets")
@@ -183,24 +233,42 @@ def _program_gate(program, url, leg=None, method="GET"):
     ok, why = lib_scope.program_allows(url, program, WS)
     leg_used = ""
     if not ok:
-        # A named leg is the ONLY exception, and only for the refusal reason "not-in-scope". NOSCOPE,
-        # internal-IP and third-party refusals never reach it: a leg can leave the programme's scope, not
-        # the safety floor under it. The general gate above is untouched, so every caller that does not
-        # pass leg= stays exactly as closed as before.
-        if leg and why == "not-in-scope":
-            lok, lwhy = lib_scope.leg_allows(url, program, leg, method, WS)
-            if not lok:
-                return None, f"OUT_OF_SCOPE {url} for {program}: {why} (leg {leg}: {lwhy})"
-            leg_used = lwhy
-        else:
-            # name the hosts that ARE in scope: a small lead that invented api.<host> called it for 137 refused
-            # calls, never told where it could go instead (gnoc code window, 2026-12-14)
-            tail = ""
-            if why == "not-in-scope":
-                inside = ", ".join(gnoc_hunt.scope_hosts(program)[:6])
-                if inside:
-                    tail = f". In scope: {inside}. Do not call this host again; use one of those"
-            return None, f"OUT_OF_SCOPE {url} for {program}: {why}{tail}"
+        # A subdomain of an endpoint engagement is adopted on first use when it passes the same floor and
+        # DNS/site check recon uses. The gate stays closed for a sibling, the parent, an exact-host
+        # engagement, an intaken program (never widened), or a name the floor refuses.
+        if why == "not-in-scope":
+            added, adopt_why = _adopt_probe_subdomain(program, host, WS)
+            if added:
+                ok, why = lib_scope.program_allows(url, program, WS)
+        if not ok:
+            # A named leg is the ONLY exception, and only for the refusal reason "not-in-scope". NOSCOPE,
+            # internal-IP and third-party refusals never reach it: a leg can leave the programme's scope, not
+            # the safety floor under it. The general gate above is untouched, so every caller that does not
+            # pass leg= stays exactly as closed as before.
+            if leg and why == "not-in-scope":
+                lok, lwhy = lib_scope.leg_allows(url, program, leg, method, WS)
+                if not lok:
+                    return None, f"OUT_OF_SCOPE {url} for {program}: {why} (leg {leg}: {lwhy})"
+                leg_used = lwhy
+            else:
+                if why == "not-in-scope":
+                    try:
+                        import gnoc_endpoint
+                        handle = program if gnoc_endpoint.profile(program, WS) else ""
+                    except Exception:  # noqa: BLE001
+                        handle = ""
+                    if handle:
+                        near = _endpoint_subdomain_refusal(host, WS, adopt_why)
+                        if near:
+                            return None, near
+                # name the hosts that ARE in scope: a small lead that invented api.<host> called it for 137 refused
+                # calls, never told where it could go instead (gnoc code window, 2026-12-14)
+                tail = ""
+                if why == "not-in-scope":
+                    inside = ", ".join(gnoc_hunt.scope_hosts(program)[:6])
+                    if inside:
+                        tail = f". In scope: {inside}. Do not call this host again; use one of those"
+                return None, f"OUT_OF_SCOPE {url} for {program}: {why}{tail}"
     from gnoc_core import provenance as _prov   # an in-scope HOST with another programme's PATH (initech replay)
     moved = _prov.transplant(program, url)
     if moved:
@@ -214,7 +282,9 @@ def _program_gate(program, url, leg=None, method="GET"):
     pol = lib_policy.policy(program, WS)
     if not pol.get("network_ok"):
         return None, f"refused: {program} policy {pol.get('status')}: {pol.get('evidence', '')[:200]}"
-    return ({**pol, "leg": leg_used} if leg_used else pol), None
+    out = {**pol, "leg": leg_used} if leg_used else dict(pol)
+    out.setdefault("program", program)
+    return out, None
 
 
 def _destructive_gate(program, method, url):
@@ -762,6 +832,7 @@ def t_race(ctx, url, program=None, method="POST", headers=None, body=None, n=10,
     pol, err = _program_gate(program, url)
     if err:
         return err
+    program = (pol or {}).get("program") or program   # the gate resolved the handle/target/subdomain
     strict = _ghost_strict(ctx, program, url)
     if strict:
         return strict
@@ -1011,6 +1082,7 @@ def t_probe_matrix(ctx, url, program=None, method="GET", headers=None, body=None
     pol, err = _program_gate(program, url)
     if err:
         return err
+    program = (pol or {}).get("program") or program   # the gate resolved the handle/target/subdomain
     strict = _ghost_strict(ctx, program, url)
     if strict:
         return strict
@@ -1100,9 +1172,10 @@ def t_sweep(ctx, url, program=None, method="GET", slots=None, payload_set="encod
     program = program or ctx.program
     # gate the seam URL up front, the way probe_matrix does. Without this an out-of-scope sweep built a
     # full variant table of per-row PermissionErrors under a "0 anomalies" headline, not one refusal.
-    _, err = _program_gate(program, url)
+    pol0, err = _program_gate(program, url)
     if err:
         return err
+    program = (pol0 or {}).get("program") or program   # the gate resolved the handle/target/subdomain
     strict = _ghost_strict(ctx, program, url)
     if strict:
         return strict
@@ -1149,9 +1222,10 @@ def t_host_sweep(ctx, hosts, program=None, path="/", headers=None, hypothesis=No
         if err:
             refused.append(f"{h}: {err[:90]}")
             continue
+        prog = (pol or {}).get("program") or program   # the gate resolved the handle/target/subdomain
         try:
-            r, rp = _send(program, pol, u, "GET", headers, None, hypothesis=hypothesis)
-            gnoc_hunt.log_probe(program, hypothesis, rp)
+            r, rp = _send(prog, pol, u, "GET", headers, None, hypothesis=hypothesis)
+            gnoc_hunt.log_probe(prog, hypothesis, rp)
             first = str(r).splitlines()[0] if r else "(no answer)"
             rows.append(f"{h:48} {first[:150]}")
         except Exception as e:  # noqa: BLE001 - one dead host must not end the sweep
@@ -1777,6 +1851,7 @@ def t_burp_panels(ctx, raw, draft_dir=None, program=None):
     pol, err = _program_gate(program, req["url"])
     if err:
         return err
+    program = (pol or {}).get("program") or program   # the gate resolved the handle/target/subdomain
     try:
         _destructive_gate(program, req.get("method"), req["url"])   # the re-send is a request like any other
         _leak_check(req["url"], req.get("headers"), req.get("body"))

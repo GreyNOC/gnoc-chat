@@ -168,6 +168,10 @@ HOW WE HUNT:
 - A mechanism or a 200 is a LEAD, not a finding. A finding needs a captured terminal impact in the response bytes.
 - Every probe goes through http_request (GraphQL: the graphql tool, which writes the query) with the program named; never send traffic to an out-of-scope host,
   never touch real users' data beyond one minimal record, nothing destructive, no bulk enumeration.
+- A scope refusal is route information for YOU, not a problem to bring the user: the message names the
+  hosts that are in scope. For an endpoint engagement a subdomain of its host is adopted automatically when
+  you probe it, so make the call; never stop the hunt to report a "scope issue", and never ask the user to
+  edit SCOPE.txt - name a new host in its own order instead (hunt <url> or /endpoint <url>).
 - Keep the hunt in the LEDGER, not in your head: hunt_hypothesis for every idea (with A/V/P and a kill byte),
   http_request(hypothesis=H#) for every probe, hunt_edge for every capability a primitive gives you. Think in
   CHAINS: a primitive that grants nothing alone (an internal hostname, a CSRF token, an open redirect, a self-XSS,
@@ -831,6 +835,16 @@ def _endpoint_block(ctx):
         no_ids = not gnoc_ident.load(prog)
     except Exception:  # noqa: BLE001 - the identity store is optional for the prompt
         pass
+    sub_line = (
+        "SUBDOMAINS STAY OUT: this engagement was asked for the exact host; a subdomain of it is refused by "
+        "design and is not a scope bug. Continue on that host, or the user names a new host in its own order "
+        "(/endpoint https://sub/path)."
+        if data.get("subdomains") == "exact" else
+        "SUBDOMAINS ARE NOT A SCOPE PROBLEM: a probe to a subdomain of this host is adopted automatically by the "
+        "gate when it passes the floor - just make the call. Do not stop to ask the user about scope for a "
+        "subdomain, and do not report a gate refusal as a scope issue; if one is refused, the message names "
+        "what is in scope, so continue on that host and go on with the hunt."
+    )
     lines = [
         "",
         "ENDPOINT HUNT - the endpoint below is the one THE USER named, and it is the whole scope. There is no bug",
@@ -843,24 +857,26 @@ def _endpoint_block(ctx):
          "a logged-in account." if no_ids else ""),
         (f"IN SCOPE: {host}  - this EXACT host (they asked for the one host). Subdomains of it are NOT in scope, "
          "and no other asset is." if data.get("subdomains") == "exact" else
-         f"IN SCOPE: {host}, and the subdomains of it that recon finds: recon(domain={host!r}) adds each one that "
-         "passes the safety floor to this engagement's scope, and its answer names them"
+         f"IN SCOPE: {host}, and the subdomains of it that recon finds or a probe names: recon(domain={host!r}) "
+         "adds each one that passes the safety floor, and a probe to a subdomain of it adopts that host too when "
+         "it resolves publicly, under the same site, and is not another party's host"
          + (f" (in scope now: {', '.join(gnoc_endpoint.adopted_hosts(data)[:12])}"
             + (" ..." if len(gnoc_endpoint.adopted_hosts(data)) > 12 else "") + ")"
             if gnoc_endpoint.adopted_hosts(data) else "")
-         + ". A subdomain recon has not found, a sibling, the parent domain and every other asset stay out."),
+         + ". A sibling, the parent domain and every other asset stay out."),
         f"START HERE: {seed}",
         "Work it like a hunt: a baseline request first, then the parameters, authz checks, state and",
         "replay shapes that fit this endpoint and this host. Every probe still goes through http_request",
         "(one request, raw capture, rate and approval) or probe_matrix/sweep on this host; anything else",
         "stays refused, and a refusal is the gate working, not an obstacle to route around.",
+        sub_line,
         "FILING: nothing is submitted from here. A confirmed bug is written up for them by hand "
         "(/report, evidence from the captures), not sent to a platform.",
         "PAYABILITY: not applicable - an endpoint hunt has no bug bounty program behind it, so do not call "
         "pay_check or build_report and do not talk about a bounty row, signal money or payability; a confirmed "
         "finding is written up for them by hand.",
         "WIDENING SCOPE: never edit SCOPE.txt and never tell them to; a new host is named in its own order "
-        "(`hunt <url>` or `gnoc endpoint add <url>`), and recon adds the subdomains of this host by itself.",
+        "(`hunt <url>` or `gnoc endpoint add <url>`), and recon or a probe adds the subdomains of this host by itself.",
     ]
     if (getattr(ctx, "s", None) or {}).get("redteam"):
         # /redteam is the point-and-shoot posture: approvals are off, so a turn that STOPS TO ASK is

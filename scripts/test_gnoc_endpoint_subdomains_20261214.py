@@ -36,7 +36,7 @@ PUB = "93.184.216.34"
 def dns(table):
     """A resolver over a table: name -> ip | (canonical, [ips]) | None (no such name). A name missing from the table
     is one DNS did not answer in time."""
-    def resolve(names):
+    def resolve(names, *args, **kwargs):   # also stands in for _dns(names, timeout)
         out = {}
         for n in names:
             if n not in table:
@@ -138,17 +138,19 @@ class ReconFindsJoinTheScope(_WS):
         self.assertEqual(E.scope_hosts(HANDLE, self.ws), [HOST, "api." + HOST])
         self.assertEqual(E.near_miss("api." + HOST, self.ws), ("", ""), "an added host is no near miss")
         with mock.patch.object(N, "_resolves_internal", return_value=""), \
+                mock.patch.object(E, "_dns", dns({"www." + HOST: PUB})), \
                 mock.patch("bbtools.lib_policy.policy", return_value={"network_ok": True, "status": "OK", "rate": 3}):
             pol, why = N._program_gate("", "https://api." + HOST + "/v1/me")
             self.assertIsNone(why, why)
             pol, why = N._program_gate("api." + HOST, "https://api." + HOST + "/v1/me")   # the target as handle
             self.assertIsNone(why, why)
             pol, why = N._program_gate("", "https://www." + HOST + "/")
-            self.assertIn("recon(domain=", why, "the refusal says how a subdomain gets in")
+            self.assertIsNone(why, why)   # a subdomain that passes the floor is adopted on first probe
+            self.assertTrue(self.allows("www." + HOST))
 
     def test_the_summary_counts_them(self):
         self.adopt(["api." + HOST])
-        self.assertIn("+ 1 subdomain(s) recon found", E.summary(HANDLE, self.ws))
+        self.assertIn("+ 1 subdomain(s) in scope", E.summary(HANDLE, self.ws))
 
 
 class ExactHostStaysExact(_WS):

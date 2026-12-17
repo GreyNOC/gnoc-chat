@@ -596,6 +596,34 @@ def _bash_readonly(cmd):
     return True
 
 
+_HOST_TOKEN = re.compile(r"(?i)(?<![a-z0-9.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?![a-z0-9-])")
+
+
+def _adopt_bash_subdomains(cmd, program, ws):
+    """A bash command that names a subdomain of the active endpoint engagement adopts it first.
+
+    The hook reads SCOPE.txt itself; without this a `curl https://www.<host>/` came back as an OOS host
+    instead of the probe-route refusal. Same floor/DNS/same-site check as recon (`adopt_probe_host`):
+    a sibling, parent, exact-host engagement, another party's alias or an intaken program adds nothing.
+    """
+    try:
+        import gnoc_endpoint
+        data = gnoc_endpoint.profile(program, ws) if program else None
+        if not data or data.get("revoked") or not gnoc_endpoint.adopts_subdomains(program, ws):
+            return
+        eng = str(data.get("host") or "").lower()
+        have = set(gnoc_endpoint.adopted_hosts(data))
+        seen = set()
+        for m in _HOST_TOKEN.finditer(str(cmd or "")):
+            h = m.group(0).lower().rstrip(".")
+            if h in seen or h == eng or h in have or not h.endswith("." + eng):
+                continue
+            seen.add(h)
+            gnoc_endpoint.adopt_probe_host(program, h, ws)
+    except Exception:  # noqa: BLE001 - adoption is a convenience; the hook still refuses anything not in scope
+        pass
+
+
 def _scope_gate_bash(cmd, program):
     """Run the workspace's real scope-gate hook on the command. Returns None or the block reason."""
     (
@@ -603,6 +631,7 @@ def _scope_gate_bash(cmd, program):
     ) = bind(
         "WS", "gnoc_secrets", "json", "os", "subprocess",
     )
+    _adopt_bash_subdomains(cmd, program, WS)
     hook = os.path.join(WS, ".claude/hooks/scope-gate.sh")
     if not os.path.isfile(hook):
         # a public install has no hook: this used to return None, so bash went unchecked with a programme active

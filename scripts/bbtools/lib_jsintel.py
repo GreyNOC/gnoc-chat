@@ -250,6 +250,7 @@ def jsintel(
     scope_file: str,
     session=None,
     min_gap: float = 0.0,
+    adopt=None,
 ) -> dict:
     """
     Scope-gate, fetch page + linked JS bundles, beautify/deobfuscate, extract
@@ -265,6 +266,10 @@ def jsintel(
         A pre-built ScopedSession (lib_egress.make_session). Created internally if None.
     min_gap : float
         Seconds kept between two fetches (the program's rate: 1/rps). 0 = no pacing.
+    adopt : optional callable
+        Called as adopt(host) for a discovered bundle host that is not in scope yet; returning True means
+        the host was added to scope (an endpoint engagement adopting a same-site subdomain), so the
+        bundle is fetched. Exceptions or False leave the bundle out, exactly as before.
 
     Returns
     -------
@@ -342,6 +347,11 @@ def jsintel(
     asset_session = None
     for u in js_urls:
         h = urlparse(u).netloc.split(":")[0].lower()
+        if not in_scope(h, scope_file) and adopt is not None:
+            try:
+                adopt(h)   # an endpoint engagement's same-site subdomain joins its SCOPE.txt
+            except Exception:  # noqa: BLE001 - a failed adoption leaves the bundle out, as before
+                pass
         if in_scope(h, scope_file):
             scoped_js_urls.append(u)
         elif h in assets and urlparse(u).path.lower().endswith(".js"):
