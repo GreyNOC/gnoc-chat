@@ -3,6 +3,12 @@ import re
 from .runtime import bind
 
 
+# The one-line answer to "do i have to approve each step?" (a customer asked it after a hunt offer, 2026-12-16).
+# Reads and in-scope GET probes never ask, so say what does and how the session switches turn the rest off.
+APPROVAL_HINT = ("reads and in-scope GET probes run on their own; writes, shell and non-GET ask "
+                 "(/auto approves them for this session; /redteam runs with approvals off)")
+
+
 # git actions that only READ: no approval, and allowed after the turn read untrusted text. Everything else
 # changes the repo (branch / switch / stash / restore / commit) or reaches outward (push, pr create).
 _GIT_READ = {"status", "diff", "log", "show", "blame"}

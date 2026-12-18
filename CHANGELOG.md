@@ -5,6 +5,53 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### `/approvals off` switches approval prompts off
+
+- **`/approvals off` and `/approvals on` work.** `off` is the same session switch as `/auto on` (writes, shell
+  and non-GET HTTP run without asking; the scope gate and deny lists still apply), and `on` asks again. Before,
+  `/approvals off` was parsed as a queue state filter and failed with `approval state must be one of: ... (got
+  'off')`; an unknown state now prints the valid states and the usage line instead.
+- Tests: `scripts/test_gnoc_graph.py`.
+
+### Subdomains stop reading as scope problems
+
+- **A subdomain of an endpoint hunt is adopted on first probe.** `http_request`, `probe_matrix`, `sweep`, `race`,
+  `host_sweep`, `js_mine` (including the `static.<host>` scripts its page loads), `burp_panels` and the browser's
+  main-frame navigation now adopt a subdomain of the engagement's named host into `SCOPE.txt` when it passes the
+  same floor and DNS/same-site check recon uses (public addresses only, same site, not NOSCOPE, not another
+  party's alias; a short 4 s DNS window). The bash scope hook adopts the same way before it checks the command,
+  so a `curl` to `www.<host>` reaches the "use http_request" refusal, not an out-of-scope host. A redirect to
+  `www.<host>` or an `api.<host>` named in the page just works instead of coming back `OUT_OF_SCOPE`. A sibling,
+  the parent domain, an exact-host engagement and an intaken program are never widened; a name the floor refuses
+  is refused with the reason and the hosts that are in scope.
+- **`/hunt <host|url>` mints the endpoint scope** instead of refusing "no program matches", and a typed
+  `mission <host|url> [goal]` (without the slash) runs the same bounded mission as `/mission` and
+  `gnoc mission <url>`, so a hunt or mission on a domain creates its own `SCOPE.txt`.
+- The endpoint prompt, summary, `PROGRAM.md` and `SCOPE.txt` say subdomains are added by recon or a probe;
+  the prompt tells the model not to report a subdomain as a "scope issue" and not to ask the user to edit
+  `SCOPE.txt`.
+- Tests: `scripts/test_gnoc_scope_smooth_20261216.py`.
+
+### The approval question, endpoint payability, and a fresh hunt index
+
+- **"Do I have to approve each step?" is answered.** Every system prompt now says what asks (writes and edits,
+  non-read-only shell, non-GET HTTP, scans, desktop control, commits/pushes, gnoc control) and what does not
+  (reads, searches, in-scope GET/HEAD/OPTIONS probes, recon without a crawl, js_mine, host_sweep, fingerprint),
+  that `/auto` approves writes, shell and non-GET HTTP for the session and `/redteam` runs with approvals off,
+  and not to end a routine plan with "say the word" as if each step needed a yes. The startup line says
+  `auto-approve off (reads run; writes/shell/non-GET ask)`; an endpoint hunt's summary, a typed hunt order and
+  `/hunt` print the same one-line answer.
+- **An endpoint hunt no longer reports "0 bounty rows".** It has no bug bounty program behind it, so
+  `hunt_brief` / `pay_check` now say payability and filing do not apply instead of counting scope rows and
+  telling the model to verify a reward table; `pay_check` makes no platform lookup for one. The endpoint prompt
+  also says not to call `pay_check` or `build_report`, and never to tell the person to edit `SCOPE.txt`
+  (a new host gets its own order; recon adds the subdomains of this host itself).
+- **A workspace with no hunt index no longer advertises `hunt_search`.** The prompt names `past hunts via
+  hunt_search` only when `.hunt-index/hunts.db` exists; otherwise it says there is no index yet, and a fresh
+  install's empty answer is normal (the tool already said so; the prompt did not).
+- README: what approvals mean in a chat, and `/auto` in the command table.
+- Tests: `scripts/test_gnoc_ux_20261216.py`.
+
 ### Security: the internal-IP floor and hostile samples
 
 - **Obfuscated loopback spellings closed across every gate.** `ipaddress.ip_address` rejects the numeric

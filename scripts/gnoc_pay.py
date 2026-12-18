@@ -520,10 +520,30 @@ def filing_gate(program, offline=False, title=None):
 
 # ---------------------------------------------------------------- the one-paragraph answer
 
+# An endpoint hunt (gnoc_endpoint) is the operator's own authorization for one host, not a platform program: it
+# has no scopes_raw.json and no bounty tag, so counting rows said "0 bounty row(s) ... verify the reward table"
+# and a customer's lead then called pay_check a prerequisite for hunting it (2026-12-16).
+ENDPOINT_PAY_NOTE = (
+    "PAYABILITY: not applicable - this is an endpoint hunt, not a bug bounty program. There is no bounty row to "
+    "check and nothing is filed; a confirmed finding is written up for the operator by hand.\n"
+    "FILING: not applicable - do not call pay_check or build_report for it.")
+
+
+def is_endpoint(program):
+    """True when this handle is an endpoint hunt (or an endpoint-derived program) rather than an intaken program."""
+    try:
+        import gnoc_endpoint
+        return gnoc_endpoint.is_profile(program, WS)
+    except Exception:  # noqa: BLE001 - the endpoint module is optional, and a pay answer must never crash
+        return False
+
+
 def summary(program, offline=False):
     """What set_program / hunt_brief print: the money shape of the scope and whether we can file at all."""
     if not _ok_program(program):
         return ""
+    if is_endpoint(program):
+        return ENDPOINT_PAY_NOTE
     any_b, b, nb, ds = program_pays(program)
     rows = scope_rows(program)
     if not rows:

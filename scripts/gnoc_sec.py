@@ -230,10 +230,17 @@ def recon(program, gate, domain, crawl=None, rps=5, timeout=900, ct=None, adopt=
 _STATIC = re.compile(r"\.(?:js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot)$", re.I)
 
 
-def js_mine(url, scope_file, min_gap=0.0):
-    """min_gap: seconds between two fetches (the program's rate, 1/rps)."""
+def js_mine(url, scope_file, min_gap=0.0, adopt=None):
+    """min_gap: seconds between two fetches (the program's rate, 1/rps).
+
+    adopt(host) -> bool lets the endpoint engagement add a same-site subdomain its page loads its scripts
+    from (static.<host>): True means it is now in SCOPE.txt, so the bundle is fetched.
+    """
     from bbtools import lib_jsintel
-    d = lib_jsintel.jsintel(url, scope_file, min_gap=min_gap)
+    if adopt is None:
+        d = lib_jsintel.jsintel(url, scope_file, min_gap=min_gap)
+    else:
+        d = lib_jsintel.jsintel(url, scope_file, min_gap=min_gap, adopt=adopt)
     # the routes first, the script and asset names after: 40 rows of "/admin-x.js" hid every API route (2026-12-14)
     d["endpoints"] = sorted(d.get("endpoints") or [], key=lambda r: bool(_STATIC.search(
         str(r.get("endpoint") or "").split("?", 1)[0])))

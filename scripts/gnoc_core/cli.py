@@ -66,7 +66,8 @@ AGENT_HELP = """  just talk: ask questions, tell it to hunt a program, read a re
 dashboard; retest/retests schedule and close re-tests; rules lists the operator approval rules; export writes the self-contained
                            visual cockpit page and opens it; draft <finding_id> assembles a REPORT-FORMAT
                            report draft from a confirmed finding (files nothing)
-  /approvals [state]       the intercept approval queue: calls that needed your yes but had no prompt
+  /approvals [state|on|off]  the intercept approval queue: calls that needed your yes but had no prompt;
+                           on|off switches approval prompts for this session (off = /auto on)
   /approve <id> [reason]   approve one queued call (single use; the model must retry the exact call)
   /deny <id> [reason]      deny one queued call
   /gpu1 <request>          ask the worker model on the second GPU directly (it answers, no tools); typed WHILE
@@ -527,6 +528,26 @@ def endpoint_hunt_request(line):
             "auto": gnoc_endpoint.asks_auto(text), "bare": bare}
 
 
+def mission_endpoint_request(line):
+    """CHAT-INPUT: "mission <url|host> [goal]" typed at the prompt is the same bounded /mission run.
+
+    Returns the argument mission_cmd takes (without the "mission" word), or None. The endpoint scope is
+    minted by mission_cmd, so a mission on a domain/endpoint never needs an edited SCOPE.txt first.
+    """
+    import gnoc_endpoint
+    text = str(line or "").strip()
+    if not text or text.startswith("/"):
+        return None
+    m = re.match(r"(?i)^\s*(?:please\s+)?(?:mission|mis)\s+(.+)$", text)
+    if not m:
+        return None
+    rest = m.group(1).strip()
+    probe = rest[5:].strip() if rest.lower().startswith("deep ") else rest
+    if not probe or not (gnoc_endpoint.bare_target(probe) or gnoc_endpoint.is_hunt_order("hunt " + probe)):
+        return None
+    return rest
+
+
 def endpoint_then_hunt(agent, req):
     """Mint the scope for the endpoint(s) their line named, make it active, then hunt or take the turn.
 
@@ -570,6 +591,9 @@ def endpoint_then_hunt(agent, req):
                      f"{got.get('seed')}"), indent=4))
     if len(made) > 1:
         say(dim("  other endpoints on this line: " + ", ".join(f"program={g['program']}" for g in made[1:])))
+    if not req.get("auto") and not agent.s.get("auto"):
+        # the customer's question ("do i have to approve each step?"): name what asks before the hunt starts
+        say(hang(dim("  approvals: " + gnoc_endpoint.APPROVAL_HINT), indent=4))
     if req.get("auto"):
         # "hunt https://x on auto": the same switch /auto on flips, said out loud
         agent.s["auto"] = True
@@ -1139,6 +1163,9 @@ def handle_line(agent, line, legacy=None):
     # an endpoint HE names in an order ("hunt https://host/path", a pasted raw request): spotted on
     # the line as typed, before @-mentions append a file's content to it
     ep_req = None if line.startswith("/") or ws_req or intake_req else endpoint_hunt_request(line)
+    # "mission <url|host> [goal]" typed at the prompt mints the endpoint scope and runs the bounded mission
+    mission_req = (None if line.startswith("/") or ws_req or intake_req or ep_req
+                   else mission_endpoint_request(line))
     # @-mentions attach file content to GreyNOC's own message; slash commands never get expanded.
     if not line.startswith("/"):
         line = expand_mentions(line)
@@ -1168,6 +1195,10 @@ def handle_line(agent, line, legacy=None):
         # CHAT-INPUT HUNTING: the endpoint he named becomes an exact-host scope, then the line
         # either starts the continuous hunt ("hunt <url>") or takes a normal turn with it.
         endpoint_then_hunt(agent, ep_req)
+    elif mission_req:
+        # "mission <url|host> [goal]": the same bounded run as /mission <url>, scope minted in code
+        from .commands import mission_cmd
+        mission_cmd(agent, mission_req)
     elif auto_hunt_request(line):
         prog, goal = auto_hunt_request(line)
         agent.hunt(prog or agent.ctx.program, goal)
@@ -1322,6 +1353,10 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                 # CHAT-INPUT HUNTING, one-shot: "gnoc chat -x \"hunt https://host/path\"" mints that
                 # endpoint's scope and works it - no program intake required.
                 endpoint_then_hunt(agent, endpoint_hunt_request(one_shot))
+            elif mission_endpoint_request(one_shot):
+                # one-shot "mission <url|host> [goal]": mint the endpoint scope and run the bounded mission
+                from .commands import mission_cmd
+                mission_cmd(agent, mission_endpoint_request(one_shot))
             elif auto_hunt_request(one_shot):
                 prog, goal = auto_hunt_request(one_shot)
                 agent.hunt(prog or agent.ctx.program, goal)
@@ -1410,7 +1445,9 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
     # every banner row goes through hang(): at 80 columns these two folded at column 0 (2026-10-24)
     say(hang(dim(f"  dir {_rel_home(root())}  ·  "
                  + (f"program {agent.ctx.program}  ·  " if agent.ctx.program else "") + f"effort {EFFORT[0]}  ·  "
-                 f"auto-approve {'ON' if agent.ctx.auto else 'off'}  ·  /help  ·  q to leave"), indent=4))
+                 # "off" alone read as "every step asks"; say what actually asks (a customer, 2026-12-16)
+                 f"auto-approve {'ON (writes/shell/non-GET run)' if agent.ctx.auto else 'off (reads run; writes/shell/non-GET ask)'}"
+                 "  ·  /help  ·  q to leave"), indent=4))
     if agent.ctx.program:
         say(hang(dim(f"  program {agent.ctx.program}: {program_origin(agent)}"), indent=4))
     collab_now = agent.s.get("collab") or {}

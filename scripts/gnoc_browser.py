@@ -239,14 +239,25 @@ PM_HOOK = """(() => { window.__gnoc_pm = []; addEventListener('message', e => { 
 def _in_scope(program):
     from bbtools import lib_scope
 
-    def f(url):
+    def f(url, adopt=False):
         host = _urlparse.urlsplit(url).hostname or ""
         if not host:
             return False
         try:
-            return bool(lib_scope.program_allows(host, program)[0])
+            if lib_scope.program_allows(host, program, _WS)[0]:
+                return True
+            if adopt:
+                # A main-frame navigation (the address or a redirect it lands on) may be a subdomain of
+                # an endpoint engagement's host: adopt it with the same floor/DNS/site check as recon
+                # instead of blocking an obvious www./api. host. Subresources are never adopted here.
+                import gnoc_endpoint
+                if gnoc_endpoint.adopts_subdomains(program, _WS):
+                    got = gnoc_endpoint.adopt_probe_host(program, host, _WS)
+                    if got.get("added"):
+                        return bool(lib_scope.program_allows(host, program, _WS)[0])
         except Exception:
             return False
+        return False
     return f
 
 
@@ -282,7 +293,7 @@ def visit(program, url, js=None, wait_ms=3000, identity_headers=None, selector=N
     from bbtools import lib_browser
     in_scope = _in_scope(program)
     leg_ok = _leg_check(program, leg)
-    if not (in_scope(url) or leg_ok(url)):
+    if not (in_scope(url, adopt=True) or leg_ok(url)):
         return {"error": f"OUT_OF_SCOPE {url}: the browser only opens hosts in {program}'s scope"
                          + (f" or an exact host of leg {leg}" if leg else "")}
     ident = dict(identity_headers or {})
@@ -305,9 +316,10 @@ def visit(program, url, js=None, wait_ms=3000, identity_headers=None, selector=N
 
         def route(r):
             req = r.request
-            here = in_scope(req.url)
+            main_nav = req.is_navigation_request() and req.frame == page.main_frame
+            here = in_scope(req.url, adopt=main_nav)
             leg_here = bool(leg) and leg_ok(req.url, req.method)
-            if req.is_navigation_request() and req.frame == page.main_frame and not (here or leg_here):
+            if main_nav and not (here or leg_here):
                 res["blocked_navigations"].append(req.url[:200])
                 return r.abort()
             if leg and not (here or leg_here):
