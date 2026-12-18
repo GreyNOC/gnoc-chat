@@ -1034,7 +1034,12 @@ def _pull_url(url, progress):
     label = os.path.basename(urllib.parse.urlsplit(url).path) or "model.gguf"
     tmp = os.path.join(BLOBS, "incoming-" + hashlib.sha256(url.encode()).hexdigest()[:24])
     sha = fetch(url, tmp, 0, None, progress, label)
-    gguf_meta(tmp, limit=1)        # refuse a page or an archive before it is filed as a model
+    try:
+        gguf_meta(tmp, limit=1)    # refuse a page or an archive before it is filed as a model
+    except (ValueError, OSError):
+        with contextlib.suppress(OSError):
+            os.remove(tmp)         # a retry of the URL must download again, not reuse the bad file
+        raise
     os.replace(tmp, blob_path(_rel(sha)))
     return Pulled(url, _rel(sha), None, {}, sha)
 
@@ -1714,7 +1719,7 @@ def _unpack(arc, dest, label):
 def install(variant=None, tag=None, progress=None):
     """Download a llama.cpp release build into GNOC_ENGINE_HOME and make it the one the engine runs."""
     variant = variant or pick_variant()
-    if not re.match(r"^(ubuntu|win|macos|linux)", variant):
+    if not re.match(r"^(ubuntu|win|macos|linux|android)", variant):
         variant = ("win-" if os.name == "nt" else "ubuntu-") + variant + ("-x64" if not variant.endswith("64") else "")
     rels = _releases(tag)
     rel, asset = _find_build(rels, variant)
@@ -1756,6 +1761,11 @@ def install(variant=None, tag=None, progress=None):
     return {"server": exe, "tag": tag, "variant": variant}
 
 
+def _build_tag_number(tag):
+    m = re.fullmatch(r"b(\d+)", str(tag or "").strip())
+    return int(m.group(1)) if m else None
+
+
 def update(progress=None):
     """Install the newest llama.cpp build when it is newer than the one in use, and remove the older ones.
     Returns {'tag', 'was', 'changed'}."""
@@ -1765,8 +1775,14 @@ def update(progress=None):
     if not rel:
         raise EngineError(f"no llama.cpp build for {variant} in the newest releases", 404)
     newest = rel["tag_name"]
-    if newest == cur.get("tag") and server_path():
-        return {"tag": newest, "was": newest, "changed": False}
+    current = str(cur.get("tag") or "")
+    if server_path():
+        if newest == current:
+            return {"tag": newest, "was": newest, "changed": False}
+        have, want = _build_tag_number(current), _build_tag_number(newest)
+        if have is not None and want is not None and want <= have:
+            # an install --tag newer than the latest release list: never downgrade it
+            return {"tag": current, "was": current, "changed": False}
     install(variant, newest, progress)
     root = os.path.join(HOME, "llama.cpp")
     for d in os.listdir(root):
@@ -3217,7 +3233,9 @@ class Handler(BaseHTTPRequestHandler):
         """The loaded model for this request: taken with the request's window and keep_alive, given back when the
         answer is complete (or the caller is gone)."""
         ka = body.get("keep_alive")
-        r = POOL.take(name, (body.get("options") or {}).get("num_ctx"), ka, embed=embed)
+        opts = body.get("options")
+        num_ctx = opts.get("num_ctx") if isinstance(opts, dict) else None
+        r = POOL.take(name, num_ctx, ka, embed=embed)
         try:
             yield r
         finally:
@@ -3346,7 +3364,12 @@ class Handler(BaseHTTPRequestHandler):
         if body.get("stream") is False:
             last = {}
             for it in items():
-                last = it
+                if it.get("status") == "success" and last:
+                    # keep the last row's payload (result, image, counts): folding the terminal success row
+                    # over it used to drop a repair result or the picture from a stream:false call
+                    last = dict(last, status="success")
+                else:
+                    last = it
             status = last.pop("_status", 200) if "error" in last else 200
             return self._send(last, status)
         try:
@@ -3409,15 +3432,18 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b"{}"
         try:
-            name = json.loads(raw).get("model") or ""
+            body = json.loads(raw)
+            if not isinstance(body, dict):
+                raise AttributeError("not an object")
+            name = body.get("model") or ""
         except (ValueError, AttributeError):
             raise EngineError("invalid JSON body", 400)
         man = need(name)
-        path = urllib.parse.urlsplit(self.path).path
+        path = urllib.parse.urlsplit(self.path).path.rstrip("/") or "/"
         vectors = path.endswith("/embeddings")
         if is_embedder(man) and not vectors:
             self._refuse_embedder(man, "", "chat")
-        with self._runner({}, name, embed=vectors) as r:
+        with self._runner(body, name, embed=vectors) as r:
             c = r.conn(timeout=1800)
             try:
                 try:
@@ -3524,8 +3550,17 @@ def api(host, path, body=None, method=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(f"http://{host}{path}", data, _client_headers(),
                                  method=method or ("POST" if data is not None else "GET"))
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode() or "{}")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode() or "{}")
+    except urllib.error.HTTPError as e:
+        with e:
+            raw = e.read().decode(errors="replace")
+        raise EngineError(_error_text(raw)[:400] or f"HTTP {e.code}", e.code)
+    except (urllib.error.URLError, OSError) as e:
+        raise EngineError(f"the model server at {host} did not answer: {getattr(e, 'reason', e)}", 502)
+    except ValueError as e:
+        raise EngineError(f"the model server at {host} sent an unreadable answer: {e}", 502)
 
 
 def who(host, timeout=2):
@@ -4024,8 +4059,18 @@ def _cmd_files(rest, opt):
 
 def _cmd_pull(rest, opt):
     name, ctx = opt("--as"), opt("--ctx")
+    if not rest:
+        print(_say("usage: gnoc engine pull <source> [--as NAME] [--ctx N]"))
+        return 2
+    params = None
+    if ctx:
+        try:
+            params = {"num_ctx": int(ctx)}
+        except (TypeError, ValueError):
+            print(_say("--ctx needs a number of tokens (for example 32768)"), file=sys.stderr)
+            return 2
     state = {}
-    m = pull(rest[0], name, {"num_ctx": int(ctx)} if ctx else None, lambda r: _bar(r, state))
+    m = pull(rest[0], name, params, lambda r: _bar(r, state))
     if sys.stdout.isatty():
         sys.stdout.write("\r\x1b[2K")
     info = m["info"]
@@ -4485,9 +4530,10 @@ def _cmd_image(rest, opt):
     prompt = " ".join(x for i, x in enumerate(rest or []) if not x.startswith("-") and (i == 0 or rest[i - 1] not in valued))
     out = opt("-o") or opt("--output") or os.path.join(os.getcwd(), "gnoc-image-%d.png" % int(time.time()))
     w = h = None
-    if opt("--size") and "x" in opt("--size"):
-        w, h = opt("--size").lower().split("x", 1)
-    model, quality = opt("--model"), opt("--quality")   # opt() takes the flag out: read each once
+    size = opt("--size")                                  # opt() takes the flag out: read each once
+    if size and "x" in size.lower():
+        w, h = size.lower().split("x", 1)
+    model, quality = opt("--model"), opt("--quality")
     body = {"prompt": prompt, "model": model, "width": w, "height": h, "quality": quality, "stream": True}
     import base64
     if running():

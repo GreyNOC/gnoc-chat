@@ -119,9 +119,6 @@ class DownloadProgress(unittest.TestCase):
         say("")
         self.assertEqual(out, ["  pulling a: 1% of 6.9 GB", "  pulling a: 40% of 6.9 GB", "  drawing 1024x1024"])
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class DeadRunnerIsReleased(unittest.TestCase):
     """A crashed desktop runner holds its VRAM until it is unloaded by name, and that outlives the
@@ -155,3 +152,7 @@ class DeadRunnerIsReleased(unittest.TestCase):
         I._req = lambda *a, **k: (_ for _ in ()).throw(OSError("tunnel down"))
         self.G.mark_broken("big", "desktop", "CUDA error")
         self.assertTrue(self.G.is_broken("big", "desktop"))
+
+
+if __name__ == "__main__":
+    unittest.main()

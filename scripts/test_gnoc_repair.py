@@ -243,6 +243,17 @@ class OverHttp(Broken):
         self.assertEqual(E.remote_check(self.at), [])
         self.assertTrue(any(r.get("status") == "repaired" for r in seen))
 
+    def test_a_stream_false_repair_answers_with_its_result(self):
+        os.remove(self.blob)
+        req = urllib.request.Request(f"http://{self.at}/api/gnoc/repair",
+                                     json.dumps({"model": "mine", "stream": False}).encode(),
+                                     {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            got = json.loads(r.read())
+        self.assertEqual(got.get("status"), "success")
+        self.assertTrue(got.get("result", {}).get("repaired"))
+        self.assertEqual(E.remote_check(self.at), [])
+
     def test_a_repair_that_fails_is_an_engine_error_with_the_reason(self):
         os.remove(self.blob)
         os.remove(self.src)

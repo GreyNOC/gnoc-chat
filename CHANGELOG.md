@@ -5,6 +5,19 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### The gnoc engine QA/QC
+
+- **Engine defects fixed.** The `/v1/embeddings/` and `/v1/chat/completions/` routes accept a
+  trailing slash (and pass the request's `keep_alive`/`options.num_ctx`); a `stream:false` repair or image
+  response keeps its `result`/`image`; a direct-URL pull that served a non-GGUF page is fetched again on retry;
+  the Android/Termux llama.cpp build keeps its `android-arm64` variant; `gnoc engine image --size WxH` works;
+  `gnoc engine unload` and `pull` errors print cleanly; `gnoc engine update` never downgrades a newer `--tag`;
+  the engine README's `GNOC_ENGINE_CTX` default says 32768.
+- The engine, drive and image test files keep `unittest.main()` last, so direct script runs (the QA/QC battery)
+  collect every test class.
+- Tests: `scripts/test_gnoc_engine.py`, `scripts/test_gnoc_repair.py`, `scripts/test_gnoc_drive_20261120.py`,
+  `scripts/test_gnoc_image.py`, `scripts/test_gnoc_phase9_termux.py`.
+
 ### `/approvals off` switches approval prompts off
 
 - **`/approvals off` and `/approvals on` work.** `off` is the same session switch as `/auto on` (writes, shell

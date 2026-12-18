@@ -4875,10 +4875,6 @@ class GnocOwnFeatures20261123(unittest.TestCase):
         self.assertIn("gnoc_modes.gnoc_howto(own_text)", inspect.getsource(sys.modules["gnoc_core.agent"].Agent._turn))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DefenseBatch11_20261123(unittest.TestCase):
     def test_scoped_auto_defense_gets_the_exact_switches(self):
         """"turn on auto defense but only for blocking ssh brute force" became a defend call, a false
@@ -6790,3 +6786,9 @@ class AChatTableIsAnsweredNotFiled20261210(unittest.TestCase):
                   "write a table of contents into docs/index.md", "add a table to the README listing the commands",
                   "write the table schema migration for users", "create a users table with an email column"):
             self.assertTrue(G.is_action_request(t), t)
+
+
+# THE RUNNER GOES LAST: a unittest.main() above test classes is skipped by direct script runs
+# (gnoc-qaqc.py runs each test file as a script) and those classes never run.
+if __name__ == "__main__":
+    unittest.main()

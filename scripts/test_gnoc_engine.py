@@ -469,6 +469,17 @@ class Downloading(Store):
         self.assertEqual(m["name"], "f")
         self.assertEqual(m["blob"], hashlib.sha256(_Files.data).hexdigest())
 
+    def test_a_url_that_served_a_web_page_can_be_pulled_again_when_it_is_fixed(self):
+        _Files.data = b"<html>not a model</html>"
+        with self.assertRaises(E.EngineError) as c:
+            E.pull(self.url)
+        self.assertIn("not a GGUF", str(c.exception))
+        _Files.data = gguf_bytes()
+        _Files.ranges.clear()
+        m = E.pull(self.url)
+        self.assertEqual(m["name"], "f")
+        self.assertEqual(_Files.ranges, [None])      # back to the server; the bad file was not reused
+
     def test_the_token_never_follows_a_redirect_to_another_host(self):
         req = urllib.request.Request("https://huggingface.co/o/r/resolve/main/x.gguf",
                                      headers={"Authorization": "Bearer hf_secret", "User-Agent": "t"})
@@ -544,6 +555,43 @@ class InstallingLlamaCpp(Store):
             self.assertFalse(os.path.exists(old))
             self.assertEqual(os.listdir(os.path.join(E.HOME, "llama.cpp")), ["b10-ubuntu-vulkan-x64"])
             self.assertEqual(E.update(), {"tag": "b10", "was": "b10", "changed": False})
+
+    def test_android_keeps_its_android_build_name(self):
+        rel = {"tag_name": "b1", "assets": [
+            {"name": "llama-b1-bin-android-arm64.tar.gz", "browser_download_url": "u1", "size": 1}]}
+        fetched = []
+
+        def fetch(url, arc, size, sha, progress, label):
+            fetched.append(url)
+            os.makedirs(os.path.dirname(arc), exist_ok=True)
+            open(arc, "w").close()
+
+        def unpack(arc, dest, label):
+            os.makedirs(dest, exist_ok=True)
+            open(os.path.join(dest, "llama-server"), "w").close()
+
+        with mock.patch.object(E, "_releases", return_value=[rel]), \
+                mock.patch.object(E, "fetch", side_effect=fetch), \
+                mock.patch.object(E, "_unpack", side_effect=unpack), \
+                mock.patch.object(E, "pick_variant", return_value="android-arm64"), \
+                mock.patch.object(E, "_exe", return_value="llama-server"), mock.patch.dict(os.environ):
+            os.environ.pop("GNOC_LLAMA_SERVER", None)
+            got = E.install()
+        self.assertEqual(got["variant"], "android-arm64")
+        self.assertEqual(fetched, ["u1"])
+
+    def test_update_does_not_downgrade_a_newer_build_already_installed(self):
+        got, _seen = self.install([("llama-b9/llama-server", b"#!/bin/sh\n")])
+        info = E.build_info()
+        info["tag"] = "b11"
+        E._write_json(os.path.join(E.HOME, "current.json"), info)
+        older = [{"tag_name": "b10", "assets": [{"name": "llama-b10-bin-ubuntu-vulkan-x64.tar.gz"}]}]
+        with mock.patch.object(E, "_json", return_value=older), \
+                mock.patch.object(E, "install", side_effect=AssertionError("downgraded")), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("GNOC_LLAMA_SERVER", None)
+            self.assertEqual(E.update(), {"tag": "b11", "was": "b11", "changed": False})
+        self.assertTrue(os.path.isfile(got["server"]))
 
     def test_an_unknown_variant_lists_the_real_ones(self):
         with self.assertRaises(E.EngineError) as c:
@@ -766,6 +814,16 @@ class TheApi(ApiCase):
         self.assertEqual((st, rows[0]["choices"][0]["message"]["content"]), (200, "plain"))
         self.assertEqual(self.sent()[-1]["path"], "/v1/chat/completions")
         self.assertEqual(self.call("/v1/models")[1][0]["data"][0]["id"], "base:latest")
+
+    def test_the_openai_endpoints_work_with_a_trailing_slash(self):
+        st, _rows = self.call("/v1/chat/completions/",
+                              {"model": "base", "messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual(st, 200)
+        self.assertEqual(self.sent()[-1]["path"], "/v1/chat/completions")
+        E.pull(self.gguf("emb.gguf", arch="nomic-bert", template="", pooling=1), name="emb")
+        st, rows = self.call("/v1/embeddings/", {"model": "emb", "input": "hey"})
+        self.assertEqual(st, 200)
+        self.assertEqual(rows[0]["data"][0]["embedding"], [0.0, 3.0, 0.5])
 
     def test_a_web_page_cannot_drive_the_engine(self):
         st, _ = self.call("/api/delete", {"model": "base"}, method="DELETE", headers={"Origin": "https://evil.example"})
@@ -1259,9 +1317,6 @@ class OverflowKvCache(unittest.TestCase):
         self.assertEqual(self.args(20 * gib, 16 * gib, "bogus"), [])
         self.assertEqual(self.args(20 * gib, 16 * gib, knows=False), [])
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class WslShare20261123(unittest.TestCase):
     """the user 2026-11-23: "it should be able to set up the desktop using the engine". In WSL's default NAT mode
@@ -1749,6 +1804,36 @@ class FasterImages20261210(unittest.TestCase):
         with mock.patch.object(E, "running", return_value=False), mock.patch.object(E, "make_image", side_effect=fake):
             E.main(["image", "a", "cat", "--model", "sdxl", "--quality", "full", "-o", out])
         self.assertEqual((seen["prompt"], seen["quality"]), ("a cat", "full"))
+
+    def test_the_cli_accepts_a_size(self):
+        seen = {}
+
+        def fake(prompt, negative, width, height, steps, seed, model, progress, quality):
+            seen.update(prompt=prompt, width=width, height=height)
+            return b"\x89PNG", {"label": "x", "width": 512, "height": 768, "seconds": 0}
+        out = os.path.join(self.tmp, "sized.png")
+        with mock.patch.object(E, "running", return_value=False), mock.patch.object(E, "make_image", side_effect=fake):
+            rc = E.main(["image", "a cat", "--size", "512x768", "-o", out])
+        self.assertEqual(rc, 0)
+        self.assertEqual((seen["prompt"], seen["width"], seen["height"]), ("a cat", "512", "768"))
+        self.assertTrue(os.path.isfile(out))
+
+
+class EngineCliErrors(unittest.TestCase):
+    def test_unload_without_a_running_engine_is_an_error_not_a_traceback(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(E, "addr", return_value=("127.0.0.1", 1)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = E.main(["unload", "x"])
+        self.assertEqual(rc, 1)
+        self.assertIn("did not answer", err.getvalue())
+
+    def test_pull_with_only_options_prints_usage_not_indexerror(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(E.main(["pull", "--as", "name"]), 2)
+            self.assertEqual(E.main(["pull", "qwen3:8b", "--ctx", "huge"]), 2)
+        self.assertIn("usage:", out.getvalue())
 
 
 class ImageClientFallback20261123(unittest.TestCase):
@@ -2311,3 +2396,9 @@ class NotAModel20261210(Store):
         with self.assertRaises(E.EngineError) as c:
             E.Pool._load(E.get("old-adapter"), 0, 0, False)
         self.assertIn("gnoc engine rm old-adapter:latest", str(c.exception))
+
+
+# THE RUNNER GOES LAST: a unittest.main() above test classes makes python3 test_gnoc_engine.py
+# (and gnoc-qaqc.py, which runs each file as a script) collect only the classes defined before it.
+if __name__ == "__main__":
+    unittest.main()
