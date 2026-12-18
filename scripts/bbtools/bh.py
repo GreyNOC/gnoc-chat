@@ -161,7 +161,7 @@ def req(
     # Scope gate: check before deciding routing so an OOS request never touches the network.
     if scope_file is not None:
         host = extract_host(url)
-        if not in_scope(host, scope_file):
+        if not in_scope(url, scope_file):   # URL-aware: host rows OR an explicit bucket/container/repo asset row
             raise OutOfScope(f"OUT_OF_SCOPE {host} (not in {scope_file})")
 
     # Determine routing.
@@ -213,7 +213,7 @@ def req(
 
     # Burp answers for the target when it cannot reach it: its OWN error page, status 200, saying
     # "Unknown host" / "timed out" / "connection refused". Recorded as-is that is a live 200 from a host that
-    # does not resolve - 7 of 36 hosts in one program-51 sweep read "200, title Burp Suite Community
+    # does not resolve - 7 of 36 hosts in one program-53 sweep read "200, title Burp Suite Community
     # Edition" and the lead called one of them a clear app candidate (2026-12-01). The proxy's failure is
     # not the target's response: go direct, and let a real transport error surface as one.
     if use_burp:

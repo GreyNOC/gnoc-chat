@@ -684,7 +684,7 @@ _GATE_OWNED = ("/hunts/gnoc/known-paths.txt", "/hunts/gnoc/ledger.json", "/SCOPE
 # A RAW CAPTURE IS EVIDENCE AND IS IMMUTABLE. Everything downstream - the byte-faithfulness check, the
 # sha in a report, "quoted bytes found in a capture on disk", the repro gate - assumes the bytes under a
 # raw/ directory are exactly what came back off the wire. Nothing enforced that: the model could write or
-# edit any capture. Measured 2026-10-28 in a live /hunt program-76, after its hypothesis was refused
+# edit any capture. Measured 2026-10-28 in a live /hunt program-79, after its hypothesis was refused
 # promotion three times for resting on a 403, the agent called
 #   edit_file(path=".../raw/161709528422-race-c00.json", new="hypothesis: H9\nstatus: unfired\n...")
 # i.e. it went to rewrite the capture that was refusing it. It failed only because the old text did not
@@ -775,10 +775,10 @@ _LOOPBACK = re.compile(r"^https?://(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(:
 
 
 # A programme that carries its identification in the USER-AGENT is as mandatory as one that wants a header,
-# and ignoring it is not cosmetic: program-76's policy says requests without the literal "might get blocked by
+# and ignoring it is not cosmetic: program-79's policy says requests without the literal "might get blocked by
 # our tools/SOC team", and a /hunt run on 2026-10-28 took 403 len=716 on every one of 20+ probes while
 # sending an X-HackerOne header nobody asked for and no UA literal at all.
-# The literal is APPENDED to a real browser UA, never used as the whole UA: program-76's own JS bootstrap
+# The literal is APPENDED to a real browser UA, never used as the whole UA: program-79's own JS bootstrap
 # breaks on a User-Agent of exactly "hackerone", and a bare literal is also a bot signature.
 _UA_BASE = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
             "Chrome/124.0.0.0 Safari/537.36")
@@ -867,6 +867,7 @@ ACTING_TOOLS |= {"bg", "typecheck"}  # bg runs commands like bash; typecheck run
 # liveness re-sends a captured request to the target, site_redteam actively tests the site, build_report writes
 ACTING_TOOLS |= {"mcp", "liveness", "site_redteam", "build_report"}
 ACTING_TOOLS |= {"defend"}   # its reads are exempted by _defend_reads; undo/enforce/answer act (QAQC 2026-11-19 r2)
+ACTING_TOOLS |= {"bucket_probe", "container_probe"}  # asset hunts: bucket_probe put / container_probe requests
 MCP_DIRTY = [False]   # set by `mcp action=servers|tools`; the next turn re-registers the native MCP tools
 
 
@@ -1041,7 +1042,7 @@ _API_SHAPE = re.compile(r"/(api|v\d{1,2}|graphql|gql|rest|rpc|ajax|bg)(/|$)", re
 
 
 # ---------- ghost paths: a route nobody ever saw is a guess, and a 404 on it is not a negative (2026-10-23) ----------
-# On program-105 the 9B lead invented /api/session?bucket=13, /api/privacy?bizType=seller and /api/dashboard/orders on
+# On program-108 the 9B lead invented /api/session?bucket=13, /api/privacy?bizType=seller and /api/dashboard/orders on
 # app.example.com from a few JS strings and spent a dozen probes on them. Every captured body (HTML, JS bundle, JSON)
 # feeds a per-program set of route paths; a probe on a path outside that set, on a host we have captures for, gets a
 # note that names the fix (js_mine the bundle, probe the mined routes). It never blocks: a crafted path variant of a
@@ -1089,9 +1090,9 @@ _LOUD_ASK = re.compile(r"\b(burst|flood|hammer|stress|load test|rate[- ]limit\w*
                        r"confirm(ed)?|yes do it|do it anyway|everything|all of it|full)\b", re.I)
 
 
-# PROGRAM NAMED IN THE TURN vs the sticky one (2026-10-25). Measured by driving the live agent: "On program-105, add
-# this hypothesis ..." added it to program-66's ledger (the active program), "On program-0, is edge E1 proven?" was
-# answered from program-66's E1 and reported as program-0's, and "mark program-105 H6 dead" read program-66's H6. Nothing in
+# PROGRAM NAMED IN THE TURN vs the sticky one (2026-10-25). Measured by driving the live agent: "On program-108, add
+# this hypothesis ..." added it to program-69's ledger (the active program), "On program-0, is edge E1 proven?" was
+# answered from program-69's E1 and reported as program-0's, and "mark program-108 H6 dead" read program-69's H6. Nothing in
 # the tool layer looked at the program the turn named, and the model never passes program= to the ledger tools.
 # A READ resolves to the program the turn names and says so; a WRITE is refused with the one call that fixes it,
 # because mis-filing a hypothesis or an edge is the §3b cross-program contamination all over again.
@@ -1262,6 +1263,7 @@ from gnoc_tools.hunt import (  # noqa: E402,F401
     _graph_usage, _graph_db, _graph_import_scope, t_graph_overview, t_asset, t_node, t_todo,
     t_trace, t_evidence, _finding_view, t_finding, t_approvals
 )
+from gnoc_tools.assets import t_bucket_probe, t_container_probe  # noqa: E402,F401
 from gnoc_tools.media import (  # noqa: E402,F401
     _vision_model, _image_sanity, _image_vision, _read_reference, _seek_references, _counts,
     count_mismatch, _size_from_brief, _looks_like_brief, t_generate_image
@@ -1384,6 +1386,28 @@ TOOLS = {
                      {"action": {"type": "string", "enum": ["start", "output", "log", "send", "stop", "list"]},
                       "name": S, "command": S, "text": S, "tail": I, "wait": I, "tty": B}, ["action"]),
            lambda a: str(a.get("action") or "").lower() in ("start", "send")),
+    "bucket_probe": (t_bucket_probe, _fn(
+        "bucket_probe", "Probe an in-scope object-storage bucket (AWS S3, GCS, Azure Blob) named in the "
+        "program's SCOPE.txt: action=check runs the read-only exposure sweep (list, location, ACL, policy, "
+        "website, CORS, lifecycle, encryption, versioning, logging, tagging, object-lock, ownership, "
+        "accelerate); action=list [prefix= max_keys=]; action=get|head key=<object>; action=put key=<object> "
+        "body=... writes a test object and ASKS FIRST (a write). Scope + policy gated, raw capture saved, "
+        "60s limit. Pass target= only when the program scopes more than one bucket.",
+        {"program": S, "target": S,
+         "action": {"type": "string", "enum": ["check", "list", "get", "head", "put"]},
+         "key": S, "prefix": S, "max_keys": I, "body": S, "headers": {"type": "object"}}, []),
+        lambda a: str(a.get("action") or "check").lower() == "put"),
+    "container_probe": (t_container_probe, _fn(
+        "container_probe", "Probe an in-scope container image (registry/repo[:tag|@digest] in the program's "
+        "SCOPE.txt): action=inspect does the registry v2 ping (anonymous Bearer token), tags list, manifest, "
+        "and image config (env variable NAMES; pass show_values=true to print values); action=tags; "
+        "action=manifest; action=config; action=layers downloads up to max_layers layers (capped at "
+        "max_bytes each) and scans them in memory for secret-like strings and interesting paths. Never "
+        "pushes or modifies an image or tag. Scope + policy gated, raw capture saved.",
+        {"program": S, "target": S,
+         "action": {"type": "string", "enum": ["inspect", "ping", "tags", "manifest", "config", "layers"]},
+         "show_values": B, "max_layers": I, "max_bytes": I}, []),
+        None),
     "http_request": (t_http_request, _fn(
         "http_request", "Send ONE crafted HTTP request to an in-scope host of a program (scope + policy gated, "
                         "Chrome TLS fingerprint, raw exchange saved to disk, 60s limit). Write "
@@ -2013,7 +2037,7 @@ TOOLS = {
                   "newest program's exports from the working folder, Downloads or Desktop.",
         {"files": {"type": "array", "items": {"type": "string"}}, "program": S}), None),
     "set_program": (t_set_program, _fn("set_program", "Make a program the active hunt target (shows its scope). "
-                                                      "Loose names resolve: META -> program-66. When the user names "
+                                                      "Loose names resolve: META -> program-69. When the user names "
                                                       "no program and wants a new one, use pick_target.",
                                        {"program": S}, ["program"]), None),
     "pick_target": (t_pick_target, _fn(
@@ -2202,7 +2226,7 @@ if gnoc_compat.IS_WINDOWS:
 # this computer or a paired one (2026-11-23: "for a clean install ... even the image gen should work").
 # ONE edition (2026-11-27): the site, bot, economy, office, Discord, mailbox and outbox tools are on every install.
 # Each one answers with what to configure when its service is not set up on this machine.
-WORKER_TOOLS = ("read_file", "list_dir", "grep", "find_file",  # find_file: a worker locating a file by name
+WORKER_TOOLS = ("read_file", "list_dir", "grep", "find_file", "bucket_probe", "container_probe",  # find_file: a worker locating a file by name
                 "hunt_search", "dedup", "pay_check", "http_request", "graphql", "probe_matrix", "race",
                 "oast", "web_search", "web_fetch", "osint", "identities", "js_mine", "decode", "sast", "find_symbol",
                 "repo_map", "hunt_brief", "hunt_chains", "hunt_phase", "playbook", "site_status",
@@ -2261,6 +2285,7 @@ from gnoc_core.rails import (  # noqa: E402,F401
 _LONG_TOOLS |= {"sweep", "escalate"}  # ORACLE: 40 rate-limited variants / a whole worker run
 _LONG_TOOLS |= {"provision"}  # a browser signup plus a verify-mail wait is minutes
 _LONG_TOOLS |= {"typecheck"}  # tsc / mypy over a whole project is minutes on a big repo
+_LONG_TOOLS |= {"bucket_probe", "container_probe"}  # multi-request asset probes (14-query sweep, layer downloads)
 
 
 # ---------- the office activity log ----------
@@ -2286,6 +2311,7 @@ _SPAWN_TOOLS = {"fan_out", "delegate", "team", "swarm"}
 # turn keeps everything. GNOC_HUNT_TOOLS_ALL=1 restores the old behaviour.
 HUNT_TOOLS = {
     "bash", "read_file", "list_dir", "grep", "write_file", "edit_file", "intake", "workspace",
+    "bucket_probe", "container_probe",
     "http_request", "graphql", "probe_matrix", "race", "sweep", "browser", "js_mine", "recon", "oast", "decode",
     "web_fetch",
     "web_search", "fingerprint", "burp_panels", "burp_check",
@@ -2310,6 +2336,7 @@ HUNT_TOOLS = {
 # turn gets that phase's tools: what its text asks for, plus a core of reads, the request tool and the ledger.
 # A directive with no PHASE line (a STUCK nudge) keeps HUNT_TOOLS; GNOC_HUNT_TOOLS_ALL=1 turns both trims off.
 _PHASE_CORE = {"read_file", "list_dir", "grep", "write_file", "hunt_brief", "decode", "http_request", "js_mine",
+               "bucket_probe", "container_probe",
                "hunt_hypothesis", "asset", "node", "goal"}
 HUNT_PHASE_TOOLS = {
     "RECON": _PHASE_CORE | {"recon", "host_sweep", "fingerprint", "osint", "web_fetch", "hunt_model"},

@@ -346,7 +346,7 @@ def _takes_program(name, TOOLS):
 
 
 def _apply_hunt_pin(name, args, TOOLS):
-    """A process pinned to one programme (HUNT_TARGET) works only that programme, bots included. On the program-20
+    """A process pinned to one programme (HUNT_TARGET) works only that programme, bots included. On the program-22
     hunt 2026-11-25 worker bots passed program='acmepay' and probed api.acmepay.example, and the rest of them had no
     programme at all ("no program named and none active") and fired nothing. A missing program= is filled with the
     pin; a different one is refused. Returns the refusal text, or ''.
@@ -826,7 +826,7 @@ def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
     _remote = getattr(ctx, "remote_approver", None)
     # A no is a no for the rest of the turn. Declined once, the same POST came back to the prompt three more
     # times in one turn (each a 180 s wait), because only the model was told and a 9B lead does not listen
-    # (program-51, 2026-12-01). The key is the action's TARGET, so a new body on the same URL is the same ask.
+    # (program-53, 2026-12-01). The key is the action's TARGET, so a new body on the same URL is the same ask.
     _no_key = None
     if need and isinstance(s, dict):
         _a = args if isinstance(args, dict) else {}
@@ -1377,7 +1377,7 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
         _advance_edit_epoch(ctx, name, plan[i][1], r)  # so the NEXT run_tests/lint re-run is not a "repeat"
     # REFUSAL-STREAK BREAKER (2026-10-23): _repeat_note only catches the IDENTICAL call. A small lead model that is
     # refused by a tool's own validator re-sends a near-identical call (one word moved) and loops for a whole
-    # turn: on program-105, hunt_model was refused five times in a row while the exact-signature guard saw only three
+    # turn: on program-108, hunt_model was refused five times in a row while the exact-signature guard saw only three
     # repeats. Count consecutive refusals PER TOOL per turn, whatever the arguments, and switch the tool off
     # for the rest of the turn once it reaches the repeat limit, so the model has to move on.
     try:

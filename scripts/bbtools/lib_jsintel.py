@@ -154,7 +154,7 @@ def _extract_js_urls(html: str, base_url: str, limit: int = 40) -> list[str]:
 
 
 def asset_hosts(scope_file: str) -> set[str]:
-    """Hosts listed in ASSET-HOSTS.txt beside SCOPE.txt: the program's own static CDN (program-105: static.kwcdn.com,
+    """Hosts listed in ASSET-HOSTS.txt beside SCOPE.txt: the program's own static CDN (program-108: static.kwcdn.com,
     bstatic.kwcdn.com). A bundle referenced by an in-scope page may be READ (GET, .js only) from one of them; the
     file is the operator's switch, no code adds to it."""
     try:

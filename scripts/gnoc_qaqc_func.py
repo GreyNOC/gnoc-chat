@@ -354,6 +354,45 @@ def _cases(G, scratch, prog):
     add("swarm", lambda: f.t_swarm(ctx, action="nonsense"), "refuse", "off-enum action")
     add("swarm", lambda: f.t_swarm(ctx, action="status", sid="sw-no-such-id"), "refuse", "unknown swarm id")
     add("swarm", lambda: f.t_swarm(ctx, action="run", sid="sw-no-such-id"), "refuse", "unknown swarm id")
+    # ---- asset hunts (2026-12-18): bucket_probe and container_probe, mocked at the network edge.
+    # A temporary workspace holds the asset scope; _program_gate/_send are mocked so nothing leaves the box.
+    from unittest import mock as _mock
+    import gnoc_tools.net as _TN
+
+    def _asset_probe_call(scope_text, invoke):
+        root = os.path.realpath(tempfile.mkdtemp(dir=scratch, prefix="qaqc-asset-"))
+        os.makedirs(os.path.join(root, "targets", "program-56"), exist_ok=True)
+        with open(os.path.join(root, "targets", "program-56", "SCOPE.txt"), "w", encoding="utf-8") as fh:
+            fh.write(scope_text)
+        saved = G.STATE.ws
+        pol = {"network_ok": True, "status": "OK", "rate": 1000.0, "evidence": "", "header": []}
+
+        def _ok_send(program, pol_, url, method="GET", headers=None, body=None, **kw):
+            return ({"status": 200, "len": 2, "body": "{}", "headers": {}, "via_used": "direct"},
+                    "raw/qaqc.json")
+
+        try:
+            G.STATE.ws = root
+            with _mock.patch.object(_TN, "_program_gate", return_value=(pol, None)), \
+                    _mock.patch.object(_TN, "_send", side_effect=_ok_send):
+                return invoke(G.Ctx({"program": "program-56"}))
+        finally:
+            G.STATE.ws = saved
+
+    _bscope = "BUCKET s3://qaqc-bucket-demo\n=qaqc-bucket-demo.s3.amazonaws.com\n"
+    _cscope = "CONTAINER ghcr.io/demo-org/demo-app:1.2\n"
+    add("bucket_probe", lambda: f.t_bucket_probe(nctx, action="check"), "refuse", "no active program")
+    add("bucket_probe", lambda: _asset_probe_call(
+        _bscope, lambda c: f.t_bucket_probe(c, action="check")), "ok", "mocked exposure sweep")
+    add("bucket_probe", lambda: _asset_probe_call(
+        _bscope, lambda c: f.t_bucket_probe(c, target="other-bucket", action="check")), "refuse",
+        "out-of-scope bucket")
+    add("container_probe", lambda: f.t_container_probe(nctx, action="ping"), "refuse", "no active program")
+    add("container_probe", lambda: _asset_probe_call(
+        _cscope, lambda c: f.t_container_probe(c, action="ping")), "ok", "mocked registry ping")
+    add("container_probe", lambda: _asset_probe_call(
+        _cscope, lambda c: f.t_container_probe(c, target="ghcr.io/demo-org/other:1", action="ping")),
+        "refuse", "out-of-scope image")
     return C
 
 

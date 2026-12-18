@@ -5,6 +5,39 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Asset hunts: buckets, container images, repos, apps, IPs/CIDRs
+
+- **`/endpoint`, `/hunt`, `/redteam`, `/mission`, `gnoc endpoint add`, `gnoc chat --endpoint` and a typed
+  `hunt <target>` accept non-host assets.** Buckets (`s3://bucket`, a bucket URL, `gs://bucket`,
+  `az://account/container`), container images (`ghcr.io/org/app:tag`, `docker://...`, ECR/GCR/Quay/ACR/GitLab),
+  source repos (`https://github.com/org/repo`, `repo:<host>/<path>`), app packages (`app:<id>`, `android:`,
+  `ios:`), public IPs/CIDRs (`ip:`, `cidr:`) and named assets (`asset:<name>`) mint a scope the same way an
+  endpoint does: one asset, a typed `SCOPE.txt` row, a stable `endpoint-<asset>` handle, no subdomain adoption.
+  Two spellings of one bucket (s3://b and https://b.s3.us-east-1.amazonaws.com) refresh one engagement; two
+  repos on ghcr.io get two handles.
+- **The third-party floor no longer blocks an explicitly scoped asset.** `lib_scope.parse_scope_assets()` /
+  `asset_in_scope()` / `url_in_scope()` read the typed rows (and platform `SOURCE_CODE` / `APP*` / bucket URL
+  rows), so a `BUCKET s3://bucket` row allows that bucket's virtual-host, regional and path-style endpoints on
+  amazonaws.com - and nothing else: another bucket, `s3.amazonaws.com` alone or a wildcard `*.s3.amazonaws.com`
+  row still refuse as third-party. `bh.req` and `lib_egress`/`burp_ext` now gate the full URL, not just the host.
+  NOSCOPE rows of any kind (typed or host) refuse first; internal/private IPs and ranges are never parsed as scope.
+- **Two new tools, with their own gates and captures.** `bucket_probe` (action=check read-only exposure sweep:
+  list/location/ACL/policy/website/CORS/lifecycle/encryption/versioning/logging/tagging/object-lock/ownership/
+  accelerate; list; get; head; put - a write that asks first) and `container_probe` (action=inspect: anonymous
+  Bearer token from the registry challenge, tags, manifest incl. index resolution, image config with env VALUES
+  hidden unless show_values=true and secret-looking keys flagged, history; action=layers downloads capped layers
+  and scans them in memory for secret-like strings and interesting paths; an off-host blob redirect is reported,
+  never followed). Every request runs through `_program_gate` + `_send` (rate, identification header, raw
+  capture, receipts); binary blobs use a bounded fetch after the same gate with a sealed metadata capture. Both
+  are in the hunt, worker and phase tool sets; read actions need no approval after taint or a hold phrase.
+- **The prompt tells the model how to hunt the asset.** `_endpoint_block` now renders an ASSET HUNT block with
+  the label, the typed scope rows, the seed and the per-kind playbook (bucket_probe / container_probe / clone
+  and review / store research + /re / address-only probes / research-only), and the summary and PROGRAM.md
+  name the kind and the tool.
+- Tests: `scripts/test_gnoc_assets_20261218.py` (32 cases: parsing, floors, exact-asset matching, scope gate
+  and NOSCOPE/wildcard negatives, minting/refreshing/promoting, chat orders, tool mocks incl. token retry, env
+  redaction, layer scan and off-host redirect, approval/hold behaviour).
+
 ### The gnoc engine QA/QC
 
 - **Engine defects fixed.** The `/v1/embeddings/` and `/v1/chat/completions/` routes accept a

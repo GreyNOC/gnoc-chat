@@ -37,12 +37,14 @@
                             file read/write/edit and bash via OpenCode's default agent, backed by a
                             local model, with its normal approval prompts (never --auto). Defaults to
                             the workspace and whatever model+host the hunter role points at.
-                            --endpoint <url> is an ENDPOINT HUNT: that one endpoint becomes the scope
-                            (targets/endpoint-<host>/, exact host only) and opencode runs one hunt task
-                            against it. --goal adds the focus.
-  gnoc endpoint [status|list|add <url>|revoke <handle>]   endpoint hunts: one endpoint YOU name is the
-                            whole scope (no program intake). Inside a chat: /endpoint <url> [goal],
-                            /hunt-endpoint <url> [goal], or simply type an order that names the endpoint.
+                            --endpoint <url|asset> is an ENDPOINT/ASSET HUNT: that one endpoint or asset
+                            (s3://bucket, ghcr.io/org/app:tag, repo URL, app:, ip:, cidr:, asset:) becomes
+                            the scope and opencode runs one hunt task against it. --goal adds the focus.
+  gnoc endpoint [status|list|add <url|asset>|revoke <handle>]   endpoint and asset hunts: one endpoint or
+                            one non-host asset YOU name (s3://bucket, ghcr.io/org/app:tag, a repo URL,
+                            app:<id>, ip:<addr>, cidr:<range>, asset:<name>) is the whole scope.
+                            Inside a chat: /endpoint <target> [goal], /hunt-endpoint <target> [goal],
+                            or simply type an order that names the target.
   gnoc redteam <url> [goal] POINT AND SHOOT: one command for a red-team run - the endpoint is the whole
                             scope, the first GET goes out at once, and the hunt loop runs with approvals
                             off (scope gate and deny lists still apply). Same as `gnoc chat --redteam
@@ -2291,11 +2293,12 @@ def do_chat(args):
       -v, --version         print the version and exit
       cat log | gnoc chat -x -p "explain this"   piped stdin is attached as context
     gnoc flags: -s-p  --repo <path|url|owner/repo>  --offline  -c/--continue  --plain  --simple
-      --endpoint <url>      ENDPOINT HUNT: the ONE endpoint you name becomes the scope itself
-                            (targets/endpoint-<host>/, that exact host only) and is pinned as this
-                            session's program, so no program intake is needed. /hunt-endpoint <url>
-                            runs the continuous loop on it, /endpoint lists and revokes them, and any
-                            line you type that orders work on an endpoint ("hunt https://host/path",
+      --endpoint <url|asset>  ENDPOINT/ASSET HUNT: the ONE endpoint or asset you name becomes the scope
+                            itself (targets/endpoint-<host>/, one exact host or bucket/image/repo/app/
+                            IP/CIDR/asset) and is pinned as this session's program, so no program intake
+                            is needed. /hunt-endpoint <target> runs the continuous loop on it, /endpoint
+                            lists and revokes them, and any line you type that orders work on a target
+                            ("hunt https://host/path", "hunt s3://bucket", "hunt ghcr.io/org/app:tag",
                             a raw request pasted out of a proxy) does the same.
     Collaborator project: launched in a folder with the partner's initial HANDOFF*.md (or kickoff /
     onboarding / SCOPE / AUTHORIZATION / ROE / SOW paperwork), that document IS the scope: gnoc chat
@@ -2329,11 +2332,12 @@ def do_chat(args):
             sys.exit(red("  endpoint: " + str(got.get("reason") or "refused")))
         os.environ["HUNT_TARGET"] = got["program"]
         if gnoc_endpoint.is_profile(got["program"], WS):
-            print(green("● ") + f"endpoint hunt scope: {got['host']}  ->  program={got['program']}")
+            kind_word = f"{got.get('asset_kind')} hunt scope" if got.get("asset_kind") else "endpoint hunt scope"
+            print(green("● ") + f"{kind_word}: {got.get('label') or got['host']}  ->  program={got['program']}")
             for ln in gnoc_endpoint.summary(got["program"], WS).splitlines()[1:]:
                 print(dim(ln))
         else:
-            print(dim(f"  {got['host']} is already in scope for {got['program']} - using it"))
+            print(dim(f"  {got.get('label') or got['host']} is already in scope for {got['program']} - using it"))
     import gnoc_agent
     if parsed["resume"] == "":  # bare -r: the picker picks, then the chat resumes it
         parsed["resume"] = _pick_session()
@@ -4186,10 +4190,11 @@ def do_code(args):
             return
         os.environ["HUNT_TARGET"] = got["program"]
         if gnoc_endpoint.is_profile(got["program"], WS):
-            print(green("● ") + f"endpoint hunt scope: {got['host']}  ->  program={got['program']}")
+            kind_word = f"{got.get('asset_kind')} hunt scope" if got.get("asset_kind") else "endpoint hunt scope"
+            print(green("● ") + f"{kind_word}: {got.get('label') or got['host']}  ->  program={got['program']}")
             print(dim(f"  {got.get('seed')}  (that exact host only; nothing else in scope)"))
         else:
-            print(dim(f"  {got['host']} is already in scope for {got['program']} - using it"))
+            print(dim(f"  {got.get('label') or got['host']} is already in scope for {got['program']} - using it"))
         brief = (
             "ENDPOINT HUNT - one operator-authorized endpoint.\n\n"
             f"ENDPOINT: {got.get('seed')}\n"
@@ -5607,7 +5612,7 @@ DEFAULT_SOAK = [
     "what changed in this repo in the last three commits? use git and summarise each",
     "search the hunt index for gatewayco and summarise in five lines what we already know",
     "run the test suite file scripts/test_gnoc_oast.py and tell me how many passed",
-    "read targets/program-33/TARGET-MODEL.md and tell me which trust boundary is weakest and why",
+    "read targets/program-35/TARGET-MODEL.md and tell me which trust boundary is weakest and why",
 ]
 
 

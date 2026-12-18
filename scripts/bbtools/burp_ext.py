@@ -53,7 +53,7 @@ def _gate(host_or_url: str | None, scope_file: str | None) -> None:
     if scope_file is None or not host_or_url:
         return
     host = extract_host(host_or_url) if ("/" in host_or_url or "://" in host_or_url) else host_or_url
-    if not in_scope(host, scope_file):
+    if not in_scope(host_or_url, scope_file):   # URL-aware: host rows OR an explicit asset row
         raise OutOfScope(f"OUT_OF_SCOPE {host} (not in {scope_file})")
 
 

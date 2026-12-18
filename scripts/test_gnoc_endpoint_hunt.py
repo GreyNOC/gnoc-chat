@@ -104,7 +104,7 @@ class Mint(unittest.TestCase):
             "http://10.1.2.3/x": "IP",
             "https://localhost/x": "machine",
             "https://example.com/x": "placeholder",
-            "https://github.com/a/b": "third-party",
+            "https://github.com/a": "third-party",   # a code host with no repo path is still infrastructure
             "https://user:pw@" + HOST + "/x": "credentials",
             "https://com/x": "not a hostname",
         }
@@ -264,13 +264,16 @@ class HostAsProgram(unittest.TestCase):
 class SetProgram(unittest.TestCase):
     def setUp(self):
         self.ws = _ws()
-        self.saved = (G.WS, G.STATE.ws)
+        # t_set_program switches the ACTIVE ROOT to targets/<handle>; leaving it there made every later
+        # test in the process see the temp tree as the workspace (2026-12-18: the greeting-prompt test
+        # fails after this file unless the root is restored).
+        self.saved = (G.WS, G.STATE.ws, G._ACTIVE_ROOT[0])
         G.WS = self.ws
         G.STATE.ws = self.ws
         E.authorize(URL, line="hunt " + URL, ws=self.ws)
 
     def tearDown(self):
-        G.WS, G.STATE.ws = self.saved
+        G.WS, G.STATE.ws, G._ACTIVE_ROOT[0] = self.saved
         shutil.rmtree(os.path.dirname(self.ws), ignore_errors=True)
 
     def test_an_endpoint_handle_becomes_the_active_program(self):

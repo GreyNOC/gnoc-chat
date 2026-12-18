@@ -249,6 +249,16 @@ or a non-GET request asks. `/auto` approves those for the session; `/redteam` ru
 approvals off (the scope gate and deny lists still apply). On a domain or endpoint, `gnoc mission https://host/path`
 (or `/mission`, or `/hunt https://host/path` in the chat) writes that host's `SCOPE.txt` for you; a subdomain of
 it that resolves publicly under the same site is added on its first probe, so you do not edit `SCOPE.txt`.
+The same commands take a non-host **asset**: `/endpoint s3://bucket` (or a bucket URL, `gs://bucket`,
+`az://account/container`), `/endpoint ghcr.io/org/app:tag` (a container image), a source repo
+(`https://github.com/org/repo`), `app:<package>`, `ip:<public>`, `cidr:<range>` or `asset:<name>`.
+One asset is the whole scope, written as a typed `SCOPE.txt` row (`BUCKET`, `CONTAINER`, `REPO`, `APP`,
+`IP`, `CIDR`, `ASSET`) plus the bucket's exact `=host` rows for the bash gate; a row for one bucket never
+opens another bucket and a row for one image repo never opens a sibling repo. Two tools work them:
+`bucket_probe` (read-only exposure sweep/list/get; `put` asks first) and `container_probe` (registry
+auth check, tags, manifest, image config with env values hidden unless `show_values=true`, and a capped
+in-memory layer scan).
+it that resolves publicly under the same site is added on its first probe, so you do not edit `SCOPE.txt`.
 Useful commands inside the chat:
 
 | Command | What it does |

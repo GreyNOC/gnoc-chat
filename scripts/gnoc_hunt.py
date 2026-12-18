@@ -133,7 +133,7 @@ def load(program):
 
 def _heal(d):
     """Self-heal on every load (fix 51, 2026-10-23): a second chat process on OLD code kept writing twin edges
-    ("H2-edge" x5) and edges for hypotheses that no longer exist ("H5-edge") into the program-105 ledger between two of
+    ("H2-edge" x5) and edges for hypotheses that no longer exist ("H5-edge") into the program-108 ledger between two of
     our purges. Whatever any writer puts on disk, a reader sees one edge per id (the strongest status, else the
     newest) and no edge whose H# hypothesis is absent. Hypothesis ids are deduped the same way (first wins)."""
     rank = {"hypothesized": 0, "lead": 1, "proven": 2}
@@ -189,11 +189,11 @@ _MOVE_TITLE = re.compile(r"^\s*(h\d+\s*[:.-]\s*)?(\(?\d\)?\s*[:.-]?\s*)?(the pai
                          re.I)
 
 # ---------------------------------------------------------------- hypothesis quality gates (2026-10-25)
-# Measured on the three richest ledgers (program-105 84 probes, program-33 60, program-0 54): the lead spent 40 probes on
-# program-105 against app.example.com/api/v1/admin/twin, a route it invented, whose every answer was 403 len=35; two of its
+# Measured on the three richest ledgers (program-108 84 probes, program-35 60, program-0 54): the lead spent 40 probes on
+# program-108 against app.example.com/api/v1/admin/twin, a route it invented, whose every answer was 403 len=35; two of its
 # hypotheses PREDICTED that 403 ("HTTP 403 ... error_code:40003 confirming the LEAD"); program-0's one PROVEN edge
 # unauth -> cross-user-read had kill byte '"ownerId":"<own-id>"', i.e. the identity reading its own profile; three
-# program-105 titles started with another hypothesis id ("H5: ...", "H2-escalate: ..."); and one violation with no path at
+# program-108 titles started with another hypothesis id ("H5: ...", "H2-escalate: ..."); and one violation with no path at
 # all ("malformed token accepted") was accepted. Each of those is now refused at add time with the fix named.
 VERDICT_AT = 2 * FLOOR   # still "probing" past twice the floor = a verdict is owed, not another variant
 WALL_SHARE = 0.75        # one refusal shape on this share of a route's probes, and never a 2xx = no surface (T-49)
@@ -210,7 +210,7 @@ _BLOCKER_WORD = re.compile(r"(?i)\b(NEEDS|blocked|refus\w*|wall\w*|out of scope|
                            r"credential|phone|captcha)\b")   # D59: what a zero-probe park must name
 _PATH_TOKEN = re.compile(r"(?:^|[\s\"'=(\[`])(/[a-z0-9_.{}~%:-]{2,}(?:/[a-z0-9_.{}~%:*-]*)*)", re.I)
 # F3 2026-11-09: "GET /?locale=ja" is a typeable request, but _PATH_TOKEN wants 2+ characters after the slash, so a
-# root-path request was refused as "no concrete request" (program-29, 11 refusals in one turn). The root path
+# root-path request was refused as "no concrete request" (program-31, 11 refusals in one turn). The root path
 # counts when a METHOD precedes it (optionally with scheme+host) or a name=value query follows it.
 _ROOT_REQUEST = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(?:https?://[^\s/?#]+)?/(?:\?\S*)?(?=[\s,;)\]`'\"]|$)"
                            r"|(?:^|[\s\"'=(\[`])(?:https?://[^\s/?#]+)?/\?[A-Za-z_][\w.\[\]-]*=\S", re.I)
@@ -358,7 +358,7 @@ def concrete_input(violation):
 
 def prediction_is_refusal(prediction, kill_byte=""):
     """(bad, why): a prediction that names a 4xx or an error marker and no granting status predicts the CONTROL
-    holding; firing it confirms nothing (program-105 H5/H6, 40 probes). The kill byte must not be an error code either."""
+    holding; firing it confirms nothing (program-108 H5/H6, 40 probes). The kill byte must not be an error code either."""
     p, k = str(prediction or ""), str(kill_byte or "")
     grants = re.search(r"\b[23]\d\d\b", p)
     refuses = re.search(r"\b4\d\d\b", p) or _ERROR_MARKER.search(p)
@@ -433,7 +433,7 @@ def walled_routes(h):
     """[(route, shape, probes)] for the routes under this hypothesis that answered ONE refusal shape on
     >= WALL_SHARE of >= WALL_MIN probes and never once a 2xx/3xx. T-49: that is absence of surface (or a WAF
     answering for a path that does not exist), not a tested negative, and T-32 says a negative needs a positive
-    control first. program-105 H6: app.example.com/api/v1/admin/twin, 14 probes, 403 len=35 every time."""
+    control first. program-108 H6: app.example.com/api/v1/admin/twin, 14 probes, 403 len=35 every time."""
     out = []
     for route, raw in (h.get("routes") or {}).items():
         shapes = bucketed(raw)
@@ -494,7 +494,7 @@ def host_walls(program):
 
     program_walls is per ROUTE, and a model dodges it for free by changing the path: each new path is a new
     route key, so a host serving one catch-all page can absorb an unlimited number of probes while every
-    single refusal looks like "this endpoint is protected". Measured 2026-10-28 on program-76: /api/v1/register
+    single refusal looks like "this endpoint is protected". Measured 2026-10-28 on program-79: /api/v1/register
     and /api/v1/login on app.example.com both returned `403 len=716` from `server: AmazonS3` - the SPA's bucket
     answering for a path it does not have. The APIs live on the api.* subdomains entirely. The agent read
     the catch-all as an auth wall and kept inventing paths on the wrong host.
@@ -640,7 +640,7 @@ def _harvest_dir(d):
 
 def captured_paths(program):
     """F2 2026-11-09: the routes this program's captures show ANSWERING (any status but 404), from every
-    targets/<p>/hunts/*/raw/ dir, ids folded to {id}. program-29 had 172+ non-404 captures on disk while
+    targets/<p>/hunts/*/raw/ dir, ids folded to {id}. program-31 had 172+ non-404 captures on disk while
     existing_paths knew ONE route, so every real hypothesis was refused as a ghost route. Cached per process on
     the raw dirs' mtimes (a new capture changes its dir's mtime), so a repeat call is one stat per dir."""
     if not program:
@@ -951,7 +951,7 @@ _ERROR_MARKER = re.compile(r"(error_?code|\"error\"|\"errors\"|forbidden|unautho
 
 def _terminal_shape(evidence, must_contain):
     """(ok, why): a PROVEN edge needs a capture whose response is not a refusal. The lead tried to prove
-    'unauth -> ato' with a 403 whose body was error_code 40003 and must_contain='error_code:40003' (program-105
+    'unauth -> ato' with a 403 whose body was error_code 40003 and must_contain='error_code:40003' (program-108
     2026-10-23): a refused request proves the CONTROL, never the capability."""
     try:
         p = evidence if os.path.isabs(evidence) else os.path.join(WS, evidence)
@@ -1065,7 +1065,7 @@ def _sends_edge_input(program, edge_id, evidence):
 def _proof_shape(evidence, control, must_contain, to, program=None, edge_id=None):
     """(ok, why): the shape a PROVEN edge needs beyond 'the file exists and is not a 4xx' (2026-10-25). Two ledgers
     held proven edges today's gates never accept: program-0 E1 unauth -> cross-user-read was an 85 KB SPA shell (200
-    text/html) with an 84.6 KB copy of the same shell as its control and no claimed byte; program-105 H2-escalate unauth ->
+    text/html) with an 84.6 KB copy of the same shell as its control and no claimed byte; program-108 H2-escalate unauth ->
     ato was a 403 error_code 40003 for both evidence and control. A proof names the terminal byte on a crown, is not
     an SPA soft-200 (T-60), and its control is a DIFFERENT answer (T-31)."""
     mc = must_contain or ""
@@ -1139,7 +1139,7 @@ def _next_id(rows, prefix):
 def _find(rows, rid):
     # case-insensitive (2026-10-23): ids the model mints like "H2-edge-1" are stored as typed, but the lookup
     # upper-cased the query only, so every update on such an id answered "no edge H2-edge-1" while the listing
-    # showed it - the lead re-added the edge instead (launch #15/#16 on program-105).
+    # showed it - the lead re-added the edge instead (launch #15/#16 on program-108).
     rid = (rid or "").strip().upper()
     return next((r for r in rows if str(r.get("id", "")).upper() == rid), None)
 
@@ -1294,7 +1294,7 @@ def _prefix_of(path):
 def dead_prefixes(program):
     """{prefix: (shape, distinct paths)} for the path PREFIXES where every probe this program ever fired was refused.
 
-    D80 (program-76 drive r11, 2026-10-28 13:26Z): the reopen gate compares WHOLE PATHS, so the lead escaped a spent
+    D80 (program-79 drive r11, 2026-10-28 13:26Z): the reopen gate compares WHOLE PATHS, so the lead escaped a spent
     budget three times by permuting the tail under one dead prefix - /static/js/fetchConfig/app, then .../social, then
     .../translations, all `403 len=716`, 20 probes on a static-asset prefix under a hypothesis whose seam was
     pay-then-verify. Each path was genuinely new, so each reopen was genuinely accepted, and the cap bought nothing.
@@ -1438,7 +1438,7 @@ def closed_hypothesis(program, hyp_id):
         return None
     # The third way out goes FIRST in the reader's mind: a request about a DIFFERENT host or idea was being
     # filed under whatever id the model remembered ("H1", "H2"), refused here, and the only exits offered were
-    # reopening that unrelated hypothesis or probing another old one (program-51, 2026-12-01).
+    # reopening that unrelated hypothesis or probing another old one (program-53, 2026-12-01).
     return (f"refused: {h['id']} is {h['status']} and takes no probe ({h['id']} is: {str(h.get('title') or '')[:90]}). "
             f"If this request tests a DIFFERENT idea or host than that, do not borrow its id: open a new one with "
             f"hunt_hypothesis(action=add, ...) and send the request under the id it returns. "
@@ -1616,7 +1616,7 @@ MODEL_KEYS = ("actors", "boundaries", "promises", "catastrophes", "stack")
 def _serialized(fn):
     """Every read-modify-write of the ledger runs under locked(program). run_tools fires approved calls IN
     PARALLEL (up to 4), so three hunt_hypothesis adds in one turn each loaded the ledger, computed H1, and saved:
-    last writer won and the ledger kept ONE of three hypotheses, all three answered 'added H1' (program-105, 2026-10-23).
+    last writer won and the ledger kept ONE of three hypotheses, all three answered 'added H1' (program-108, 2026-10-23).
     The lock is re-entrant, so a function that calls modify() or another serialized function still works."""
     import functools
 
@@ -1637,7 +1637,7 @@ def model(program, action="show", actors=None, boundaries=None, promises=None, c
     if action in ("add", "set"):
         # PARTIAL ACCEPT (2026-10-23): one malformed item used to refuse the WHOLE call, so the actors, boundaries
         # and catastrophes typed beside it were thrown away too, and a small lead model re-sent the identical call
-        # in a loop (measured on program-105: the same hunt_model add refused three times for one URL-less promise).
+        # in a loop (measured on program-108: the same hunt_model add refused three times for one URL-less promise).
         # Now every well-formed item is SAVED, the malformed ones are dropped, and the note names exactly what to
         # fix: progress plus a precise correction instead of a dead end.
         notes = []
@@ -1663,8 +1663,8 @@ def model(program, action="show", actors=None, boundaries=None, promises=None, c
                     items = [x for x in items if x not in bad]
             if key == "catastrophes" and items:
                 # THE ROOT CAUSE. This store is free text an agent types, nothing checked it against
-                # the file, and SPINE 2 tells every hunt to reason FROM it. That is how program-66's slot
-                # came to hold Gatewayco's model and program-33' came to hold program-105's vocabulary.
+                # the file, and SPINE 2 tells every hunt to reason FROM it. That is how program-69's slot
+                # came to hold Gatewayco's model and program-35' came to hold program-108's vocabulary.
                 # Checked PER ITEM, not on the merged list: a two-thirds test on the whole store lets
                 # contamination in one item at a time, which is exactly how a store drifts (caught by
                 # this module's own test, 2026-10-25). Each item has to be recognisable in the file.
@@ -1707,7 +1707,7 @@ def model(program, action="show", actors=None, boundaries=None, promises=None, c
     if not any(M.get(k) for k in MODEL_KEYS):
         return ("no model yet. Build it before hypothesizing: hunt_model(action=add, actors=..., boundaries=..., "
                 "promises=..., catastrophes=...). Boundaries drive hypotheses; promises drive the paid shape.")
-    # GATE, not a note (GreyNOC, 2026-10-25). The note version was read and ignored: handed program-66's
+    # GATE, not a note (GreyNOC, 2026-10-25). The note version was read and ignored: handed program-69's
     # stored list - which is GATEWAYCO's model - the agent reasoned from it, never opened TARGET-MODEL.md, and
     # fired real requests at facebook.com chasing Gatewayco's surface. SPINE 2 says the catastrophes are the
     # program's OWN words, the file carries those, and a free-text store an agent typed does not outrank
@@ -1743,7 +1743,7 @@ def filed_catastrophes(program):
             text = fh.read()
     except OSError:
         return []
-    # "CATASTROPHE LIST" (program-33) and "## 7. What would be catastrophic here" (program-66) are both
+    # "CATASTROPHE LIST" (program-35) and "## 7. What would be catastrophic here" (program-69) are both
     # the section SPINE 2 asks for; matching only the first spelling skipped the second in silence.
     m = re.search(r"^#+[^\n]*catastroph[^\n]*\n(.*?)(?=^#|\Z)", text, re.S | re.M | re.I)
     if not m:
@@ -1769,10 +1769,10 @@ def _catastrophe_provenance(program, stored):
     """Say where the catastrophe list came from when the file disagrees with it.
 
     This store is free text an agent TYPED with action=add; it is not derived from TARGET-MODEL.md.
-    On 2026-10-25 program-33' stored list read "ATO via PID forgery / cross-tenant access via EAA
+    On 2026-10-25 program-35' stored list read "ATO via PID forgery / cross-tenant access via EAA
     replay / mass-PII leakage / admin twin impersonation" while the file says "Remote impersonation /
     Forgery of arbitrary identities / Mass leakage of identity data / Systemic compromise of signing
-    authority". "admin twin" is program-105 vocabulary that leaked in from a hunt running at the time. Asked
+    authority". "admin twin" is program-108 vocabulary that leaked in from a hunt running at the time. Asked
     for the catastrophes "in the program's own words", the agent quoted this store and called it the
     program's words. SPINE section 2 requires the vendor's OWN words, so the file wins; this note does
     not overwrite the store, it just stops the paraphrase being passed off as a quotation."""
@@ -1804,7 +1804,7 @@ def hypothesis(program, action="list", id=None, title=None, crown=None, assumpti
             return "refused: a hypothesis needs title, assumption, violation and prediction (SPINE 4)"
         crown_n = node(crown) if crown else None
         if crown_n not in CROWNS:
-            # five of nine program-105 hypotheses had crown None and were the escalation plan's own HEADINGS ("THE PAIRED
+            # five of nine program-108 hypotheses had crown None and were the escalation plan's own HEADINGS ("THE PAIRED
             # WRITE", "WHAT THE DISCLOSED THING UNLOCKS") copied back as new hypotheses (2026-10-23)
             return (f"refused: crown={crown!r} is not a crown class. A hypothesis names the terminal it reaches: one of "
                     f"{', '.join(CROWNS)}. If this is an escalation MOVE on an existing lead, record it as a hop with "
@@ -1818,7 +1818,7 @@ def hypothesis(program, action="list", id=None, title=None, crown=None, assumpti
                     "prove it with a request and a negative control.")
         if _HOP_TITLE.search(title or ""):
             return ("refused: the title starts with another hypothesis id, so this is an escalation HOP on that "
-                    "hypothesis, not a new one (program-105 minted H5, H6 and H7 this way, all the same idea). Record it with "
+                    "hypothesis, not a new one (program-108 minted H5, H6 and H7 this way, all the same idea). Record it with "
                     "hunt_edge frm=<the capability that hypothesis holds> to=<crown> via=<method path field>, or give "
                     "this hypothesis its own title naming an actor, an asset and the boundary.")
         if not concrete_input(violation):
@@ -2040,7 +2040,7 @@ def log_probe(program, hyp_id, artifact):
     and NO budget - _econ_budget returns early on the same condition, so neither the probe count nor
     the budget refusal ever saw it. A probe could therefore exist on disk and in no accounting at all,
     which is a hole straight through the empirical floor: the floor reads counted_probes(h), and an
-    agent that omits the tag is invisible to it. Found 2026-11-03 on program-65, by the chat auditing
+    agent that omits the tag is invisible to it. Found 2026-11-03 on program-68, by the chat auditing
     its own control probe (capture 210947717597-get.json carried "hyp": null and appeared in no
     hypothesis's evidence).
 
@@ -2201,7 +2201,7 @@ def edge(program, action="add", frm=None, to=None, via=None, status=None, eviden
             if not mok:
                 status, note = "hypothesized", f"  (stored as HYPOTHESIZED, not lead: {mwhy}; proof attempt {refusals} of {PROOF_ATTEMPTS} on this capture)"
     if status == "lead":
-        # 23 of 29 program-105 edges were "lead" with no capture (2026-10-23): a lead is a MECHANISM CONFIRMED BY BYTES,
+        # 23 of 29 program-108 edges were "lead" with no capture (2026-10-23): a lead is a MECHANISM CONFIRMED BY BYTES,
         # a claim without a raw file is a hypothesis.
         # drive cycle 6 (2026-10-26 00:34Z): a 404 capture plus must_contain='"error_code":"account_session_invalid"'
         # (absent from the body, and an error marker) became "unauth -> ato [lead]" because a named must_contain
@@ -2231,7 +2231,7 @@ def edge(program, action="add", frm=None, to=None, via=None, status=None, eviden
             note += f"  (control not recorded: {cwhy})"
             control = ""
     # EDGE DEDUP (2026-10-23): the lead re-added "H9-edge-1 unauth -> ato via THE PAIRED WRITE / admin twin" more than
-    # 60 times in three hours (160 edges for 9 hypotheses on program-105). Same id, or same (frm, to) with the same via, is
+    # 60 times in three hours (160 edges for 9 hypotheses on program-108). Same id, or same (frm, to) with the same via, is
     # the same edge: it is replaced in place (a stronger status wins), the chain search never sees twins.
     twin = None
     if action != "update":
@@ -2376,11 +2376,11 @@ def _edge_hyp(e):
 def live_edges(d):
     """Edges whose hypothesis is not dead or escalation-exhausted. The chain search kept picking "unauth -> ato via
     H2 ..." as the best chain after H2 was exhausted and dead-walled, so every CHAIN turn re-proved the same 403
-    (launches #15-#17 on program-105, 2026-10-23)."""
+    (launches #15-#17 on program-108, 2026-10-23)."""
     gone = {h["id"].upper() for h in d.get("hypotheses") or []
             if h.get("status") in ("dead", "unfired") or h.get("escalation") == "exhausted"
             # a hypothesis whose probes all hit a wall (2026-10-25): its edges sit on a route that never answered,
-            # and PHASE CHAIN kept sending the lead back to prove "H5-edge ... via admin twin" on program-105
+            # and PHASE CHAIN kept sending the lead back to prove "H5-edge ... via admin twin" on program-108
             or (walled_routes(h) and counted_probes(h) < FLOOR)}
     return [e for e in d.get("edges") or [] if (_edge_hyp(e) or "") not in gone]
 
@@ -2663,7 +2663,7 @@ def under_apex(host, apexes):
 def _seen_hosts(program, limit=12):
     """In-scope hosts the hunt index has ACTUALLY captured, most-captured first.
 
-    SCOPE.txt lists apex domains ALPHABETICALLY, which is not a ranking and is read as one: on program-76 the
+    SCOPE.txt lists apex domains ALPHABETICALLY, which is not a ranking and is read as one: on program-79 the
     agent took `app.example.com` (Brazil) and fired Romanian `/ro/` paths at it for ~40 probes, purely
     because `.app.example.com` sorts above `.ro`. Meanwhile the index already held the real API hosts
     (api-loyalty..., api-freetoplay..., api.web.production.betler...), which is where the business logic
@@ -2680,7 +2680,7 @@ def _seen_hosts(program, limit=12):
     if not os.path.isfile(db):
         return []
     # Query by THIS programme's own domains. A global "top 400 hosts" ordering was the first attempt and
-    # returned nothing: 7,737 hosts in the index have as many captures as program-76's busiest, so the
+    # returned nothing: 7,737 hosts in the index have as many captures as program-79's busiest, so the
     # programme's hosts sat far outside any global head. Scope apexes are the only sane filter.
     apexes = set()
     for ln in _read(os.path.join(WS, "targets", program, "SCOPE.txt")).splitlines():
@@ -2697,7 +2697,7 @@ def _seen_hosts(program, limit=12):
     try:
         # ONE pass over the covering index, suffix-matched here. The earlier shape was one `host LIKE ?`
         # term per scope apex: a leading-wildcard LIKE cannot use the index, so the cost was rows x apexes.
-        # On program-51 (237 apexes, 3.2M rows) that was 37 s here plus 22 s in the route twin, silent,
+        # On program-53 (237 apexes, 3.2M rows) that was 37 s here plus 22 s in the route twin, silent,
         # on every /brief and at the start of every hunt (2026-12-01).
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         cur = con.execute("SELECT host, COUNT(*) n FROM hosts WHERE host IS NOT NULL GROUP BY host")
@@ -2763,7 +2763,7 @@ def brief(program, cap=7000):
     scope = [l for l in _read(os.path.join(t, "SCOPE.txt")).splitlines() if l.strip() and not l.startswith("#")]
     parts.append("SCOPE (first 25, ALPHABETICAL - this is not a ranking): " + ", ".join(scope[:25]))
     # The alphabetical head is URL rows only (rows start with the kind word, so every WILDCARD row sorts after
-    # every URL row): on program-51 the lead read "SCOPE.txt has 50 rows" while 184 well-formed wildcard zones
+    # every URL row): on program-53 the lead read "SCOPE.txt has 50 rows" while 184 well-formed wildcard zones
     # sat below the cut (measured 2026-11-10 01:03Z). Name the SIZE of both halves and the wildcard apexes.
     try:
         from bbtools import lib_scope
@@ -3116,7 +3116,7 @@ def _directive(program, goal="", briefed=False, peek=False):
     leads = [h for h in H if h["status"] in ("lead", "candidate")]
     cs = chains(program, 3)
     head = f"[HUNT {program}{' / focus: ' + goal if goal else ''}] "
-    try:  # the lead asked for as_identity=A six times in one turn with no A saved (program-105 2026-10-23)
+    try:  # the lead asked for as_identity=A six times in one turn with no A saved (program-108 2026-10-23)
         import gnoc_ident
         names = sorted(gnoc_ident.load(program).keys())
         head += (f"IDENTITIES: {', '.join(names)}. " if names else
@@ -3198,7 +3198,7 @@ def _directive(program, goal="", briefed=False, peek=False):
                        "yet. Do, in order: " + "; ".join(steps) + "." + tail)
     if not briefed and d["model"].get("boundaries") and H:
         # RE-ENTRY (2026-10-23): a /hunt restart used to re-run the whole COMPREHEND turn even though the model and
-        # the hypotheses were already on disk (program-105: five restarts, each ~10 min of the 9B lead re-modelling the
+        # the hypotheses were already on disk (program-108: five restarts, each ~10 min of the 9B lead re-modelling the
         # same target). The brief is one cheap call; the ledger decides the phase as usual.
         head += (f"RE-ENTRY: the trust model ({len(d['model']['boundaries'])} boundaries) and {len(H)} hypotheses "
                  "are already on disk from an earlier turn. Call hunt_brief once to reload them, do NOT re-model or "

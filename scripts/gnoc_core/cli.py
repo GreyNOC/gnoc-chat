@@ -19,6 +19,12 @@ AGENT_HELP = """  just talk: ask questions, tell it to hunt a program, read a re
                            [handle] sets the endpoint up as a real PROGRAM (targets/<handle>/, pickers, pay,
                            recon dirs) when you want it to live beside the intaken ones; add "auto" to a
                            hunt line (or /hunt-endpoint ... auto) to hunt with approvals off.
+                           ASSET HUNTS: the same command (and /hunt, /redteam, a typed "hunt <target>")
+                           accepts a bucket (s3://bucket, a bucket URL, gs://bucket, az://acct/container),
+                           a container image (ghcr.io/org/app:tag, docker://...), a source repo
+                           (https://github.com/org/repo), app:<package>, ip:<public>, cidr:<range> or
+                           asset:<name>. One asset only, written as a typed SCOPE row; bucket_probe and
+                           container_probe are the read-only tools for buckets and images.
   /redteam <url> [goal]    POINT AND SHOOT: the same one-endpoint scope, then the hunt loop with approvals
                            off (writes, shell and non-GET HTTP run without asking; the scope gate and deny
                            lists still apply). /rt is the short form. A message that is ONLY a URL (or a raw
@@ -446,7 +452,7 @@ def intake_request(line):
 
 
 def public_program_then_hunt(agent, line):
-    """"hunt program-82" (or "intake program-82") when program-82 is not set up here: take its scope from HackerOne's public
+    """"hunt program-85" (or "intake program-85") when program-85 is not set up here: take its scope from HackerOne's public
     program list, no token needed, make it the active program and, for "hunt", hunt it. A fresh install stopped at
     "put your HackerOne token in secrets.env" with the scope in front of it (2026-12-14, two customers)."""
     from gnoc_core import intent as _intent
@@ -572,7 +578,7 @@ def endpoint_then_hunt(agent, req):
         else:
             got = gnoc_endpoint.authorize(ep["url"], line=line, source="chat", ws=WS)
         if not got.get("ok"):
-            say(red(f"  endpoint {ep['host']}: ") + dim(str(got.get("reason") or "")))
+            say(red(f"  endpoint {ep.get('label') or ep['host']}: ") + dim(str(got.get("reason") or "")))
             continue
         made.append(got)
     if not made:
@@ -583,10 +589,11 @@ def endpoint_then_hunt(agent, req):
     prog = first["program"]
     for got in made:
         if not gnoc_endpoint.is_profile(got["program"], WS):
-            say(dim(f"  {got['host']} is already in scope for {got['program']}"))
+            say(dim(f"  {got.get('label') or got['host']} is already in scope for {got['program']}"))
             continue
-        kind = "program" if got.get("as_program") else "endpoint hunt scope"
-        say(green("● ") + f"{kind}: {got['host']}  ->  program={got['program']}")
+        kind = ("program" if got.get("as_program")
+                else (f"{got.get('asset_kind')} hunt scope" if got.get("asset_kind") else "endpoint hunt scope"))
+        say(green("● ") + f"{kind}: {got.get('label') or got['host']}  ->  program={got['program']}")
         say(hang(dim(f"  {gnoc_endpoint.summary(got['program'], WS).splitlines()[1].strip()}  ·  seed "
                      f"{got.get('seed')}"), indent=4))
     if len(made) > 1:

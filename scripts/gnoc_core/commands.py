@@ -206,11 +206,11 @@ def endpoint_cmd(agent, arg, loop=False, redteam=False):
             say(red("  program: ") + str(got.get("reason") or "refused"))
             return
         if gnoc_endpoint.is_profile(got["program"], WS):
-            say(green("● ") + f"program {got['program']}: {got['host']} is in scope (exact host)")
+            say(green("● ") + f"program {got['program']}: {got.get('label') or got['host']} is in scope")
             for ln in gnoc_endpoint.summary(got["program"], WS).splitlines()[1:]:
                 say(dim(ln))
         else:
-            say(dim(f"  {got['host']} is already in scope for {got['program']} - using it"))
+            say(dim(f"  {got.get('label') or got['host']} is already in scope for {got['program']} - using it"))
         agent.s["program"] = got["program"]
         agent.s["stance"] = "hunt"
         agent.s["program_src"] = {"program": got["program"], "how": f"/endpoint program {url}",
@@ -241,12 +241,14 @@ def endpoint_cmd(agent, arg, loop=False, redteam=False):
         say(red("  endpoint: ") + str(got.get("reason") or "refused"))
         return
     if gnoc_endpoint.is_profile(got["program"], WS):
-        say(green("● ") + f"endpoint hunt scope: {got['host']}  ->  program={got['program']}")
+        label = got.get("label") or got["host"]
+        kind_word = f"{got.get('asset_kind')} hunt scope" if got.get("asset_kind") else "endpoint hunt scope"
+        say(green("● ") + f"{kind_word}: {label}  ->  program={got['program']}")
         for ln in gnoc_endpoint.summary(got["program"], WS).splitlines()[1:]:
             say(dim(ln))
     else:
         # the host already belongs to an intaken program: work that program, exactly as before
-        say(dim(f"  {got['host']} is already in scope for {got['program']} - using it"))
+        say(dim(f"  {got.get('label') or got['host']} is already in scope for {got['program']} - using it"))
     if redteam or gnoc_endpoint.asks_auto(text, bare_token=True):
         # "/redteam <url>" is the point-and-shoot form, and it means approvals OFF; "/hunt-endpoint
         # <url> auto" (or "... on auto") asks for the same switch. Said out loud either way.
@@ -404,7 +406,7 @@ def mission_cmd(agent, arg):
         if not got.get("ok"):
             say(red("  mission: ") + str(got.get("reason") or "refused"))
             return
-        say(green("● ") + f"mission scope: {got['host']}  ->  program={got['program']}")
+        say(green("● ") + f"mission scope: {got.get('label') or got['host']}  ->  program={got['program']}")
         agent.s["program"] = got["program"]
         agent.s["stance"] = "hunt"
         agent.s["redteam"] = True
@@ -484,7 +486,7 @@ def handle_slash(agent, line, legacy):
         if rest and not resolve_program(first):
             eps = gnoc_endpoint.endpoints("hunt " + rest)
             if eps and (gnoc_endpoint.is_hunt_order("hunt " + rest) or gnoc_endpoint.bare_target(rest)):
-                say(dim(f"  no program named {first!r} - starting an endpoint hunt on {eps[0]['host']}"))
+                say(dim(f"  no program named {first!r} - starting an endpoint hunt on {eps[0].get('label') or eps[0]['host']}"))
                 endpoint_cmd(agent, rest, loop=True)
                 return
         d = _dir_from(w[0]) if w and ("/" in w[0] or w[0].startswith("~")) else None

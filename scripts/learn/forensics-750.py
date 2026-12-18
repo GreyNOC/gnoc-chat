@@ -77,11 +77,11 @@ CWD_TOKEN_RE  = re.compile(r'/targets/([A-Za-z0-9_.\-]+)')
 # Build target -> platform map from the workspace scope files (read once, small).
 # ---------------------------------------------------------------------------
 # authoritative overrides for targets whose scope files omit a clean platform word.
-# program-20: its own PROGRAM.md is headed "reconciled from H1 API" (H1, handle
+# program-22: its own PROGRAM.md is headed "reconciled from H1 API" (H1, handle
 # researcher, confirmed in workspace memory). just-eat: Bugcrowd (no keyword in scope file,
 # resolved via text-fallback anyway, pinned here for stability).
 PLATFORM_OVERRIDE = {
-    "program-20": "H1",
+    "program-22": "H1",
     "just-eat": "Bugcrowd",
 }
 
