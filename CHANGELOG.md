@@ -30,6 +30,46 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   asked for while a model answers happens when the answer ends** (it was dropped, and the model held the GPU five
   minutes more).
 
+### Every other gap the check found, closed (engine 1.6.0)
+
+- **Downloads.** A Hugging Face file link is stored so `repair` can fetch it again, keeps the branch or tag it named
+  (`/resolve/v1.2/`), and a repo with more than 1000 files is listed to its end. `owner/name:tag` that Hugging Face
+  does not have comes from the Ollama registry (its community models). A split GGUF from a plain link fetches every
+  part, and a local split set with a part missing is refused instead of failing to load. MXFP4 (gpt-oss) and the
+  ternary TQ1_0/TQ2_0 files are recognised. A full disk stops the download at once with a clear message (the partial
+  file stays, to resume), the space for every part of a split set and for a plain link is checked before the first
+  byte, a busy server (429, 5xx) is asked again after the wait it names, and a resumed download no longer reads the
+  whole partial file again before every retry. A second file with the same name (two links ending in model.gguf)
+  gets a name of its own instead of replacing the first.
+- **Making models smaller.** One copy at a time per model (a second request is told to wait, the copy after a
+  download is listed in `ps` like the others), copies wait their turn in order, one that failed is tried again later,
+  `gnoc engine quantize <model> --cancel` stops one, the engine stopping stops its llama-quantize, and the half-made
+  file a killed engine left is cleaned up when it starts.
+- **llama.cpp builds.** A new build is started once before it replaces the one in use (one that cannot run on this
+  computer is refused and the old one stays), and the build before is kept, so `gnoc engine install --tag <old>`
+  goes back with no download. Older NVIDIA cards and drivers on Windows get CUDA 12.4 or Vulkan (CUDA 13 needs an
+  RTX 20 or newer and driver 580), NVIDIA on ARM Linux gets the CUDA ARM build, an Intel Mac is told to use
+  Homebrew's llama.cpp, and `--variant cpu` and `rocm` name real builds.
+- **The API answers as Ollama does.** `/api/generate` takes `raw`, `suffix` (fill in the middle) and `context`, and
+  returns `context`. `logprobs`, `typical_p`, `mirostat`, `num_keep`, `num_gpu` and `num_thread` work. A model's own
+  thinking is sent back to it (gpt-oss needs it beside a tool call). `load_duration` is the load this request waited
+  for, not the first one's. `/api/show` has the chat template and Ollama's parameter lines and leaves out vision when
+  it loads text only. `/api/version` is a plain version number. `/v1` answers name the model, not its file, and end
+  cleanly if llama-server stops mid-answer. A request body sent in chunks is read, cut-off tool arguments are closed
+  in the right order, and a caller that hangs up on an answer it did not stream stops the model.
+- **Running several engines and models.** Two engines on different ports sharing one folder no longer end each
+  other's loaded models as "left behind" (each port has its own runners folder and pid file), a model unloading no
+  longer holds up every other request while it exits, requests waiting to load a model are served in order, a
+  model's vision part is set aside for good only when llama.cpp cannot read its type, chat models stay loaded for a
+  picture when the GPU's free memory cannot be read, a runner whose port was taken meanwhile starts on another, and a
+  chat model asked for vectors gets the smaller cache too. A model file with a part missing or cut short is said to
+  be damaged, with `gnoc engine repair`, instead of fetching a newer llama.cpp that could not help.
+- **A shared engine.** Only this computer's own names and addresses are answered (a web page that pointed its own
+  domain at the engine is refused) unless the key is sent, one other computer cannot hold more than 32 connections,
+  a pull asked from another computer cannot fetch from this computer or its private network, and on Windows no other
+  program can take the engine's port. `gnoc engine stop` says when the engine did not stop, and a command that cannot
+  reach the engine ends with a message instead of a traceback.
+
 ### Any GGUF download loads, GPU first, and one too big is made smaller (engine 1.6.0)
 
 - **A model whose vision projector is newer than llama.cpp still loads.** Muse-Glimmer 1.5 30B from Hugging Face

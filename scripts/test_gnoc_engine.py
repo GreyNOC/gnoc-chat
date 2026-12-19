@@ -1,13 +1,16 @@
 """gnoc_engine: the model store, the downloads, and the Ollama-shaped HTTP API, against a stand-in llama-server
 (a small script that speaks llama-server's /health and streaming /v1/chat/completions), so no model is needed."""
 import contextlib
+import errno
 import hashlib
+import http.client
 import http.server
 import io
 import json
 import os
 import re
 import shutil
+import socket
 import stat
 import struct
 import sys
@@ -40,6 +43,8 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
     def do_GET(self):
+        if self.path == "/props":
+            return self._j({"bos_token": "<s>"})
         self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"ok")
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -50,6 +55,18 @@ class H(BaseHTTPRequestHandler):
             return self._j({"tokens": list(range(len(body["content"].split())))})
         if self.path == "/detokenize":
             return self._j({"content": " ".join("w%d" % t for t in body["tokens"])})
+        if self.path == "/apply-template":
+            last = body["messages"][-1]["content"]
+            return self._j({"prompt": "<s>U:" + last + "\nA:"})
+        if self.path in ("/completion", "/infill"):
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+            for i, piece in enumerate(["fil", "led"]):
+                self.wfile.write(b"data: " + json.dumps({"content": piece, "stop": False, "tokens": [100 + i]}).encode()
+                                 + b"\n\n")
+            self.wfile.write(b"data: " + json.dumps({"content": "", "stop": True, "stop_type": "limit", "tokens": [],
+                             "tokens_evaluated": 4, "tokens_predicted": 2, "timings": {"prompt_ms": 1.0,
+                             "predicted_ms": 2.0}}).encode() + b"\n\n")
+            return
         text = json.dumps(body.get("messages"))
         if "OVERFLOW" in text:
             err = json.dumps({"error": {"code": 400, "type": "exceed_context_size_error", "n_prompt_tokens": 20378,
@@ -75,7 +92,8 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(out))); self.end_headers()
             return self.wfile.write(out)
         if not self.path.endswith("/chat/completions") or not body.get("stream"):
-            out = json.dumps({"choices": [{"message": {"role": "assistant", "content": "plain"}}]}).encode()
+            out = json.dumps({"model": a[a.index("-m") + 1], "choices": [{"message": {"role": "assistant",
+                              "content": "plain"}}]}).encode()
             self.send_response(200); self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(out))); self.end_headers()
             return self.wfile.write(out)
@@ -88,6 +106,12 @@ class H(BaseHTTPRequestHandler):
             ev({"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{\"pa"}}]})
             ev({"tool_calls": [{"index": 0, "function": {"arguments": "th\": \"/etc/hostname\"}"}}]})
             ev({}, "tool_calls")
+        elif body.get("logprobs"):
+            for t in ("hel", "lo"):
+                ev({"content": t}, logprobs=None)
+                self.wfile.write(b"data: " + json.dumps({"choices": [{"index": 0, "delta": {}, "logprobs": {"content": [
+                    {"token": t, "logprob": -0.5, "bytes": list(t.encode()), "top_logprobs": []}]}}]}).encode() + b"\n\n")
+            ev({}, "stop")
         else:
             ev({"content": "hel"}); ev({"content": "lo"}); ev({}, "stop")
         self.wfile.write(b"data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 3},
@@ -510,7 +534,18 @@ class Downloading(Store):
             self.assertNotIn("Authorization", E._headers("https://registry.ollama.ai/v2/library/x/manifests/y"))
 
 
+def _builds_run(test):
+    """The fake builds of these tests are not programs: their test run before an install is taken as passed."""
+    p = mock.patch.object(E, "_runs", lambda exe, why=False: "" if why else True)
+    p.start()
+    test.addCleanup(p.stop)
+
+
 class InstallingLlamaCpp(Store):
+    def setUp(self):
+        super().setUp()
+        _builds_run(self)
+
     def release(self, members):
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as t:
@@ -566,9 +601,17 @@ class InstallingLlamaCpp(Store):
                 mock.patch.dict(os.environ):
             os.environ.pop("GNOC_LLAMA_SERVER", None)
             self.assertEqual(E.update(), {"tag": "b10", "was": "b9", "changed": True})
-            self.assertFalse(os.path.exists(old))
-            self.assertEqual(os.listdir(os.path.join(E.HOME, "llama.cpp")), ["b10-ubuntu-vulkan-x64"])
+            # the build before stays, to go back to with no download; the one before that goes
+            self.assertTrue(os.path.exists(old))
             self.assertEqual(E.update(), {"tag": "b10", "was": "b10", "changed": False})
+        newest = [{"tag_name": "b11", "assets": [{"name": "llama-b11-bin-ubuntu-vulkan-x64.tar.gz"}]}]
+        with mock.patch.object(E, "_json", return_value=newest), mock.patch.object(E, "install", install), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("GNOC_LLAMA_SERVER", None)
+            self.assertEqual(E.update(), {"tag": "b11", "was": "b10", "changed": True})
+            self.assertFalse(os.path.exists(old))
+            self.assertEqual(sorted(os.listdir(os.path.join(E.HOME, "llama.cpp"))),
+                             ["b10-ubuntu-vulkan-x64", "b11-ubuntu-vulkan-x64"])
 
     def test_android_keeps_its_android_build_name(self):
         rel = {"tag_name": "b1", "assets": [
@@ -795,6 +838,7 @@ class TheApi(ApiCase):
         runner.expires = time.time() - 0.001
         E.POOL.reap()
         self.assertEqual(self.call("/api/ps")[1][0]["models"], [])
+        E.POOL.settle()             # it exits in the background, the pool lock not held for it
         self.assertFalse(runner.alive())
 
     def vision(self, name="eyes"):
@@ -1091,6 +1135,7 @@ class NvidiaRunsOnCuda(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="gnoc-engine-cuda-")
         self.saved = self.E.HOME
         self.E.HOME = self.tmp
+        _builds_run(self)
 
     def tearDown(self):
         self.E.HOME = self.saved
@@ -2562,6 +2607,12 @@ class AnyGguf20261219(ApiCase):
             def failure(self):
                 return True, False
 
+            def failure_text(self):
+                return "unknown model architecture: m"
+
+            def _log_end(self):
+                return ""
+
             def text_only(self):
                 return False
         fails = iter([True, False])
@@ -2923,4 +2974,431 @@ class EngineQaqc20261219(ApiCase):
         self.assertTrue(r.alive())                          # in use: not cut off
         E.POOL.give(r)                                      # keep_alive defaults to 5 minutes: the unload still wins
         self.assertEqual(E.POOL.ps(), [])
+        E.POOL.settle()
         self.assertFalse(r.alive())
+
+
+@unittest.skipIf(os.name == "nt", "the stand-in llama-server is a #! script")
+class EngineGapsClosed20261219(ApiCase):
+    """The rest of the engine QAQC of 2026-12-19: downloads, the quantizer, llama.cpp builds, the API's missing
+    Ollama fields, and the server and command line."""
+
+    # --- downloads and the store
+    def test_mxfp4_and_ternary_quants_are_read_from_names_and_headers(self):
+        for name, q in (("gpt-oss-20b-MXFP4.gguf", "MXFP4"), ("m-MXFP4_MOE-00001-of-00002.gguf", "MXFP4_MOE"),
+                        ("bitnet-TQ2_0.gguf", "TQ2_0"), ("x-TQ1_0.gguf", "TQ1_0")):
+            self.assertEqual(E.QUANT_RE.search(name).group(1).upper(), q)
+        self.assertEqual((E._FILE_TYPES[36], E._FILE_TYPES[37], E._FILE_TYPES[38]), ("TQ1_0", "TQ2_0", "MXFP4_MOE"))
+
+    def test_an_8x7b_size_label_counts_every_expert(self):
+        man = {"info": {"parameter_size": "8x7B"}, "files": {}}
+        with mock.patch.object(E, "_weights_bytes", return_value=int(28e9)):
+            self.assertAlmostEqual(E._source_bpw(man), 28e9 * 8 / 56e9)
+
+    def test_a_hugging_face_file_link_is_a_source_that_can_be_pulled_again(self):
+        self.assertEqual(E.parse_hf("hf.co/o/r/sub/m-Q4_K_M.gguf"), ("o/r", None, "sub/m-Q4_K_M.gguf"))
+        self.assertEqual(E.hf_revision("https://huggingface.co/o/r/resolve/v1.2/m.gguf"), "v1.2")
+        self.assertEqual(E.hf_revision("hf.co/o/r:Q4_K_M"), "main")
+        rows = [("Q4_K_M", 10, "m-Q4_K_M.gguf", "a" * 64, ["m-Q4_K_M.gguf"])]
+        seen = {}
+
+        def files(repo, helpers=None, rev="main"):
+            seen["rev"] = rev
+            return rows, None
+
+        def blob(url, size, sha, progress, label, key=None):
+            seen["url"] = url
+            return "blobs/sha256-" + "a" * 64, "a" * 64
+        with mock.patch.object(E, "hf_files", files), mock.patch.object(E, "_fetch_blob", blob):
+            got = E._pull_hf("https://huggingface.co/o/r/resolve/v1.2/m-Q4_K_M.gguf", None)
+        self.assertEqual(seen["rev"], "v1.2")
+        self.assertIn("/resolve/v1.2/", seen["url"])
+        self.assertEqual(E.parse_hf(got.source)[0::2], ("o/r", "m-Q4_K_M.gguf"))     # repair can read it back
+        self.assertEqual(E.hf_revision(got.source), "v1.2")
+        with mock.patch.object(E, "hf_files", files), mock.patch.object(E, "_fetch_blob", blob):
+            got = E._pull_hf("hf.co/o/r/m-Q4_K_M.gguf", None)
+        self.assertEqual(got.source, "hf.co/o/r/m-Q4_K_M.gguf")       # the name it always had
+        self.assertEqual(E.parse_hf(got.source), ("o/r", None, "m-Q4_K_M.gguf"))
+
+    def test_a_listing_in_pages_is_read_to_its_end(self):
+        pages = {"https://h/api?x=1": ([{"path": "a"}], '<https://h/api?cursor=2>; rel="next"'),
+                 "https://h/api?cursor=2": ([{"path": "b"}], "")}
+
+        class R(io.BytesIO):
+            def __init__(self, url):
+                body, link = pages[url]
+                super().__init__(json.dumps(body).encode())
+                self.headers = {"Link": link}
+        with mock.patch.object(E, "_open", lambda url, extra=None, timeout=30: R(url)):
+            self.assertEqual(E._json("https://h/api?x=1", pages=True), [{"path": "a"}, {"path": "b"}])
+
+    def test_a_full_disk_stops_the_download_at_once(self):
+        calls = []
+
+        def full(*a, **k):
+            calls.append(1)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch.object(E, "_open", full), mock.patch.object(E.time, "sleep"):
+            with self.assertRaises(E.EngineError) as e:
+                E.fetch("https://x/m.gguf", os.path.join(self.tmp, "d", "m.gguf"))
+        self.assertEqual((e.exception.status, len(calls)), (507, 1))
+        self.assertIn("disk is full", str(e.exception))
+
+    def test_a_busy_server_is_asked_again_after_the_time_it_names(self):
+        data = b"GGUF" + b"x" * 60
+        tries, waits = [], []
+
+        class R(io.BytesIO):
+            status = 200
+            headers = {"Content-Length": str(len(data))}
+
+        def opener(url, extra=None, timeout=60):
+            tries.append(1)
+            if len(tries) == 1:
+                raise urllib.error.HTTPError(url, 429, "busy", {"Retry-After": "7"}, io.BytesIO(b""))
+            return R(data)
+        with mock.patch.object(E, "_open", opener), mock.patch.object(E.time, "sleep", waits.append):
+            E.fetch("https://x/m.gguf", os.path.join(self.tmp, "d", "m.gguf"))
+        self.assertEqual((len(tries), waits[0]), (2, 7.0))
+
+    def test_a_second_file_with_the_same_name_gets_a_name_of_its_own(self):
+        a, b = os.path.join(self.tmp, "a"), os.path.join(self.tmp, "b")
+        os.makedirs(a)
+        os.makedirs(b)
+        for d in (a, b):
+            with open(os.path.join(d, "model.gguf"), "wb") as f:
+                f.write(gguf_bytes())
+        first = E.pull(os.path.join(a, "model.gguf"))
+        second = E.pull(os.path.join(b, "model.gguf"))
+        self.assertEqual((first["name"], second["name"]), ("model", "model-2"))
+        self.assertEqual(E.pull(os.path.join(a, "model.gguf"))["name"], "model")   # the same file again
+        with mock.patch.object(E, "_default_name", return_value="qwen3:8b"):
+            E.pull(os.path.join(a, "model.gguf"))
+            self.assertEqual(E.pull(os.path.join(b, "model.gguf"))["name"], "qwen3-2:8b")
+
+    def test_a_split_set_with_a_part_missing_is_refused(self):
+        d = os.path.join(self.tmp, "split")
+        os.makedirs(d)
+        with open(os.path.join(d, "m-00001-of-00003.gguf"), "wb") as f:
+            f.write(gguf_bytes())
+        with open(os.path.join(d, "m-00003-of-00003.gguf"), "wb") as f:
+            f.write(b"x")
+        with self.assertRaises(E.EngineError) as e:
+            E.pull(os.path.join(d, "m-00001-of-00003.gguf"))
+        self.assertEqual(e.exception.status, 400)
+        self.assertIn("m-00002-of-00003.gguf", str(e.exception))
+
+    def test_a_community_name_hugging_face_does_not_have_comes_from_the_ollama_registry(self):
+        def hf(src, progress):
+            raise E.EngineError("huggingface.co answered 404 for /api/models/huihui_ai/x", 404)
+        got = E.Pulled("huihui_ai/x:7b", "blobs/sha256-" + "b" * 64, None, {}, "b" * 64)
+        with mock.patch.object(E, "_pull_hf", hf), mock.patch.object(E, "_pull_registry", return_value=got) as reg:
+            self.assertIs(E._pull_source("huihui_ai/x:7b", None, True), got)
+        reg.assert_called_once()
+
+    def test_a_manifest_write_waits_out_a_moment_of_windows_locking(self):
+        real = os.replace
+        n = []
+
+        def flaky(a, b):
+            n.append(1)
+            if len(n) == 1:
+                raise PermissionError("in use")
+            return real(a, b)
+        with mock.patch.object(E.os, "replace", flaky), mock.patch.object(E.time, "sleep"):
+            E._write_json(os.path.join(self.tmp, "w", "x.json"), {"a": 1})
+        with open(os.path.join(self.tmp, "w", "x.json")) as f:
+            self.assertEqual(json.load(f), {"a": 1})
+
+    def test_a_pull_asked_from_another_computer_cannot_reach_this_one(self):
+        with self.assertRaises(E.EngineError) as e:
+            E.pull("http://127.0.0.1:9/m.gguf", local_ok=False)
+        self.assertEqual(e.exception.status, 403)
+        self.assertFalse(getattr(E._NET, "public_only", False))     # the guard ends with the pull
+
+    # --- the quantizer
+    def test_one_copy_at_a_time_per_model_and_a_cancel_with_nothing_running(self):
+        man = E.need("base")
+        E._QUANT_BUSY.add(man["model"])
+        self.addCleanup(E._QUANT_BUSY.discard, man["model"])
+        with self.assertRaises(E.EngineError) as e:
+            E.quantize("base", "Q4_K_M")
+        self.assertEqual(e.exception.status, 409)
+        E._QUANT_BUSY.discard(man["model"])
+        self.assertFalse(E.cancel_quantize("base"))
+
+    def test_background_copies_wait_their_turn_and_then_run(self):
+        ran, gate = [], threading.Event()
+
+        def q(name, target, progress):
+            ran.append(name)
+            if len(ran) == 1:
+                gate.wait(5)
+            return {"quantized": {"to": "Q4_K_M"}}
+        self.addCleanup(E.QUANT_JOBS.clear)
+        self.addCleanup(E._QUANT_QUEUE.clear)
+        with mock.patch.object(E, "quantize", q):
+            first = E.quantize_in_background("base", "Q4_K_M", 1)
+            second = E.quantize_in_background("other", "Q4_K_M", 1)
+            self.assertTrue(second.get("queued"))
+            self.assertTrue(any(j.get("queued") for j in E.ps().get("quantizing") or []))
+            gate.set()
+            for _ in range(100):
+                if len(ran) == 2 and E.QUANT_JOBS.get("other", {}).get("finished"):
+                    break
+                time.sleep(0.05)
+        self.assertEqual(ran, ["base", "other"])
+        self.assertFalse(first.get("queued"))
+
+    def test_a_failed_background_copy_is_tried_again_later(self):
+        self.addCleanup(E.QUANT_JOBS.clear)
+        E.QUANT_JOBS["base"] = {"name": "base", "target": "Q4_K_M", "error": "disk full",
+                                       "finished": time.time() - E.QUANT_RETRY_S - 1, "done": 0, "total": 0}
+        with mock.patch.object(E, "AUTO_QUANT", True), mock.patch.object(E, "quantizer_path", return_value="q"), \
+                mock.patch.object(E, "plan_quant", return_value=("Q4_K_M", 1 << 30, "")), \
+                mock.patch.object(E, "quantize_in_background", return_value={"name": "base"}) as bg:
+            E.auto_quant_note(E.need("base"))
+        bg.assert_called_once()
+
+    def test_half_made_copies_an_old_engine_left_are_swept(self):
+        os.makedirs(E.BLOBS, exist_ok=True)
+        old, new = os.path.join(E.BLOBS, "quant-aa.gguf.part"), os.path.join(E.BLOBS, "quant-bb.gguf.part")
+        for p in (old, new):
+            open(p, "w").close()
+        os.utime(old, (time.time() - 3600, time.time() - 3600))
+        E.sweep_quant_parts()
+        self.assertEqual((os.path.exists(old), os.path.exists(new)), (False, True))
+
+    def test_a_file_windows_would_not_delete_is_not_said_to_be_freed(self):
+        rel = "blobs/sha256-" + "c" * 64
+        os.makedirs(E.BLOBS, exist_ok=True)
+        with open(E.blob_path(rel), "wb") as f:
+            f.write(b"x" * 100)
+        with mock.patch.object(E.os, "remove"):
+            self.assertEqual(E._drop_unused([rel]), 0)
+
+    # --- llama.cpp builds
+    def test_short_variant_names_are_real_build_names(self):
+        with mock.patch("platform.machine", return_value="x86_64"), mock.patch.object(E.os, "name", "posix"), \
+                mock.patch.object(E.sys, "platform", "linux"):
+            self.assertEqual((E._variant_alias("cpu"), E._variant_alias("vulkan")), ("ubuntu-x64", "ubuntu-vulkan-x64"))
+        with mock.patch("platform.machine", return_value="AMD64"), mock.patch.object(E.os, "name", "nt"):
+            self.assertEqual((E._variant_alias("rocm"), E._variant_alias("cpu")), ("win-rocm-10.0-x64", "win-cpu-x64"))
+
+    def test_an_older_nvidia_card_on_windows_gets_a_build_it_can_run(self):
+        def pick(cc, drv, machine="AMD64", osname="nt"):
+            with mock.patch.object(E, "gpu", return_value=("nvidia", 8 << 30)), \
+                    mock.patch.object(E, "_nvidia_caps", return_value=(cc, drv)), \
+                    mock.patch("platform.machine", return_value=machine), mock.patch.object(E.os, "name", osname), \
+                    mock.patch.object(E.sys, "platform", "win32" if osname == "nt" else "linux"), \
+                    mock.patch.object(E, "on_android", return_value=False):
+                return E.pick_variant()
+        self.assertEqual(pick(8.9, 581), E.WIN_CUDA_VARIANT)
+        self.assertEqual(pick(6.1, 560), "win-cuda-12.4-x64")
+        self.assertEqual(pick(3.5, 470), "win-vulkan-x64")
+        self.assertEqual(pick(None, None), E.WIN_CUDA_VARIANT)
+        self.assertEqual(pick(9.0, 580, "aarch64", "posix"), "ubuntu-cuda-13.5-arm64")
+
+    def test_a_build_that_does_not_start_never_replaces_the_one_in_use(self):
+        rel = {"tag_name": "b2", "assets": [{"name": "llama-b2-bin-ubuntu-x64.tar.gz", "browser_download_url": "u",
+                                             "size": 1}]}
+
+        def fetch(url, arc, size, sha, progress, label):
+            os.makedirs(os.path.dirname(arc), exist_ok=True)
+            open(arc, "w").close()
+
+        def unpack(arc, dest, label):
+            os.makedirs(dest, exist_ok=True)
+            open(os.path.join(dest, "llama-server"), "w").close()
+        E._write_json(os.path.join(E.HOME, "current.json"), {"server": "/old/llama-server", "tag": "b1"})
+        with mock.patch.object(E, "_releases", return_value=[rel]), mock.patch.object(E, "fetch", side_effect=fetch), \
+                mock.patch.object(E, "_unpack", side_effect=unpack), mock.patch.object(E, "_exe",
+                                                                                     return_value="llama-server"), \
+                mock.patch.object(E, "_runs", lambda exe, why=False: "libvulkan.so.1: cannot open" if why else False):
+            with self.assertRaises(E.EngineError) as e:
+                E.install("ubuntu-x64")
+        self.assertIn("does not start", str(e.exception))
+        self.assertEqual(E.build_info()["tag"], "b1")
+        self.assertFalse(any(d.endswith(".new") for d in os.listdir(os.path.join(E.HOME, "llama.cpp"))))
+
+    def test_an_intel_mac_is_told_where_to_get_llama_cpp(self):
+        with mock.patch.object(E, "_releases", return_value=[{"tag_name": "b2", "assets": []}]):
+            with self.assertRaises(E.EngineError) as e:
+                E.install("macos-x64")
+        self.assertIn("brew install llama.cpp", str(e.exception))
+
+    # --- runners and the API
+    def test_sampling_options_reach_llama_server_and_num_gpu_reloads_with_it(self):
+        self.chat(options={"typical_p": 0.9, "mirostat": 2, "mirostat_tau": 4.0, "num_keep": 5})
+        body = self.sent()[-1]["body"]
+        self.assertEqual((body["typical_p"], body["mirostat"], body["mirostat_tau"], body["n_keep"]), (0.9, 2, 4.0, 5))
+        self.chat(options={"num_gpu": 0, "num_thread": 3})
+        argv = self.sent()[-1]["argv"]
+        self.assertEqual((argv[argv.index("-ngl") + 1], argv[argv.index("-t") + 1]), ("0", "3"))
+
+    def test_only_the_request_that_loaded_the_model_reports_the_load_time(self):
+        _st, rows = self.chat(stream=False)
+        _st, again = self.chat(stream=False)
+        self.assertEqual(again[0]["load_duration"], 0)
+        self.assertGreaterEqual(rows[0]["load_duration"], 0)
+
+    def test_the_models_own_thinking_goes_back_to_it(self):
+        self.chat(messages=[{"role": "user", "content": "hi"},
+                            {"role": "assistant", "content": "x", "thinking": "I considered y"},
+                            {"role": "user", "content": "and?"}])
+        self.assertEqual(self.sent()[-1]["body"]["messages"][1]["reasoning_content"], "I considered y")
+
+    def test_logprobs_are_returned_as_ollama_returns_them(self):
+        _st, rows = self.chat(stream=False, logprobs=True, top_logprobs=3)
+        self.assertEqual(self.sent()[-1]["body"]["top_logprobs"], 3)
+        self.assertEqual([(t["token"], t["logprob"]) for t in rows[0]["logprobs"]], [("hel", -0.5), ("lo", -0.5)])
+
+    def test_generate_raw_and_suffix_use_llama_servers_own_endpoints(self):
+        _st, rows = self.call("/api/generate", {"model": "base", "prompt": "<raw>", "raw": True, "stream": False})
+        sent = self.sent()[-1]
+        self.assertEqual((sent["path"], sent["body"]["prompt"]), ("/completion", "<raw>"))
+        self.assertEqual((rows[0]["response"], rows[0]["done_reason"]), ("filled", "length"))
+        self.assertEqual(rows[0]["context"][-2:], [100, 101])
+        _st, rows = self.call("/api/generate", {"model": "base", "prompt": "def f(", "suffix": "):", "stream": False})
+        sent = self.sent()[-1]
+        self.assertEqual((sent["path"], sent["body"]["input_prefix"], sent["body"]["input_suffix"]),
+                         ("/infill", "def f(", "):"))
+        self.assertEqual(rows[0]["response"], "filled")
+
+    def test_generate_returns_a_context_and_goes_on_from_one(self):
+        _st, rows = self.call("/api/generate", {"model": "base", "prompt": "hi there", "stream": False})
+        ctx = rows[0]["context"]
+        self.assertTrue(ctx and all(isinstance(t, int) for t in ctx))
+        self.call("/api/generate", {"model": "base", "prompt": "more", "context": ctx, "stream": False})
+        sent = [x for x in self.sent() if x["path"] == "/completion"][-1]
+        self.assertEqual(sent["body"]["prompt"][:len(ctx)], ctx)
+        self.assertEqual(sent["body"]["prompt"][-1], "U:more\nA:")    # the template's BOS is not repeated
+
+    def test_a_chunked_request_body_is_read(self):
+        c = http.client.HTTPConnection(self.at, timeout=30)
+        body = json.dumps({"model": "base", "messages": [{"role": "user", "content": "hi"}], "stream": False}).encode()
+        c.putrequest("POST", "/api/chat")
+        c.putheader("Content-Type", "application/json")
+        c.putheader("Transfer-Encoding", "chunked")
+        c.endheaders()
+        for part in (body[:10], body[10:]):
+            c.send(b"%x\r\n%s\r\n" % (len(part), part))
+        c.send(b"0\r\n\r\n")
+        r = c.getresponse()
+        self.assertEqual((r.status, json.loads(r.read())["message"]["content"]), (200, "hello"))
+        c.close()
+
+    def test_version_is_a_plain_version_number(self):
+        _st, rows = self.call("/api/version")
+        self.assertEqual((rows[0]["version"], rows[0]["engine"]), (E.VERSION, "gnoc"))
+        self.assertRegex(rows[0]["version"], r"^\d+\.\d+\.\d+$")
+
+    def test_show_gives_the_template_and_ollamas_parameter_lines(self):
+        _st, rows = self.call("/api/show", {"model": "base"})
+        self.assertIn("enable_thinking", rows[0]["template"])
+        self.assertIn("num_ctx", rows[0]["parameters"])
+        self.assertIn("PARAMETER num_ctx 8192", rows[0]["modelfile"])
+
+    def test_v1_answers_name_the_model_not_its_file(self):
+        req = urllib.request.Request(f"http://{self.at}/v1/chat/completions", json.dumps(
+            {"model": "base", "messages": [{"role": "user", "content": "hi"}]}).encode(),
+            {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            self.assertEqual(json.loads(r.read())["model"], "base:latest")
+
+    def test_cut_off_tool_arguments_are_closed_in_order(self):
+        self.assertEqual(E.repair_json_args('{"a": [1, {"b": 2'), {"a": [1, {"b": 2}]})
+        self.assertEqual(E.repair_json_args('{"a": 1,}'), {"a": 1})
+        self.assertEqual(E.repair_json_args('{"cmd": "ls -l'), {"cmd": "ls -l"})
+
+    def test_an_unstreamed_answer_stops_when_the_caller_hangs_up(self):
+        closed = []
+
+        def chunks():
+            try:
+                for i in range(1000):
+                    yield {"message": {"content": str(i)}}
+                    time.sleep(0.002)
+            finally:
+                closed.append(1)
+        h = E.Handler.__new__(E.Handler)
+        h._gone = lambda: True
+        with self.assertRaises(E.Cancelled):
+            list(h._watched(chunks()))
+        self.assertEqual(closed, [1])      # llama-server's connection is closed with it
+
+    def test_each_engine_port_has_its_own_runners_and_pid_file(self):
+        self.assertTrue(E.runners_dir(11434).endswith(os.sep + "runners"))
+        self.assertTrue(E.runners_dir(11435).endswith(os.sep + "runners-11435"))
+        self.assertEqual(E.pidfile(11434), E.PIDFILE)
+        self.assertTrue(E.pidfile(11435).endswith("engine-11435.pid"))
+
+    def test_with_free_gpu_memory_unknown_the_chat_models_stay(self):
+        self.chat()
+        with mock.patch.object(E, "free_vram_mib", return_value=None), \
+                mock.patch.object(E, "gpu", return_value=("", 0)):
+            self.assertEqual(E._free_gpu(2048), (None, False))
+        self.assertEqual(len(E.POOL.ps()), 1)
+
+    # --- the server and the command line
+    def handler(self, host, bound="0.0.0.0", auth=""):
+        h = E.Handler.__new__(E.Handler)
+        h.headers = {"Host": host, **({"Authorization": auth} if auth else {})}
+        h.server = types.SimpleNamespace(server_address=(bound, 11434), start_key="k1")
+        return h
+
+    def test_a_shared_engine_answers_only_to_its_own_names_or_the_key(self):
+        self.assertTrue(self.handler("192.168.1.20:11434")._allowed())
+        self.assertTrue(self.handler("[fe80::1]:11434")._allowed())
+        self.assertTrue(self.handler(socket.gethostname() + ":11434")._allowed())
+        self.assertFalse(self.handler("rebind.example.com:11434")._allowed())
+        self.assertTrue(self.handler("proxy.example.com", auth="Bearer k1")._allowed())
+        self.assertFalse(self.handler("rebind.example.com", bound="127.0.0.1")._allowed())
+
+    def test_one_other_computer_cannot_hold_every_connection(self):
+        srv = E._Server(("127.0.0.1", 0), E.Handler)
+        self.addCleanup(srv.server_close)
+        srv._conns["10.0.0.5"] = srv.PER_HOST
+        with mock.patch.object(srv, "shutdown_request") as shut, mock.patch.object(
+                E.ThreadingHTTPServer, "process_request") as go:
+            srv.process_request(object(), ("10.0.0.5", 5000))
+            srv.process_request(object(), ("127.0.0.1", 5000))
+        self.assertEqual((shut.call_count, go.call_count), (1, 1))
+
+    def test_stop_says_when_the_engine_was_not_running_and_errors_end_with_a_message(self):
+        with mock.patch.object(E, "running", return_value=None):
+            self.assertIsNone(E.stop())
+        err = io.StringIO()
+        with mock.patch.dict(E.COMMANDS, {"x": (lambda r, o: (_ for _ in ()).throw(
+                urllib.error.URLError("refused")), False)}), mock.patch.object(E.sys, "stderr", err):
+            self.assertEqual(E.main(["x"]), 1)
+        self.assertIn("refused", err.getvalue())
+
+
+class DamagedIsNotTooNew20261219(Store):
+    def runner(self, log):
+        r = types.SimpleNamespace(name="m", man={"name": "m", "model": "blobs/x"}, text_only=lambda: False)
+
+        def start():
+            raise E.EngineError("llama-server exited", 500)
+        r.start, r.failure = start, lambda: E.load_failure(log)
+        r.failure_text, r._log_end = (lambda: log), (lambda: "")
+        return r
+
+    def test_a_missing_tensor_in_a_damaged_file_asks_for_a_repair_not_a_newer_llama_cpp(self):
+        log = "llama_model_load: error loading model: missing tensor 'blk.30.attn_q.weight'"
+        with mock.patch.object(E, "_problems", return_value=[("", "1 of the 2 parts of its model file are missing")]), \
+                mock.patch.object(E, "update_for_new_model") as upd:
+            with self.assertRaises(E.EngineError) as e:
+                E.Pool._start(lambda: self.runner(log))
+        self.assertEqual(e.exception.status, 410)
+        self.assertIn("gnoc engine repair m", str(e.exception))
+        upd.assert_not_called()
+
+    def test_a_missing_tensor_in_a_whole_file_still_tries_a_newer_llama_cpp(self):
+        log = "llama_model_load: error loading model: missing tensor 'blk.0.ssm_a'"
+        with mock.patch.object(E, "_problems", return_value=[]), \
+                mock.patch.object(E, "update_for_new_model", return_value=False) as upd:
+            with self.assertRaises(E.EngineError):
+                E.Pool._start(lambda: self.runner(log))
+        upd.assert_called_once()
