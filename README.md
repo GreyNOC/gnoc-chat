@@ -258,7 +258,13 @@ opens another bucket and a row for one image repo never opens a sibling repo. Tw
 `bucket_probe` (read-only exposure sweep/list/get; `put` asks first) and `container_probe` (registry
 auth check, tags, manifest, image config with env values hidden unless `show_values=true`, and a capped
 in-memory layer scan).
-it that resolves publicly under the same site is added on its first probe, so you do not edit `SCOPE.txt`.
+The same assets work from **`gnoc code`**: `gnoc code --endpoint s3://bucket` (alias `--asset`; also
+`ghcr.io/org/app:tag`, a repo URL, `app:<id>`, `ip:<addr>`, `cidr:<range>`, `asset:<name>`) mints one asset as the
+whole scope, sets `HUNT_TARGET`, and gives OpenCode the same per-kind ASSET HUNT brief the chat uses. In that
+session (or a terminal) the chat's two tools are available as `gnoc asset bucket check|list|get|head` and
+`gnoc asset container inspect|ping|tags|manifest|config|layers` (program from `HUNT_TARGET` or `--program`;
+bucket `put` asks at a terminal; the exact asset scope is enforced in code). `gnoc gui --code [folder]` opens
+gnoc chat's own agent in Code mode with the full tool set.
 Useful commands inside the chat:
 
 | Command | What it does |

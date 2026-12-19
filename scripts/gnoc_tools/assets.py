@@ -674,4 +674,224 @@ def _finish_container(out, notes, caps):
     return "\n".join(out)
 
 
-__all__ = ["t_bucket_probe", "t_container_probe", "BUCKET_ACTIONS", "CONTAINER_ACTIONS"]
+
+
+# --------------------------------------------------------------------------- gnoc code / CLI bridge
+_ASSET_CLI_USAGE = """usage:
+  gnoc asset bucket <check|list|get|head> [--program H] [--target ASSET] [--key K] [--prefix P] [--max-keys N]
+  gnoc asset container <inspect|ping|tags|manifest|config|layers> [--program H] [--target ASSET]
+                       [--show-values] [--max-layers N] [--max-bytes N]
+  gnoc asset brief [--program H] [--target ASSET] [--goal TEXT]
+
+These are the same bucket_probe / container_probe tools gnoc chat uses, from a shell: gnoc code
+--endpoint <asset> pins HUNT_TARGET and uses them in its task brief. The program is --program, else
+$HUNT_TARGET, else the single asset profile in the workspace; the exact asset scope in
+targets/<program>/SCOPE.txt is enforced through the same Python gate as the chat tools.
+bucket 'put' is a write: it is refused without a terminal and asks you to type 'put' to confirm."""
+
+
+def code_brief(asset, program, rows=None, goal=""):
+    """The task brief `gnoc code --endpoint <asset>` hands OpenCode.
+
+    It carries the same per-kind asset-hunting guidance gnoc chat's ASSET HUNT block gives its lead and
+    names the `gnoc asset ...` commands that run the two asset tools from bash in that session."""
+    import gnoc_assets as A
+    kind = str((asset or {}).get("kind") or "")
+    label = A.label(asset)
+    rows = list(rows) if rows is not None else A.scope_rows(asset)
+    hint = A.hunt_hint(asset)
+    if kind == "bucket":
+        how = ("run the same tool gnoc chat uses, from bash:\n"
+               "  gnoc asset bucket check                        # read-only exposure sweep\n"
+               "  gnoc asset bucket list [--prefix P] [--max-keys N]\n"
+               "  gnoc asset bucket get --key K                  # one object (read only)\n"
+               "  gnoc asset bucket head --key K                 # metadata only\n"
+               "bucket_probe 'put' is a write and is NOT available here; it needs the gnoc chat approval.")
+        focus = "anonymous read/list/write, public ACL or policy, website hosting, CORS, exposed objects"
+    elif kind == "container":
+        how = ("run the same tool gnoc chat uses, from bash:\n"
+               "  gnoc asset container inspect                   # ping + tags + manifest + config + layers\n"
+               "  gnoc asset container ping | tags | manifest | config | layers\n"
+               "  gnoc asset container config --show-values      # only when the values are the finding\n"
+               "No writes: never push, delete or retag an image from this session.")
+        focus = "leaked credentials in config/layers, broad registry visibility, mutable or unsigned tags, build args"
+    elif kind == "repo":
+        how = ("clone it shallow into targets/<handle>/recon/source/ with your own tools, then grep and read it; "
+               "use gnoc chat's sast/find_symbol/repo_map when you want the harness's static passes.")
+        focus = "secrets in history/config, authz gaps, injection sinks, CI/workflow weaknesses, risky dependencies"
+    elif kind == "app":
+        how = ("no live host is in scope: research the store listing and package metadata (web_search, web_fetch "
+               "or osint in gnoc chat); if the operator supplies an APK/IPA, analyse it statically with /re on it.")
+        focus = "client secrets, endpoint map, exported components, weak auth storage or crypto, deep links"
+    elif kind in ("ip", "cidr"):
+        how = ("probe ONLY the addresses in this scope with your tools (or http_request / sweep in gnoc chat): "
+               "no port scan outside the range, no flooding, no brute force.")
+        focus = "exposed services, auth bypass, default credentials, internal-service reachability"
+    else:
+        how = "no live host was minted: research the named asset (web_search or osint in gnoc chat) and stay on it."
+        focus = "what the operator asked about this asset"
+    out = [
+        f"ASSET HUNT - one operator-authorized {kind or 'asset'} asset.",
+        "",
+        f"ASSET: {label}",
+        f"SCOPE HANDLE: {program}  (HUNT_TARGET is set to it)",
+        f"SCOPE (targets/{program}/SCOPE.txt):",
+    ]
+    out += ["  " + str(r) for r in rows] or ["  (no scope rows)"]
+    out += [
+        "IN SCOPE: exactly this asset. No sibling bucket/image/repo, no provider console, no subdomain, "
+        "no other host or range.",
+        "",
+        "WHAT THIS IS: " + hint,
+        "",
+        "HOW TO WORK IT HERE: " + how,
+        "",
+        "There is no bug bounty program behind this: no platform export, no policy page, no filing.",
+        f"Write confirmed findings with evidence under targets/{program}/; do not submit anything anywhere.",
+        "FOCUS: " + (goal or focus) + ".",
+    ]
+    return "\n".join(out)
+
+
+def _cli_pick_asset(program, target=""):
+    """(asset, why, rows) for the one asset selected by --target (or the only typed asset in scope)."""
+    import gnoc_assets as A
+    assets = _scope_assets(program)
+    if not assets:
+        return None, (f"refused: {program} has no typed asset in its SCOPE.txt (name one with "
+                      f"gnoc endpoint add <asset> or gnoc code --endpoint <asset>)"), []
+    if target:
+        want = A.parse_target(str(target), allow_bare=True) or A.from_any(str(target))
+        if want is not None:
+            key = A.key_identity(want)
+            for a in assets:
+                if A.key_identity(a) == key:
+                    return a, "", A.scope_rows(a)
+        return None, f"refused: {target!r} is not an asset in {program}'s SCOPE.txt", []
+    if len(assets) == 1:
+        return assets[0], "", A.scope_rows(assets[0])
+    return None, ("pass --target <one of>: " + ", ".join(A.label(a) for a in assets[:8])), []
+
+
+def cli(argv, ws=None):
+    """`gnoc asset ...`: the bucket_probe / container_probe tools from a shell (gnoc code --endpoint)."""
+    import sys as _sys
+    import types
+
+    argv = list(argv or [])
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(_ASSET_CLI_USAGE)
+        return 0 if argv else 2
+    kind = argv[0].strip().lower()
+    if kind not in ("bucket", "container", "brief"):
+        print(f"bad arguments: unknown asset kind {kind!r}\n" + _ASSET_CLI_USAGE)
+        return 2
+    action = ""
+    opts = {}
+    shows = False
+    allowed = ("program", "target", "key", "prefix", "max_keys", "max_layers", "max_bytes", "body", "goal")
+    rest = argv[1:]
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("-h", "--help"):
+            print(_ASSET_CLI_USAGE)
+            return 0
+        if a in ("--show-values", "--show_values"):
+            shows = True
+            i += 1
+            continue
+        if a.startswith("--"):
+            key = a[2:].replace("-", "_")
+            if key not in allowed:
+                print(f"bad arguments: unknown option {a}\n" + _ASSET_CLI_USAGE)
+                return 2
+            if i + 1 >= len(rest):
+                print(f"bad arguments: {a} needs a value\n" + _ASSET_CLI_USAGE)
+                return 2
+            opts[key] = rest[i + 1]
+            i += 2
+            continue
+        if not action and kind != "brief":
+            action = a.strip().lower()
+            i += 1
+            continue
+        print(f"bad arguments: unexpected {a!r}\n" + _ASSET_CLI_USAGE)
+        return 2
+
+    ws = ws or os.environ.get("GNOC_WORKSPACE") or os.environ.get("GNOC_WS") or os.getcwd()
+    ws = os.path.abspath(str(ws))
+    STATE.ws = ws
+    try:
+        import gnoc_agent as G
+        G.WS = ws
+        G.STATE.ws = ws
+    except Exception:  # noqa: BLE001 - the tool functions only need STATE.ws + ctx
+        pass
+    try:
+        import gnoc_hunt
+        gnoc_hunt.WS = ws
+    except Exception:  # noqa: BLE001
+        pass
+
+    prog = str(opts.get("program") or os.environ.get("HUNT_TARGET") or "").strip()
+    if not prog:
+        try:
+            import gnoc_endpoint as E
+            cands = []
+            for p in E.all_profiles(ws):
+                if isinstance(p.get("asset"), dict) and not p.get("revoked"):
+                    h = str(p.get("handle") or p.get("program") or "")
+                    if h:
+                        cands.append(h)
+            prog = cands[0] if len(cands) == 1 else ""
+        except Exception:  # noqa: BLE001
+            prog = ""
+    if not prog:
+        print("refused: no asset program - pass --program <handle> or set HUNT_TARGET "
+              "(gnoc code --endpoint <asset> sets it for its session)")
+        return 1
+    ctx = types.SimpleNamespace(program=prog, s={"program": prog}, auto=False)
+
+    if kind == "brief":
+        asset, why, rows = _cli_pick_asset(prog, str(opts.get("target") or ""))
+        if asset is None:
+            print(why)
+            return 1
+        print(code_brief(asset, prog, rows=rows, goal=str(opts.get("goal") or "")))
+        return 0
+
+    if kind == "bucket":
+        if action not in BUCKET_ACTIONS:
+            print(f"bad arguments: action must be one of {', '.join(BUCKET_ACTIONS)}; got {action!r}\n"
+                  + _ASSET_CLI_USAGE)
+            return 2
+        if action == "put":
+            asset, why, _rows = _cli_pick_asset(prog, str(opts.get("target") or ""))
+            if asset is None:
+                print(why)
+                return 1
+            import gnoc_assets as A
+            if not _sys.stdin.isatty():
+                print("refused: bucket put is a write and needs your approval at a terminal. Run it from "
+                      "gnoc chat (the approval layer asks first) or from an interactive terminal.")
+                return 1
+            ans = input(f"PUT a test object into {A.label(asset)}? type 'put' to confirm: ").strip().lower()
+            if ans != "put":
+                print("refused: not confirmed; nothing was sent")
+                return 1
+        out = t_bucket_probe(ctx, target=opts.get("target"), action=action, key=str(opts.get("key") or ""),
+                             prefix=str(opts.get("prefix") or ""), max_keys=opts.get("max_keys", 20),
+                             body=opts.get("body", ""))
+    else:
+        if action not in CONTAINER_ACTIONS:
+            print(f"bad arguments: action must be one of {', '.join(CONTAINER_ACTIONS)}; got {action!r}\n"
+                  + _ASSET_CLI_USAGE)
+            return 2
+        out = t_container_probe(ctx, target=opts.get("target"), action=action, show_values=shows,
+                                max_layers=opts.get("max_layers", 8), max_bytes=opts.get("max_bytes", 2000000))
+    print(out)
+    return 1 if str(out).startswith(("refused", "bad arguments", "nothing to send")) else 0
+
+
+__all__ = ["t_bucket_probe", "t_container_probe", "cli", "code_brief", "BUCKET_ACTIONS", "CONTAINER_ACTIONS"]

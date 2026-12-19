@@ -5,6 +5,21 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### `gnoc code` asset hunts and the `gnoc asset` command
+
+- **`gnoc code --endpoint <asset>` (alias `--asset <asset>`)** mints one non-host asset the same way the chat
+  does: `s3://bucket[?region=r]`, `gs://bucket`, `az://account/container`, `ghcr.io/org/app:tag` (or
+  `@sha256:...`), `https://github.com/org/repo`, `app:<id>`, `ip:<public>`, `cidr:<range>` or `asset:<name>`.
+  For an asset the OpenCode task brief now carries gnoc chat's per-kind ASSET HUNT guidance and the exact
+  scope rows, not the host-only endpoint brief.
+- **`gnoc asset` runs the same `bucket_probe` / `container_probe` tools from a shell**, so a `gnoc code`
+  session can use them: `gnoc asset bucket check|list|get|head`,
+  `gnoc asset container inspect|ping|tags|manifest|config|layers`, and `gnoc asset brief` for the current
+  asset. The program comes from `--program`, `$HUNT_TARGET` (pinned by `gnoc code --endpoint`), or the
+  workspace's one asset profile; the exact asset scope is enforced through the same Python gate as the chat
+  tools. `bucket put` stays a write: refused without a terminal, and it asks you to type `put` to confirm.
+- `gnoc help` now spells out the full `gnoc code` asset syntax and the `gnoc asset` commands.
+
 ### Asset hunts: buckets, container images, repos, apps, IPs/CIDRs
 
 - **`/endpoint`, `/hunt`, `/redteam`, `/mission`, `gnoc endpoint add`, `gnoc chat --endpoint` and a typed

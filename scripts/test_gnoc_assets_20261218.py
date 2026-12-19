@@ -11,6 +11,7 @@ Pins the three halves of the feature:
     VALUES by default, never follow an off-host redirect, and keep writes behind approval.
 No network: every tool case mocks _program_gate/_send or _fetch_bytes in a temp workspace.
 """
+import contextlib
 import io
 import json
 import os
@@ -602,6 +603,118 @@ class ToolWiring(unittest.TestCase):
         self.assertIsNone(approval._told_not_to(ctx, "container_probe", {"action": "inspect"}))
         self.assertIsNone(approval._told_not_to(ctx, "bucket_probe", {"action": "check"}))
         self.assertIn("held, not run", approval._told_not_to(ctx, "bucket_probe", {"action": "put", "key": "x"}))
+
+
+
+class AssetCLI(_FakeNet):
+    """`gnoc asset ...`: the same bucket_probe / container_probe tools from a shell (gnoc code)."""
+
+    def _run_cli(self, argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = TA.cli(argv, ws=self.ws)
+        return rc, buf.getvalue()
+
+    def test_bucket_check_uses_the_patched_gate_and_prints_the_tool_output(self):
+        p1, p2 = self._patch()
+        with p1, p2:
+            rc, out = self._run_cli(["bucket", "check", "--program", self.bucket_prog])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("bucket_probe s3://" + BUCKET, out)
+        self.assertEqual(len(self.calls), 14)
+        self.assertTrue(all(c["program"] == self.bucket_prog for c in self.calls))
+
+    def test_container_ping_uses_the_patched_gate(self):
+        self.responses["https://ghcr.io/v2/"] = self._resp(200, "{}")
+        p1, p2 = self._patch()
+        with p1, p2:
+            rc, out = self._run_cli(["container", "ping", "--program", self.container_prog])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("container_probe ghcr.io/demo-org/demo-app:1.2", out)
+        self.assertIn("ping: HTTP 200", out)
+
+    def test_refusals_usage_and_the_wrong_asset_kind(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HUNT_TARGET", None)
+            rc, out = self._run_cli(["bucket", "check"])
+        self.assertEqual(rc, 1)
+        self.assertIn("no asset program", out)
+        rc, out = self._run_cli(["bucket", "frobnicate", "--program", self.bucket_prog])
+        self.assertEqual(rc, 2)
+        self.assertIn("action must be one of", out)
+        rc, out = self._run_cli(["container", "ping", "--program", self.bucket_prog])
+        self.assertEqual(rc, 1)
+        self.assertIn("has no container", out)
+        rc, out = self._run_cli(["bucket", "check", "--not-an-option", "x"])
+        self.assertEqual(rc, 2)
+        self.assertIn("unknown option", out)
+
+    def test_put_needs_a_terminal_and_explicit_confirmation(self):
+        p1, p2 = self._patch()
+        with p1, p2, mock.patch.object(sys, "stdin", io.StringIO()):   # not a tty
+            rc, out = self._run_cli(["bucket", "put", "--program", self.bucket_prog, "--key", "x.txt"])
+        self.assertEqual(rc, 1)
+        self.assertIn("bucket put is a write", out)
+        self.assertEqual(self.calls, [])
+
+        class Tty(io.StringIO):
+            def isatty(self):
+                return True
+
+        with p1, p2, mock.patch.object(sys, "stdin", Tty()), mock.patch("builtins.input", return_value="no"):
+            rc, out = self._run_cli(["bucket", "put", "--program", self.bucket_prog, "--key", "x.txt"])
+        self.assertEqual(rc, 1)
+        self.assertIn("not confirmed", out)
+        self.assertEqual(self.calls, [])
+
+        with p1, p2, mock.patch.object(sys, "stdin", Tty()), mock.patch("builtins.input", return_value="put"):
+            rc, out = self._run_cli(["bucket", "put", "--program", self.bucket_prog, "--key", "x.txt"])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.calls[-1]["method"], "PUT")
+        self.assertTrue(self.calls[-1]["url"].endswith("/x.txt"))
+
+    def test_brief_prints_the_asset_guidance_and_the_gnoc_asset_commands(self):
+        rc, out = self._run_cli(["brief", "--program", self.bucket_prog, "--goal", "check public access"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("ASSET HUNT", out)
+        self.assertIn("BUCKET s3://" + BUCKET, out)
+        self.assertIn("gnoc asset bucket check", out)
+        self.assertIn("gnoc asset bucket get --key K", out)
+        self.assertIn("OBJECT STORAGE BUCKET", out)
+        self.assertIn("FOCUS: check public access.", out)
+        rc, out = self._run_cli(["brief", "--program", self.container_prog])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("CONTAINER ghcr.io/demo-org/demo-app:1.2", out)
+        self.assertIn("gnoc asset container inspect", out)
+
+
+class CodeAssetSyntax(unittest.TestCase):
+    """`gnoc code --endpoint <asset>` carries the gnoc chat asset guidance and `gnoc asset` CLI."""
+
+    def test_launcher_ships_the_asset_code_syntax(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "gnoc"), encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn('for flag in ("--endpoint", "--hunt-endpoint", "--asset"):', src)
+        self.assertIn('"asset": lambda: sys.exit(__import__("gnoc_tools.assets", fromlist=["cli"]).cli(args, WS))', src)
+        self.assertIn("code_brief(got[\"asset\"], got[\"program\"], goal=goal)", src)
+        self.assertIn("gnoc code [bugbounty|website|<path>] [--on desktop] [--model <name>] [--endpoint|--asset", src)
+        self.assertIn("gnoc asset bucket <check|list|get|head>", src)
+        self.assertIn("gnoc asset container <inspect|ping|tags|manifest|config|layers>", src)
+
+    def test_code_brief_covers_every_asset_kind(self):
+        samples = ["s3://" + BUCKET, CONTAINER, REPO, "app:com.example.demo", "ip:93.184.216.34",
+                   "cidr:93.184.216.0/24", "asset:demo-asset"]
+        for raw in samples:
+            asset = A.from_any(raw)
+            self.assertIsNotNone(asset, raw)
+            text = TA.code_brief(asset, "endpoint-demo")
+            self.assertIn("ASSET HUNT - one operator-authorized", text, raw)
+            self.assertIn("SCOPE HANDLE: endpoint-demo", text, raw)
+            self.assertIn("IN SCOPE: exactly this asset", text, raw)
+            self.assertIn("FOCUS:", text, raw)
+        self.assertIn("gnoc asset container", TA.code_brief(A.from_any(CONTAINER), "p"))
+        self.assertIn("gnoc asset bucket", TA.code_brief(A.from_any("s3://" + BUCKET), "p"))
 
 
 class HookGate(unittest.TestCase):
