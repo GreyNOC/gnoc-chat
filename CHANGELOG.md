@@ -5,6 +5,30 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Any GGUF download loads, GPU first, and one too big is made smaller (engine 1.6.0)
+
+- **A model whose vision projector is newer than llama.cpp still loads.** Muse-Glimmer 1.5 30B from Hugging Face
+  failed every message ("the model engine could not load ...") because llama.cpp knew the model but not its
+  projector type (`unknown projector type: muse-glimmer-1.5`), and llama-server exits when the projector fails.
+  The engine now loads such a model text only (it says so in `gnoc engine ps`, and refuses an image plainly), and
+  remembers it for that llama.cpp build so the next load does not fail first.
+- **A model too new for this llama.cpp fetches the newest build and loads again**, once per build (an unknown
+  architecture, tokenizer, tensor type or projector type). `GNOC_ENGINE_AUTO_UPDATE=0` turns it off.
+- **The GPU holds the model before the projector.** When the model and its projector do not both fit the GPU's free
+  memory, the projector runs on the CPU (`--no-mmproj-offload`) and its room on the card goes to the model's layers:
+  llama.cpp's fit reserved a 3.6 GB F16 projector on the GPU first, and Muse-Glimmer 1.5 30B had 11 of its 53
+  layers on an 8 GB card; with the projector on the CPU it has 43.
+- **A model too big for this computer is quantised to fit with llama-quantize** (it ships in every llama.cpp build
+  the engine installs, Windows included). After a download that is bigger than the GPU and RAM together, the engine
+  makes the best quantisation that fits (the best that runs mostly on the GPU, down to Q3_K_M; else what runs at
+  all), with progress, and removes the original. A too-big model already in the store is made smaller in the
+  background the first time it is asked for, and answers once it is done. A copy that comes out bigger than its
+  estimate is made again one step smaller from the original, never from the copy. By hand:
+  `gnoc engine quantize <model> [Q8_0|Q6_K|Q5_K_M|Q4_K_M|Q3_K_M|Q2_K]`. `GNOC_ENGINE_AUTO_QUANT=0` turns it off.
+- **A failed load says why, in full.** The engine's reason is the log's error lines without llama.cpp's timestamp
+  prefixes and blob paths, and the chat's "model error" line keeps 500 characters (it was 160, which cut the reason
+  off after a long model name).
+
 ### `/approvals off` covers the new features and the taint / copy walls
 
 - **`/approvals off` (and `/auto on`, `/redteam`) now really switches approval prompts off for the session.**

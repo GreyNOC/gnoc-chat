@@ -3643,7 +3643,9 @@ class Agent:
         except Exception as e:
             INTERRUPT.set()  # a /deep side worker or straggler bot must not keep probing after the turn died
             SPIN.stop()
-            say(red(f"  model error: {type(e).__name__}: {str(e)[:160]}")
+            # 500 (what gnoc code keeps), not 160: the engine's reason comes after the model's name, and a long name
+            # left "the model engine could not load muse-glimmer-1.5-30b-uncensored-oc" with no reason (2026-12-19)
+            say(red(f"  model error: {type(e).__name__}: {str(e)[:500]}")
                 + dim(f"  (chat saved; gnoc chat /gpus to check, /model to switch; trace: {_log_error(e)})"))
             with contextlib.suppress(Exception):   # F9: a transient lead error lets an active /goal re-enter its loop
                 self.s["_lead_transient"] = bool(_transient_cloud_error(e))

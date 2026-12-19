@@ -7391,6 +7391,19 @@ class EngineHardening(unittest.TestCase):
         self.assertEqual(benched, [])
         self.assertTrue(any("model error: ConnectionResetError" in s and "chat saved" in s for s in self.said))
 
+    def test_a_load_error_keeps_the_engines_reason_after_a_long_model_name_20261219(self):
+        """gnoc code read 'the model engine could not load muse-glimmer-1.5-30b-uncensored-oc' with no reason: the
+        line was cut at 160 characters, and the reason came after the name."""
+        G.resolve = lambda role, quiet=False: ("muse-glimmer-1.5-30b-uncensored-oc", "local")
+
+        def dead(model, host, *a, **k):
+            raise RuntimeError("HTTP 500 from local: {\"error\": \"llama-server exited while loading "
+                               "muse-glimmer-1.5-30b-uncensored-oc: mtmd_init_from_file: error: load_hparams: "
+                               "unknown projector type: muse-glimmer-1.5\"}")
+        G.llm_chat = dead
+        self._agent().turn("hello")
+        self.assertTrue(any("unknown projector type: muse-glimmer-1.5" in s for s in self.said), self.said)
+
     def test_a_laptop_model_that_cannot_load_is_remembered_so_the_next_turn_moves_on(self):
         G.resolve = lambda role, quiet=False: ("toobig:70b", "local")
         G._BROKEN_MODEL.pop("toobig:70b@local", None)

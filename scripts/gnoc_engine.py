@@ -18,6 +18,10 @@ has to know which of the two is listening.
     gnoc engine check [--deep]        models whose files are missing or damaged (--deep: every byte vs its checksum)
     gnoc engine repair <model> | --all [--deep]
                                       erase what is left of a broken model and download it again from where it came
+    gnoc engine quantize <model> [Q8_0|Q6_K|Q5_K_M|Q4_K_M|Q3_K_M|Q2_K]
+                                      make a stored model smaller with llama-quantize (default: the best that fits
+                                      this computer). A download too big for the GPU and RAM together is made
+                                      smaller by itself (GNOC_ENGINE_AUTO_QUANT=0 turns that off)
     gnoc engine ps | unload <model> | logs [model] | restart
                                       what is loaded, free its memory, read the server's (or a model's) log
     gnoc engine context [auto | N] [--gpu NAME | --gpu all]
@@ -39,6 +43,7 @@ HTTP (the subset gnoc uses):
     GET  /api/version /api/tags /api/ps          POST /api/show /api/chat /api/generate
     POST /api/pull /api/create                   DELETE /api/delete
     GET  /api/gnoc/check                         POST /api/gnoc/repair     (broken models; erase and download again)
+    POST /api/gnoc/quantize {model, quant?}      (make a stored model smaller)
     POST /api/embed /api/embeddings /v1/embeddings          (embedding models, and chat models on request)
     POST /v1/chat/completions /v1/completions    GET /v1/models      (passed straight to llama-server)
 Chat supports streaming, tools, think, format (JSON / a JSON schema), images, options (num_ctx, num_predict,
@@ -61,6 +66,8 @@ Settings (environment):
     GNOC_ENGINE_SPEC         speculative decoding: ngram-mod (default; drafts from text already in the prompt, about
                              1.9x faster when an answer repeats code it was shown), another --spec-type, or none
     GNOC_ENGINE_KEEP_ALIVE   how long an idle model stays loaded (default 5m)
+    GNOC_ENGINE_AUTO_QUANT   0: never make a too-big model smaller by itself (default 1)
+    GNOC_ENGINE_AUTO_UPDATE  0: never fetch a newer llama.cpp for a model too new for this one (default 1)
     GNOC_ENGINE_MAX_LOADED   models kept loaded at once (default 1)
     GNOC_ENGINE_KEY          a key callers on OTHER computers must send (Authorization: Bearer ...); set it
                              whenever GNOC_ENGINE_ADDR opens the server to a network
@@ -99,7 +106,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.5.1"   # 1.5.1: "too big for this computer"; 1.5.0: check and repair models with deleted files
+VERSION = "1.6.0"   # 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
 HOME = os.environ.get("GNOC_ENGINE_HOME") or os.path.expanduser("~/.local/share/gnoc-chat/engine")
 MODELS = os.environ.get("GNOC_MODELS_DIR") or os.path.expanduser("~/.local/share/gnoc-chat/models")
 BLOBS = os.path.join(MODELS, "blobs")
@@ -804,6 +811,105 @@ def overflow_args(exe, size, free_vram_bytes, mode=None):
     return fa + ["-ctk", mode, "-ctv", mode]
 
 
+def mmproj_offload_args(exe, man, free_vram_bytes):
+    """['--no-mmproj-offload'] when the model and its vision projector do not both fit the GPU's free memory: the
+    projector then runs on the CPU and its room on the card goes to the model's layers. llama.cpp's fit reserves the
+    projector's memory on the GPU first: Muse-Glimmer 1.5 30B IQ2_XXS with its 3.6 GB F16 projector had 11 of its
+    53 layers on an RX 7700S (7.4 GB free), and 43 with the projector on the CPU (llama.cpp b13521, 2026-12-19),
+    all to make images faster, which a chat rarely sends. [] when both fit, the GPU is unknown, or this build lacks
+    the flag."""
+    mm_rel = man.get("mmproj")
+    if not mm_rel or not free_vram_bytes:
+        return []
+    files = man.get("files") or {}
+    mm = int(files.get(mm_rel) or 0)
+    if not mm:
+        with contextlib.suppress(OSError):
+            mm = os.path.getsize(blob_path(mm_rel))
+    weights = int(man.get("size") or 0) - mm
+    if not mm or weights <= 0 or weights + mm <= free_vram_bytes - FIT_MARGIN * (1 << 20):
+        return []
+    return ["--no-mmproj-offload"] if server_supports(exe, "--no-mmproj-offload") else []
+
+
+# llama.cpp's log line prefix: elapsed time, level, component ("0.18.922.652 E mtmd_init_from_file: ..." or
+# "0.18.922.656 E srv    load_model: ...").
+_LLAMA_PREFIX = re.compile(r"^\d+\.\d{2}\.\d{3}\.\d{3}\s+[EWIDT]\s+(?:(?:srv|cmn|ggml|main|llama)\s+)?")
+# A model newer than this llama.cpp: an architecture, tokenizer, tensor type or projector type it does not know
+# yet. llama.cpp names them in plain words; a newer build usually reads the file.
+_TOO_NEW = re.compile(r"(?i)unknown model architecture|unsupported model architecture|unknown projector type|"
+                      r"unknown pre-tokenizer type|unknown tokenizer|invalid ggml type|unknown ggml type|"
+                      r"gguf version \d+ is not supported|wrong number of tensors|missing tensor '")
+# The model loaded and the vision projector beside it did not: llama-server then exits, and the whole model failed
+# for the sake of images (Muse-Glimmer 1.5 30B on llama.cpp b12608: "unknown projector type: muse-glimmer-1.5",
+# 2026-12-19).
+_PROJECTOR_FAIL = re.compile(r"(?i)failed to load multimodal model|mtmd_init_from_file: error|"
+                             r"failed to load mmproj|clip_init: failed|clip_model_loader: .*(?:error|failed)")
+
+
+def load_failure(log_text):
+    """(too_new, projector) from a llama-server log that ended a load: this llama.cpp cannot read the model or its
+    projector (a newer build may), and the failure is the projector's (the model itself loaded)."""
+    t = log_text or ""
+    return bool(_TOO_NEW.search(t)), bool(_PROJECTOR_FAIL.search(t))
+
+
+_BAD_PROJECTORS: dict = {}
+
+
+def _projector_file():
+    return os.path.join(HOME, "projectors-text-only.json")
+
+
+def _projector_bad(mm_rel, tag=None):
+    """True when this llama.cpp build has already failed to load this projector: the model then loads text-only
+    straight away, without a load that fails first."""
+    tag = tag if tag is not None else (build_info().get("tag") or "")
+    if not _BAD_PROJECTORS:
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            with open(_projector_file()) as f:
+                _BAD_PROJECTORS.update({k: str(v) for k, v in json.load(f).items()})
+    return _BAD_PROJECTORS.get(str(mm_rel)) == tag
+
+
+def _mark_projector_bad(mm_rel, tag=None):
+    tag = tag if tag is not None else (build_info().get("tag") or "")
+    _projector_bad(mm_rel, tag)    # read what is saved first
+    _BAD_PROJECTORS[str(mm_rel)] = tag
+    with contextlib.suppress(OSError):
+        _write_json(_projector_file(), _BAD_PROJECTORS)
+
+
+_UPDATE_LOCK = threading.Lock()
+_UPDATE_TRIED: dict = {}     # llama.cpp tag -> when a model too new for it last asked for a newer one
+UPDATE_RETRY_SECS = 6 * 3600
+
+
+def update_for_new_model(name, say=print):
+    """Install the newest llama.cpp because `name` is newer than the build in use. True when a newer build was
+    installed (load again), False when there is none, the update failed, it was tried for this build in the last
+    hours, or the engine runs a llama-server it did not install itself (GNOC_LLAMA_SERVER, one on PATH).
+    GNOC_ENGINE_AUTO_UPDATE=0 turns it off."""
+    if os.environ.get("GNOC_ENGINE_AUTO_UPDATE", "1") == "0" or os.environ.get("GNOC_LLAMA_SERVER"):
+        return False
+    with _UPDATE_LOCK:
+        tag = str(build_info().get("tag") or "")
+        if not tag or time.time() - _UPDATE_TRIED.get(tag, 0) < UPDATE_RETRY_SECS:
+            return False
+        _UPDATE_TRIED[tag] = time.time()
+        say(f"gnoc-engine: {name} is newer than llama.cpp {tag}: fetching the newest llama.cpp to load it")
+        try:
+            res = update()
+        except Exception as e:  # noqa: BLE001 - offline, or GitHub refused: the load's own error is said instead
+            say(f"gnoc-engine: llama.cpp update failed: {type(e).__name__}: {e}")
+            return False
+        if res.get("changed"):
+            say(f"gnoc-engine: llama.cpp {res.get('was') or '?'} -> {res.get('tag')}; loading {name} again")
+            return True
+        say(f"gnoc-engine: llama.cpp {tag} is already the newest build")
+        return False
+
+
 def placement(log_text):
     """(bytes on GPUs, bytes in system memory) from the model buffers llama-server logged, or None when it logged
     none. CPU, CPU_Mapped, CPU_REPACK and *_Host buffers are system memory; CUDA0, Vulkan0, ROCm0 and Metal are the
@@ -1117,7 +1223,7 @@ def pull(source, name=None, params=None, progress=None, local_ok=True):
                 got.source, got.digest)
     if not man["info"].get("has_template") and progress:
         progress({"status": "note: this file carries no chat template, so llama.cpp will use ChatML"})
-    return man
+    return _auto_quant_after_pull(man, progress)
 
 
 def _ollama_manifests():
@@ -1381,8 +1487,314 @@ def repair(name, progress=None, local_ok=True, deep=False):
     left = health(need(man["name"]))
     if left:
         raise EngineError(f"{shown(man['name'])} was downloaded again but still cannot load: {left}", 500)
+    if (man.get("quantized") or {}).get("to"):
+        # it was made smaller here once: the download is the big original again, so make the same copy again
+        quantize(man["name"], man["quantized"]["to"], progress)
     return {"name": shown(man["name"]), "repaired": True, "why": why, "source": src, "erased": erased,
             "repointed": [shown(m["name"]) for m in users if m["name"] != man["name"]]}
+
+
+# ------------------------------------------------------------------ making a model smaller
+# A GGUF bigger than this computer's GPU memory and RAM together can never load (too_big). Rather than refuse it,
+# the engine makes a smaller copy that fits with llama-quantize, which ships in every llama.cpp build it installs
+# (Linux, macOS and the Windows CUDA and Vulkan zips). It runs on its own after a download that turns out too big,
+# in the background when a too-big model already in the store is asked for, and on demand (gnoc engine quantize).
+# Quantising an already-quantised file again costs more quality than quantising its F16 original, so a repo's own
+# smaller file is always the first choice (pick_quant); this is for when there is none. Only the k-quants are
+# targets: IQ1/IQ2 need an importance matrix the engine does not have. GNOC_ENGINE_AUTO_QUANT=0 turns it off.
+AUTO_QUANT = os.environ.get("GNOC_ENGINE_AUTO_QUANT", "1") != "0"
+# what the engine makes, best first, with bits per weight as llama.cpp's k-quants come out on current models
+QUANT_TARGETS = (("Q8_0", 8.5), ("Q6_K", 6.6), ("Q5_K_M", 5.7), ("Q4_K_M", 4.9), ("Q3_K_M", 4.0), ("Q2_K", 3.4))
+QUANT_GOOD_FLOOR = "Q3_K_M"   # below this, quality drops fast: Q2_K only when nothing better fits at all
+_SOURCE_BPW = {"F32": 32, "F16": 16, "BF16": 16, "Q8_0": 8.5, "Q6_K": 6.56, "Q5_1": 6.0, "Q5_K_M": 5.69,
+               "Q5_K_S": 5.54, "Q5_0": 5.5, "Q4_1": 5.0, "Q4_K_M": 4.85, "Q4_K_S": 4.58, "Q4_0": 4.55, "IQ4_NL": 4.5,
+               "Q3_K_L": 4.27, "IQ4_XS": 4.25, "Q3_K_M": 3.91, "IQ3_M": 3.66, "Q3_K_S": 3.5, "IQ3_S": 3.44,
+               "IQ3_XS": 3.3, "IQ3_XXS": 3.06, "Q2_K": 2.96, "IQ2_M": 2.7, "Q2_K_S": 2.6, "IQ2_S": 2.5,
+               "IQ2_XS": 2.31, "IQ2_XXS": 2.06, "IQ1_M": 1.75, "IQ1_S": 1.56}
+_QUANT_LINE = re.compile(r"\[\s*(\d+)\s*/\s*(\d+)\s*\]")
+QUANT_JOBS: dict = {}
+_QUANT_LOCK = threading.Lock()
+
+
+def quantizer_path():
+    """llama-quantize beside the llama-server in use, else one on PATH. None when there is none."""
+    exe = server_path()
+    if exe:
+        q = os.path.join(os.path.dirname(exe), _exe("llama-quantize"))
+        if os.path.isfile(q):
+            return q
+    return shutil.which(_exe("llama-quantize"))
+
+
+def _weights_bytes(man):
+    """Bytes of the model's own weights (the manifest's size less its vision projector)."""
+    files = man.get("files") or {}
+    if files.get(man.get("model")):
+        return int(files[man["model"]])
+    return int(man.get("size") or 0) - int(files.get(man.get("mmproj")) or 0)
+
+
+def _source_bpw(man):
+    """Bits per weight of the stored file: from its quantisation, else from its size label (28B), else None."""
+    info = man.get("info") or {}
+    q = str(info.get("quantization_level") or "").upper()
+    if q in _SOURCE_BPW:
+        return _SOURCE_BPW[q]
+    m = re.fullmatch(r"(?i)\s*(?:\d+x)?([\d.]+)\s*([KMBT])\s*(?:-A[\d.]+[KMBT])?\s*",
+                     str(info.get("parameter_size") or ""))
+    if m:
+        n = float(m.group(1)) * {"K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}[m.group(2).upper()]
+        if n:
+            return _weights_bytes(man) * 8 / n
+    return None
+
+
+def quant_estimate(man, target):
+    """Bytes the weights come to at `target`, or 0 when the stored file's bits per weight are unknown."""
+    bpw = _source_bpw(man)
+    want = dict(QUANT_TARGETS).get(target)
+    return int(_weights_bytes(man) * want / bpw) if bpw and want else 0
+
+
+def plan_quant(man, totals=None):
+    """(target, estimated bytes of the whole model at it, '') for the best quantisation that fits this computer:
+    the best one that sits mostly on the GPU (down to Q3_K_M), else the best one that runs at all, split between
+    the GPU and RAM. (None, 0, why) when nothing smaller fits or the file cannot be sized."""
+    vram, ram = totals if totals is not None else memory_totals()
+    well, at_all, _what = budget_for(gpu()[0] if totals is None else "", vram, ram)
+    weights = _weights_bytes(man)
+    extra = int(man.get("size") or 0) - weights          # the vision projector rides along at its own size
+    if not _source_bpw(man):
+        return None, 0, (f"the size of {shown(man['name'])}'s weights per parameter is not known, so the engine "
+                         "cannot tell which quantisation fits: name one (gnoc engine quantize <model> Q4_K_M)")
+    room = (vram + ram - LOAD_HEADROOM) if ram else float("inf")
+    rows = [(q, quant_estimate(man, q) + extra) for q, _b in QUANT_TARGETS]
+    rows = [(q, n) for q, n in rows if n and n - extra < weights * 0.9]    # only a real saving
+    good = [q for q, _b in QUANT_TARGETS][:[q for q, _b in QUANT_TARGETS].index(QUANT_GOOD_FLOOR) + 1]
+    for limit, allowed in ((well, good), (at_all, None), (room, None)):
+        pick = next(((q, n) for q, n in rows if n <= min(limit, room) and (allowed is None or q in allowed)), None)
+        if pick:
+            return pick[0], pick[1], ""
+    smallest = rows[-1] if rows else None
+    return None, 0, (f"even {smallest[0]} (about {smallest[1] / 1e9:.1f} GB) is more than this computer holds"
+                     if smallest else "no smaller quantisation would save room")
+
+
+def _drop_unused(rels):
+    """Remove these store files (or split-model folders) when no manifest uses them any more. Only inside blobs/."""
+    left = {x["model"] for x in models()} | {x["mmproj"] for x in models() if x.get("mmproj")}
+    freed = 0
+    for rel in rels:
+        if not rel or rel in left:
+            continue
+        top = os.path.join(BLOBS, os.path.relpath(blob_path(rel), BLOBS).split(os.sep)[0])
+        if not os.path.realpath(top).startswith(os.path.realpath(BLOBS) + os.sep):
+            continue
+        with contextlib.suppress(OSError):
+            freed += _set_size(blob_path(rel)) if os.path.isfile(blob_path(rel)) else 0
+        if os.path.isdir(top):
+            shutil.rmtree(top, ignore_errors=True)
+        else:
+            with contextlib.suppress(OSError):
+                os.remove(top)
+    return freed
+
+
+def _quantize_file(man, target, est, say):
+    """Run llama-quantize on a stored model's weights -> the path of a checked .part file in blobs/ (the caller
+    keeps or removes it). Raises EngineError when it fails."""
+    exe = quantizer_path()
+    label = shown(man["name"])
+    src_q = str((man.get("info") or {}).get("quantization_level") or "").upper()
+    os.makedirs(BLOBS, exist_ok=True)
+    tmp = os.path.join(BLOBS, f"quant-{secrets.token_hex(6)}.gguf.part")
+    _room_for(tmp, est or _weights_bytes(man), f"a {target} copy of {label}")
+    cmd = [exe] + (["--allow-requantize"] if src_q not in ("F32", "F16", "BF16") else []) + \
+        [blob_path(man["model"]), tmp, target, str(max(1, os.cpu_count() or 1))]
+    status = f"making {label} smaller: {src_q or 'its file'} -> {target}" + (
+        f" (about {est / 1e9:.1f} GB)" if est else "")
+    say({"status": status})
+    env = dict(os.environ)
+    env["LD_LIBRARY_PATH"] = os.pathsep.join(_lib_dirs(exe) + ([env["LD_LIBRARY_PATH"]]
+                                                               if env.get("LD_LIBRARY_PATH") else []))
+    tail = collections.deque(maxlen=12)
+    p = None
+    try:
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             env=env, text=True, errors="replace", bufsize=1)
+        for line in p.stdout:
+            line = line.rstrip()
+            if line:
+                tail.append(line)
+            m = _QUANT_LINE.search(line)
+            if m and int(m.group(2)):
+                # in bytes of the copy being made, as every pull display reads total/completed: tensor i of n
+                size = est or _weights_bytes(man)
+                say({"status": status, "total": size, "completed": size * int(m.group(1)) // int(m.group(2))})
+        rc = p.wait()
+        if rc != 0 or not os.path.isfile(tmp):
+            bad = [ln for ln in tail if re.search(r"(?i)error|failed|cannot|unable|invalid|unknown", ln)]
+            raise EngineError(f"llama-quantize could not make {label} {target}: "
+                              + (" | ".join((bad or list(tail))[-3:])[:400] or f"exit {rc}"), 500)
+        say({"status": f"checking the {target} copy"})
+        kind = gguf_kind(gguf_meta(tmp, limit=64))
+        if kind != "model":
+            raise EngineError(f"llama-quantize wrote a {kind}, not a model", 500)
+        return tmp
+    except BaseException:
+        if p is not None and p.poll() is None:   # the caller went away (a Stop): llama-quantize stops with it
+            p.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                p.wait(10)
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
+def quantize(name, target=None, progress=None):
+    """Replace a stored model's weights with a smaller quantisation made by llama-quantize: `target` (Q4_K_M...),
+    or the best one that fits this computer (plan_quant). Without a target, a copy that still does not fit (an
+    estimate off: a small model keeps its large embedding tables at high precision, and Q6_K of a 135M Q8_0 came
+    out 23% over) is thrown away and the next smaller one is made FROM THE SAME FILE: the model is quantised once,
+    never a copy of a copy. Every name that used the same file (an alias) moves to the new one, and the old file
+    is removed once nothing uses it. Returns the new manifest."""
+    say = progress or (lambda row: None)
+    man = need(name)
+    label = shown(man["name"])
+    if not quantizer_path():
+        raise EngineError(f"this llama.cpp build has no llama-quantize to make {label} smaller: "
+                          f"{PROG} update (or {PROG} install) fetches one that has", 501)
+    src_q = str((man.get("info") or {}).get("quantization_level") or "").upper()
+    extra = int(man.get("size") or 0) - _weights_bytes(man)
+    names = [q for q, _b in QUANT_TARGETS]
+    if target:
+        target = str(target).strip().upper()
+        if target not in names:
+            raise EngineError(f"{target} is not one the engine makes; pick one of " + ", ".join(names), 400)
+        tries = [target]
+    else:
+        target, _est, why = plan_quant(man)
+        if not target:
+            raise EngineError(f"{label} cannot be made small enough for this computer: {why}", 507)
+        tries = names[names.index(target):]
+    if tries == [src_q]:
+        raise EngineError(f"{label} is already {src_q}", 400)
+    tries = [q for q in tries if q != src_q]
+    tmp = None
+    for i, q in enumerate(tries):
+        tmp = _quantize_file(man, q, quant_estimate(man, q) + extra, say)
+        got = os.path.getsize(tmp) + extra
+        if len(tries) == 1 or not too_big(label, got):
+            target = q
+            break
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        tmp = None
+        if i + 1 < len(tries):
+            say({"status": f"{q} came to {got / 1e9:.2f} GB, still {TOO_BIG_MARK}: making {tries[i + 1]} from the "
+                           "original instead"})
+    if not tmp:    # the original stays as it was
+        raise EngineError(f"{label} cannot be made small enough for this computer: even {tries[-1]} is "
+                          f"{TOO_BIG_MARK}", 507)
+    try:
+        sha = _sha(tmp)
+        rel = _rel(sha)
+        os.replace(tmp, blob_path(rel))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+    old = man["model"]
+    users = [m for m in models() if m.get("model") == old] or [man]
+    done = {"from": src_q, "to": target, "was_bytes": _weights_bytes(man), "at": _now().isoformat()}
+    for m in users:
+        with contextlib.suppress(Exception):
+            POOL.unload(m["name"])   # a loaded runner holds the old file open, and Windows will not remove it
+        body = _save(m["name"], rel, m.get("mmproj"), m.get("params") or {}, m.get("source") or "", sha)
+        body["quantized"] = dict(done)
+        if (m.get("quantized") or {}).get("from"):
+            body["quantized"]["from"] = m["quantized"]["from"]    # the original download's, through a second pass
+        _write_json(_mpath(m["name"]), body)
+    freed = _drop_unused([old])
+    new = need(name)
+    say({"status": f"{label} is now {target}: {new['size'] / 1e9:.1f} GB"
+         + (f" (the {done['was_bytes'] / 1e9:.1f} GB {src_q or 'original'} file was removed)" if freed else "")})
+    return new
+
+
+def quant_job(name):
+    """The background quantisation of this model, if one ran in this engine: {target, est, done, total, error,
+    finished}."""
+    return QUANT_JOBS.get(canon(name))
+
+
+def quantize_in_background(name, target, est):
+    """Start making a smaller copy of `name` in a thread (one at a time: it is heavy on the CPU and the disk).
+    Returns its job, or None when another model's is still running."""
+    key = canon(name)
+    with _QUANT_LOCK:
+        running = [j for j in QUANT_JOBS.values() if not j.get("finished")]
+        if running:
+            return QUANT_JOBS[key] if QUANT_JOBS.get(key) in running else None
+        job = QUANT_JOBS[key] = {"name": shown(key), "target": target, "est": est, "done": 0, "total": 0,
+                                 "error": "", "finished": 0.0, "started": time.time()}
+
+    def row(r):
+        if r.get("total"):
+            job["done"], job["total"] = int(r.get("completed") or 0), int(r["total"])
+
+    def run():
+        try:
+            quantize(key, target, row)
+            print(f"gnoc-engine: {shown(key)} is now {target}", flush=True)
+        except Exception as e:  # noqa: BLE001 - kept for the next request to say
+            job["error"] = str(e)[:300]
+            print(f"gnoc-engine: making {shown(key)} smaller failed: {e}", flush=True)
+        finally:
+            job["finished"] = time.time()
+    threading.Thread(target=run, daemon=True, name=f"gnoc-quantize-{key[-40:]}").start()
+    return job
+
+
+def auto_quant_note(man):
+    """What the refusal of a too-big model adds: that a smaller copy is being made (and starting it), how far it
+    is, or why it failed. '' when the engine will not make one (GNOC_ENGINE_AUTO_QUANT=0, no llama-quantize,
+    nothing smaller fits)."""
+    if not AUTO_QUANT or not quantizer_path():
+        return ""
+    job = quant_job(man["name"])
+    if job and not job.get("finished"):
+        pct = f", {100 * job['done'] // job['total']}% done" if job.get("total") else ""
+        return f" gnoc's engine is making a smaller copy that fits ({job['target']}{pct}); it answers once that is done."
+    if job and job.get("error"):
+        return f" Making a smaller copy failed: {job['error']}"
+    target, est, _why = plan_quant(man)
+    if not target:
+        return ""
+    if not quantize_in_background(man["name"], target, est):
+        return (f" gnoc's engine makes a smaller copy of it ({target}, about {est / 1e9:.1f} GB) once the one it is "
+                "making now is done.")
+    return (f" gnoc's engine is now making a smaller copy that fits ({target}, about {est / 1e9:.1f} GB); it answers "
+            "once that is done, in a few minutes.")
+
+
+def _auto_quant_after_pull(man, progress):
+    """After a download: a model too big for this computer is made smaller straight away (the progress shows
+    it). A failure keeps the download and says why."""
+    say = progress or (lambda row: None)
+    if not AUTO_QUANT or not too_big(shown(man["name"]), int(man.get("size") or 0)) or not quantizer_path():
+        return man
+    target, est, why = plan_quant(man)
+    if not target:
+        say({"status": f"note: {shown(man['name'])} is {TOO_BIG_MARK}, and {why}"})
+        return man
+    say({"status": f"{shown(man['name'])} ({man['size'] / 1e9:.1f} GB) is {TOO_BIG_MARK}: making a {target} "
+                   f"copy (about {est / 1e9:.1f} GB) that fits"})
+    try:
+        return quantize(man["name"], target, progress)
+    except EngineError as e:
+        say({"status": f"note: could not make it smaller: {e}"})
+        return man
 
 
 # ------------------------------------------------------------------ the llama.cpp build
@@ -2280,12 +2692,12 @@ class Runner:
                # prompt batch 512, as Ollama runs it: 2048 was ~2-4% slower on long prompts on an RX 7700S (Vulkan),
                # and 1024/2048 micro-batches slower still (engine QAQC against Ollama, 2026-11-23)
                "-b", os.environ.get("GNOC_ENGINE_BATCH", "512")]
-        if self.man.get("mmproj"):
-            cmd += ["--mmproj", blob_path(self.man["mmproj"])]
+        free = free_vram_mib() if not getattr(self, "cpu_only", False) else None
+        free_b = (free << 20) if free is not None else gpu()[1]
+        if self.man.get("mmproj") and not self.text_only():
+            cmd += ["--mmproj", blob_path(self.man["mmproj"])] + mmproj_offload_args(exe, self.man, free_b)
         if not getattr(self, "embed", False) and not getattr(self, "cpu_only", False):
-            free = free_vram_mib()
-            cmd += overflow_args(exe, int(self.man.get("size") or 0),
-                                 (free << 20) if free is not None else gpu()[1])
+            cmd += overflow_args(exe, int(self.man.get("size") or 0), free_b)
         if SPEC.lower() not in ("", "none", "off", "0") and not getattr(self, "embed", False) \
                 and server_supports(exe, "--spec-type") and server_supports(exe, SPEC):
             cmd += ["--spec-type", SPEC]
@@ -2330,7 +2742,7 @@ class Runner:
                 json.dump({"pid": self.proc.pid, "port": self.port}, pf)
         while True:
             if self.proc.poll() is not None:
-                raise EngineError(f"llama-server exited while loading {self.name}: {self.log_tail()}"
+                raise EngineError(f"llama-server exited while loading {self.name}: {self.failure_text()}"
                                   + self._format_hint(), 500)
             if self._healthy():
                 break
@@ -2385,11 +2797,43 @@ class Runner:
                         "<owner/repo>)")
         return ""
 
+    def text_only(self):
+        """True when this runner loads the model without its vision projector: the projector failed to load with
+        this llama.cpp build (see Pool._start), here or on an earlier load."""
+        return bool(getattr(self, "no_mmproj", False)) or (
+            bool(self.man.get("mmproj")) and _projector_bad(self.man.get("mmproj")))
+
+    def failure(self):
+        """Why llama-server stopped while loading, from its log: (too_new, projector), see load_failure()."""
+        return load_failure(self._log_head() + "\n" + self._log_end())
+
+    def _log_end(self):
+        try:
+            with open(self.log, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - 20000))
+                return f.read().decode("utf-8", "replace")
+        except OSError:
+            return ""
+
+    def failure_text(self):
+        """The log's own reason for the failed load, short enough to survive a cut to one line: the error lines
+        without llama.cpp's timestamp prefixes, the model's file paths shortened. gnoc chat printed 160 characters
+        of the old text, and its 'E mtmd...' prefixes and blob paths pushed the reason ('unknown projector type:
+        muse-glimmer-1.5') out of the window (2026-12-19)."""
+        tail = self.log_tail()
+        for rel, word in ((self.man.get("model"), "the model file"), (self.man.get("mmproj"), "its vision file")):
+            if rel:
+                tail = tail.replace(f"'{blob_path(rel)}'", word).replace(blob_path(rel), word)
+        return tail
+
     def log_tail(self, n=3):
         try:
             with open(self.log, errors="replace") as f:
-                lines = [ln.strip() for ln in f.read()[-4000:].splitlines() if ln.strip()]
-            bad = [ln for ln in lines if re.search(r"(?i)error|failed|unable|cannot|invalid", ln)]
+                lines = [_LLAMA_PREFIX.sub("", ln).strip() for ln in f.read()[-4000:].splitlines() if ln.strip()]
+            bad = [ln for ln in lines if re.search(r"(?i)error|failed|unable|cannot|invalid|unknown", ln)]
+            # the first error is the cause; "exiting due to model loading error" after it only repeats that it failed
+            bad = [ln for ln in bad if not re.search(r"(?i)exiting due to model loading error", ln)] or bad
             return " | ".join((bad or lines)[-n:])[:500]
         except OSError:
             return ""
@@ -2620,9 +3064,14 @@ class Pool:
                               + f" Remove it with: gnoc engine rm {shown(man['name'])}", 422)
         free = free_vram_mib()
         # "never fits" before "does not fit now": closing programs cannot help the first
-        why = too_big(shown(man["name"]), int(man.get("size") or 0)) or \
-            memory_refusal(shown(man["name"]), int(man.get("size") or 0),
-                           (free << 20) if free is not None else gpu()[1], avail_ram_bytes())
+        never = too_big(shown(man["name"]), int(man.get("size") or 0))
+        if never:   # a smaller copy that fits is made in the background, and answers from then on
+            note = auto_quant_note(man)
+            if note:    # "pick a smaller quantisation" is what the engine is doing: said once, short enough to show
+                never = never.split(" Pick a smaller model")[0]
+            raise EngineError(never + note, 507)
+        why = memory_refusal(shown(man["name"]), int(man.get("size") or 0),
+                             (free << 20) if free is not None else gpu()[1], avail_ram_bytes())
         if why:
             raise EngineError(why, 507)
         fixed = int((man.get("params") or {}).get("num_ctx") or 0)
@@ -2630,15 +3079,41 @@ class Pool:
         if not fixed and isinstance(choice, int):
             fixed = choice
         if fixed:
-            return Runner(man, cap(max(fixed, want)), embed).start()
+            return Pool._start(lambda: Runner(man, cap(max(fixed, want)), embed))
         if embed or not can_fit_ctx():
-            return Runner(man, cap(max(DEFAULT_CTX, want)), embed).start()
-        r = Runner(man, cap(max(AUTO_MIN, want)), embed, auto=True).start()
+            return Pool._start(lambda: Runner(man, cap(max(DEFAULT_CTX, want)), embed))
+        r = Pool._start(lambda: Runner(man, cap(max(AUTO_MIN, want)), embed, auto=True))
         if want and r.ctx < want:
             # the request needs more than the GPU holds: give it that window, as Ollama would (layers go to the CPU)
             r.stop()
-            r = Runner(man, cap(want), embed).start()
+            r = Pool._start(lambda: Runner(man, cap(want), embed))
         return r
+
+    @staticmethod
+    def _start(make):
+        """make().start(), and when that load fails for a reason a second try can fix: a model newer than this
+        llama.cpp loads again on the newest build (fetched once), and a model whose vision projector this build
+        cannot read loads without it, text only. The 2026-12-19 report: Muse-Glimmer 1.5 30B, a model llama.cpp
+        b12608 runs, failed every message because its projector type was newer than the build."""
+        r = make()
+        try:
+            return r.start()
+        except EngineError as e:
+            err, (too_new, proj) = e, r.failure()
+        if too_new and update_for_new_model(shown(r.name)):
+            r = make()
+            try:
+                return r.start()
+            except EngineError as e:
+                err, (too_new, proj) = e, r.failure()
+        if proj and r.man.get("mmproj") and not r.text_only():
+            _mark_projector_bad(r.man["mmproj"])
+            print(f"gnoc-engine: {shown(r.name)}: llama.cpp {build_info().get('tag') or ''} cannot load its vision "
+                  f"projector ({r.failure_text()[:200]}); loading it text only", flush=True)
+            r = make()
+            r.no_mmproj = True
+            return r.start()
+        raise err
 
     def give(self, r, keep_alive=None):
         with self.cv:
@@ -2808,6 +3283,12 @@ def _dropped(r, e):
 
 def chat_stream(r, body, man):
     """Yield Ollama /api/chat chunks (dicts) for one request against runner r."""
+    if any(isinstance(m, dict) and m.get("images") for m in body.get("messages") or []) and \
+            getattr(r, "text_only", lambda: False)():
+        raise EngineError(f"{shown(r.name)} runs text only here: llama.cpp {build_info().get('tag') or ''} cannot "
+                          "load the part of it that reads images (its vision projector is newer than this build). "
+                          "Send the message without the image, or run  gnoc engine update  once a newer llama.cpp "
+                          "is out.", 400)
     req = to_openai(body, man)
     think = body.get("think")
     pre = think_prefill(body, man)   # a prefilled closed think block comes back at the start of the content: cut it
@@ -2995,6 +3476,9 @@ def ps():
                     "digest": r.man.get("digest") or "", "details": _details(r.man),
                     "expires_at": exp.isoformat(), "size_vram": r.size_vram(), "context_length": r.ctx,
                     "context_auto": bool(getattr(r, "auto", False)), "runner": "llamacpp"})
+        if r.man.get("mmproj") and r.text_only():
+            out[-1]["vision_note"] = (f"text only: llama.cpp {build_info().get('tag') or ''} cannot load its vision "
+                                      "projector, so it cannot read images (gnoc engine update)")
         k = gpu()[0] if r.on_cpu() else ""
         if k:   # a card exists and the model is not on it (no card at all: nothing to fix, nothing said)
             cuda = "cuda" in str((build_info() or {}).get("variant") or "")
@@ -3011,7 +3495,9 @@ def ps():
             out[-1]["gpu_note"] = ("partly or wholly on the CPU (slow): the GPU was full when it loaded"
                                    + (": " + gpu_holders() if gpu_holders() else "")
                                    + ". It moves back to the GPU by itself once that memory is free.")
-    return {"models": out}
+    jobs = [dict(j, percent=(100 * j["done"] // j["total"]) if j.get("total") else 0)
+            for j in QUANT_JOBS.values() if not j.get("finished")]
+    return {"models": out, "quantizing": jobs} if jobs else {"models": out}
 
 
 def repair_json_args(text):
@@ -3423,6 +3909,20 @@ class Handler(BaseHTTPRequestHandler):
             prog({"status": "repaired" if res["repaired"] else "whole", "result": res})
         self._progress_stream(b, work)
 
+    def h_gnoc_quantize(self):
+        """POST /api/gnoc/quantize {model, quant?, stream?}: make a stored model smaller with llama-quantize
+        (quantize()). The progress rows, then one row {"status": "success", "result": {name, size, quant}}."""
+        b = self._body()
+        name = b.get("model") or b.get("name") or ""
+        if not name:
+            raise EngineError("quantize needs a model", 400)
+
+        def work(prog):
+            man = quantize(name, b.get("quant") or None, prog)
+            prog({"status": "quantized", "result": {"name": shown(man["name"]), "size": man.get("size") or 0,
+                                                    "quant": (man.get("quantized") or {}).get("to") or ""}})
+        self._progress_stream(b, work)
+
     def h_v1_models(self):
         self._send({"object": "list", "data": [{"id": shown(m["name"]), "object": "model", "owned_by": "gnoc",
                                                  "created": 0} for m in models()]})
@@ -3472,6 +3972,7 @@ ROUTES = {("GET", "/"): Handler.h_root,
           ("POST", "/api/gnoc/image"): Handler.h_gnoc_image,
           ("GET", "/api/gnoc/check"): Handler.h_gnoc_check,
           ("POST", "/api/gnoc/repair"): Handler.h_gnoc_repair,
+          ("POST", "/api/gnoc/quantize"): Handler.h_gnoc_quantize,
           ("GET", "/api/tags"): lambda h: h._send(tags(
               "all=1" in (urllib.parse.urlsplit(h.path).query or "").split("&"))),
           ("GET", "/api/machine"): lambda h: h._send(machine()),
@@ -3963,6 +4464,10 @@ def _cmd_ps(rest, opt):
         print(f"  {m['name']:<60} ctx {m.get('context_length')}  {_where(m)}  until {str(m.get('expires_at'))[11:19]}")
         if m.get("gpu_note"):
             print(f"    {m['gpu_note']}")
+        if m.get("vision_note"):
+            print(f"    {m['vision_note']}")
+    for j in api(_at(), "/api/ps", timeout=5).get("quantizing") or []:
+        print(f"  making {j.get('name')} smaller: {j.get('target')}, {j.get('percent', 0)}% done")
     if not rows:
         print("  nothing is loaded")
 
@@ -4129,6 +4634,33 @@ def _cmd_check(rest, opt):
         return 1
     print(f"all {len(have)} models are whole" + ("" if deep else
           _say("  (gnoc engine check --deep also reads every byte against its checksum: slow for big models)")))
+    return 0
+
+
+def _cmd_quantize(rest, opt):
+    """gnoc engine quantize <model> [Q4_K_M]: make a stored model smaller. With no quantisation, the best one
+    that fits this computer."""
+    name = rest[0]
+    target = rest[1] if len(rest) > 1 else None
+    state = {}
+    try:
+        if who(_at(), 1) == "gnoc":    # the running server lets go of the model first
+            out = {}
+
+            def row(r):
+                if isinstance(r.get("result"), dict):
+                    out.update(r["result"])
+                _bar(r, state)
+            _streamed(_at(), "/api/gnoc/quantize", {"model": name, "quant": target, "stream": True}, show=False,
+                      on_row=row)
+            size, quant = out.get("size") or 0, out.get("quant") or target or ""
+        else:
+            man = quantize(name, target, lambda r: _bar(r, state))
+            size, quant = man.get("size") or 0, (man.get("quantized") or {}).get("to") or ""
+    finally:
+        if sys.stdout.isatty():
+            sys.stdout.write("\r\x1b[2K")
+    print(f"{shown(canon(name))} is now {quant}: {size / 1e9:.1f} GB")
     return 0
 
 
@@ -4594,7 +5126,8 @@ COMMANDS = {"help": (_cmd_help, False), "-h": (_cmd_help, False), "--help": (_cm
             "logs": (_cmd_logs, False), "search": (_cmd_search, True), "files": (_cmd_files, True),
             "share": (_cmd_share, False), "self-update": (_cmd_self_update, False),
             "image": (_cmd_image, True), "image-install": (_cmd_image_install, False),
-            "context": (_cmd_context, False), "check": (_cmd_check, False), "repair": (_cmd_repair, True)}
+            "context": (_cmd_context, False), "check": (_cmd_check, False), "repair": (_cmd_repair, True),
+            "quantize": (_cmd_quantize, True)}
 
 
 def main(a=None):

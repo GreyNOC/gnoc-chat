@@ -2398,6 +2398,278 @@ class NotAModel20261210(Store):
         self.assertIn("gnoc engine rm old-adapter:latest", str(c.exception))
 
 
+FAKE_QUANTIZE = r"""#!/usr/bin/env python3
+import json, os, struct, sys
+a = sys.argv[1:]
+with open(os.environ["FAKE_QLOG"], "a") as f:
+    f.write(json.dumps(a) + "\n")
+src, dst, typ = [x for x in a if not x.startswith("--")][:3]
+ft = {"Q8_0": 7, "Q6_K": 18, "Q5_K_M": 17, "Q4_K_M": 15, "Q3_K_M": 12, "Q2_K": 10}[typ]
+def s(x):
+    b = x.encode(); return struct.pack("<Q", len(b)) + b
+kvs = [("general.architecture", 8, s("qwen3")), ("general.size_label", 8, s("8B")),
+       ("general.file_type", 4, struct.pack("<I", ft))]
+out = b"GGUF" + struct.pack("<IQQ", 3, 0, len(kvs))
+for k, t, v in kvs:
+    out += s(k) + struct.pack("<I", t) + v
+print("[   1/   2] blk.0.attn_q.weight", flush=True)
+print("[   2/   2] output.weight", flush=True)
+if os.environ.get("FAKE_QFAIL"):
+    print("llama_model_quantize: failed to quantize: unknown model architecture", flush=True); sys.exit(1)
+with open(dst, "wb") as f:
+    f.write(out + b"x" * json.loads(os.environ["FAKE_QSIZES"])[typ])
+"""
+
+
+@unittest.skipIf(os.name == "nt", "the stand-in llama-server and llama-quantize are #! scripts")
+class AnyGguf20261219(ApiCase):
+    """The 2026-12-19 report: Muse-Glimmer 1.5 30B, downloaded from Hugging Face, failed every message with 'the
+    model engine could not load' on a PC whose llama.cpp ran the model but not its vision projector type. And: a
+    GGUF too big for the PC is made smaller with llama-quantize instead of refused."""
+
+    def setUp(self):
+        super().setUp()
+        fake = os.environ["GNOC_LLAMA_SERVER"]
+        with open(fake, "w") as f:   # this llama.cpp cannot read the projector: it exits once the model is loaded
+            f.write(FAKE_SERVER.replace("a = sys.argv\n", "a = sys.argv\nif '--mmproj' in a:\n"
+                                        "    print('0.18.922.652 E mtmd_init_from_file: error: load_hparams: unknown "
+                                        "projector type: muse-glimmer-1.5', flush=True)\n"
+                                        "    print('0.18.922.656 E srv    load_model: failed to load multimodal "
+                                        "model, \\'' + a[a.index('--mmproj') + 1] + '\\'', flush=True)\n"
+                                        "    print('0.18.923.493 E srv  server_run_i: exiting due to model loading "
+                                        "error', flush=True)\n    sys.exit(1)\n", 1))
+        q = os.path.join(os.path.dirname(fake), "llama-quantize")
+        with open(q, "w") as f:
+            f.write(FAKE_QUANTIZE)
+        os.chmod(q, os.stat(q).st_mode | stat.S_IEXEC)
+        self.qlog = os.path.join(self.tmp, "q.log")
+        env = mock.patch.dict(os.environ, {"FAKE_QLOG": self.qlog, "FAKE_QSIZES": json.dumps(
+            {"Q8_0": 8500, "Q6_K": 6600, "Q5_K_M": 5700, "Q4_K_M": 4900, "Q3_K_M": 4000, "Q2_K": 3400})})
+        env.start()
+        self.addCleanup(env.stop)
+        E._BAD_PROJECTORS.clear()
+        self.addCleanup(E._BAD_PROJECTORS.clear)
+        E.QUANT_JOBS.clear()
+        self.addCleanup(E.QUANT_JOBS.clear)
+
+    def vision_model(self):
+        os.makedirs(E.BLOBS, exist_ok=True)
+        rel, mm = os.path.join("blobs", "sha256-" + "a" * 64), os.path.join("blobs", "sha256-" + "b" * 64)
+        with open(E.blob_path(rel), "wb") as f:
+            f.write(gguf_bytes(arch="muse-glimmer"))
+        with open(E.blob_path(mm), "wb") as f:
+            f.write(gguf_bytes(arch="clip", gtype="mmproj"))
+        return E._save("vis", rel, mm, source="hf.co/o/r:Q4_K_M", digest="a" * 64)
+
+    def big_model(self, name="big", file_type=1, pad=16000):
+        """A stored model of `pad` bytes and more: F16 by default (file_type 1)."""
+        E.pull(self.gguf(f"{name}.gguf", file_type=file_type, pad=pad), name=name)
+        return E.need(name)
+
+    # --- a model whose vision projector this llama.cpp cannot read
+    def test_the_failure_is_named_from_the_log(self):
+        self.assertEqual(E.load_failure("0.1 E mtmd_init_from_file: error: load_hparams: unknown projector type: x\n"
+                                        "E srv load_model: failed to load multimodal model, '/b/sha'"), (True, True))
+        self.assertEqual(E.load_failure("llama_model_load: error loading model: unknown model architecture: 'zz'"),
+                         (True, False))
+        self.assertEqual(E.load_failure("ggml_vulkan: Device memory allocation of size 1 failed"), (False, False))
+
+    def test_it_loads_text_only_and_says_why_instead_of_failing_every_message(self):
+        self.vision_model()
+        st, rows = self.chat(model="vis")
+        self.assertEqual(st, 200, rows)
+        self.assertEqual("".join(r["message"]["content"] for r in rows), "hello")
+        argv = self.sent()[-1]["argv"]
+        self.assertNotIn("--mmproj", argv)
+        st, rows = self.call("/api/ps")
+        self.assertIn("text only", rows[0]["models"][0]["vision_note"])
+        # an image cannot be read now: said plainly, not passed on to fail inside llama-server
+        st, rows = self.chat(model="vis", messages=[{"role": "user", "content": "what is it", "images": ["AAAA"]}])
+        self.assertEqual(st, 400)
+        self.assertIn("runs text only", rows[0]["error"])
+
+    def test_the_next_load_skips_the_projector_without_failing_first(self):
+        man = self.vision_model()
+        r = E.Pool._start(lambda: E.Runner(man, 4096))
+        r.stop()
+        E._BAD_PROJECTORS.clear()       # a restarted engine reads the mark back from its file
+        r2 = E.Runner(man, 4096)
+        self.assertTrue(r2.text_only())
+        self.assertNotIn("--mmproj", r2._command(os.environ["GNOC_LLAMA_SERVER"]))
+
+    def test_a_new_llama_cpp_build_tries_the_projector_again(self):
+        man = self.vision_model()
+        E._mark_projector_bad(man["mmproj"], tag="b12608")
+        with mock.patch.object(E, "build_info", return_value={"tag": "b13521"}):
+            self.assertFalse(E.Runner(man, 4096).text_only())
+
+    def test_the_reason_survives_a_cut_to_160_characters(self):
+        man = self.vision_model()
+        with mock.patch.object(E, "update_for_new_model", return_value=False), \
+                mock.patch.object(E, "_mark_projector_bad"), mock.patch.object(E.Runner, "text_only",
+                                                                              return_value=False):
+            with self.assertRaises(E.EngineError) as c:
+                E.Runner(man, 4096).start()
+        text = str(c.exception)
+        self.assertIn("unknown projector type: muse-glimmer-1.5", text[:160])
+        self.assertNotIn("sha256-", text)
+        self.assertNotIn("exiting due to model loading error", text)
+
+    def test_a_model_too_new_fetches_the_newest_llama_cpp_once_and_loads_again(self):
+        class R:
+            made = []
+
+            def __init__(self, fail):
+                self.fail, self.name, self.man, self.no_mmproj = fail, "m", {"name": "m"}, False
+                R.made.append(self)
+
+            def start(self):
+                if self.fail:
+                    raise E.EngineError("llama-server exited while loading m: unknown model architecture", 500)
+                return self
+
+            def failure(self):
+                return True, False
+
+            def text_only(self):
+                return False
+        fails = iter([True, False])
+        with mock.patch.object(E, "update_for_new_model", return_value=True) as up:
+            r = E.Pool._start(lambda: R(next(fails)))
+        self.assertIs(r, R.made[-1])
+        self.assertEqual(len(R.made), 2)
+        up.assert_called_once()
+
+    def test_the_update_is_tried_once_per_build(self):
+        with mock.patch.dict(os.environ, {"GNOC_LLAMA_SERVER": ""}), \
+                mock.patch.object(E, "build_info", return_value={"tag": "b1"}), \
+                mock.patch.object(E, "update", return_value={"changed": True, "tag": "b2", "was": "b1"}) as up, \
+                mock.patch.dict(E._UPDATE_TRIED, clear=True):
+            self.assertTrue(E.update_for_new_model("m", say=lambda *a: None))
+            self.assertFalse(E.update_for_new_model("m", say=lambda *a: None))
+        self.assertEqual(up.call_count, 1)
+        with mock.patch.dict(os.environ, {"GNOC_ENGINE_AUTO_UPDATE": "0"}):
+            self.assertFalse(E.update_for_new_model("m", say=lambda *a: None))
+
+    # --- the GPU holds the model before the projector
+    def test_the_projector_goes_to_the_cpu_when_the_model_needs_the_gpu(self):
+        man = {"mmproj": "mm", "model": "w", "size": 11_800_000_000,
+               "files": {"w": 8_100_000_000, "mm": 3_700_000_000}}
+        with mock.patch.object(E, "server_supports", return_value=True):
+            self.assertEqual(E.mmproj_offload_args("x", man, 7_800_000_000), ["--no-mmproj-offload"])
+            self.assertEqual(E.mmproj_offload_args("x", man, 24_000_000_000), [])     # both fit
+            self.assertEqual(E.mmproj_offload_args("x", man, 0), [])                  # GPU unknown
+            self.assertEqual(E.mmproj_offload_args("x", dict(man, mmproj=None), 7_800_000_000), [])
+        with mock.patch.object(E, "server_supports", return_value=False):
+            self.assertEqual(E.mmproj_offload_args("x", man, 7_800_000_000), [])
+
+    # --- a model too big for this computer is made smaller
+    def test_the_plan_takes_the_best_quantisation_that_sits_on_the_gpu(self):
+        man = {"name": "m", "model": "w", "size": 56e9, "files": {"w": 56e9}, "info": {"quantization_level": "F16"}}
+        gib = 1 << 30
+        q, est, why = E.plan_quant(man, (16 * gib, 32 * gib))
+        self.assertEqual(q, "Q5_K_M")                       # Q6_K (23 GB) is over the 20 GB the GPU runs well
+        self.assertLessEqual(est, 16 * gib * 1.25)
+        q, est, why = E.plan_quant(man, (0, 24 * gib))      # no GPU: what leaves 40% of the RAM to the rest
+        self.assertEqual(q, "Q3_K_M")
+        self.assertLessEqual(est, 24 * gib * 0.6)
+        q, est, why = E.plan_quant(man, (0, 6 * gib))       # nothing fits: refused with the reason
+        self.assertIsNone(q)
+        self.assertIn("Q2_K", why)
+        self.assertIsNone(E.plan_quant(dict(man, info={}), (0, 64 * gib))[0])  # unknown bits per weight
+
+    def test_a_too_big_download_is_made_smaller_right_away(self):
+        rows = []
+        with mock.patch.object(E, "too_big", side_effect=lambda n, need, t=None: "x" if need > 10000 else ""):
+            E.pull(self.gguf("huge.gguf", file_type=1, pad=16000), name="huge", progress=rows.append)
+        man = E.need("huge")
+        self.assertIn(man["info"]["quantization_level"], dict(E.QUANT_TARGETS))   # the best that fits here
+        self.assertLessEqual(man["size"], 10000)
+        self.assertEqual(man["quantized"]["from"], "F16")
+        self.assertTrue(any("making a" in str(r.get("status")) for r in rows), rows)
+        self.assertTrue(any(r.get("total") for r in rows))            # progress the pull displays can draw
+        self.assertEqual(len(os.listdir(E.BLOBS)), 2)                   # base's file (its alias shares it), and this
+
+    def test_a_copy_still_too_big_is_made_again_from_the_original(self):
+        orig = self.big_model()
+        E.create("alias", "big")
+        # the estimate said Q5_K_M fits; it came out bigger: Q4_K_M is made from the F16 file, not from the Q5_K_M
+        with mock.patch.object(E, "too_big", side_effect=lambda n, need, t=None: "x" if need > 5200 else ""), \
+                mock.patch.object(E, "plan_quant", return_value=("Q5_K_M", 5000, "")):
+            man = E.quantize("big")
+        runs = [json.loads(ln) for ln in open(self.qlog)]
+        self.assertEqual([r[-2] for r in runs], ["Q5_K_M", "Q4_K_M"])
+        self.assertEqual({r[-4] for r in runs}, {E.blob_path(orig["model"])})
+        self.assertNotIn("--allow-requantize", runs[0])                 # F16 is not a requantisation
+        self.assertEqual(man["info"]["quantization_level"], "Q4_K_M")
+        self.assertEqual(E.need("alias")["model"], man["model"])         # the alias moved with it
+        self.assertFalse(os.path.exists(E.blob_path(orig["model"])))   # the big file is gone
+        self.assertEqual([f for f in os.listdir(E.BLOBS) if f.startswith("quant-")], [])
+
+    def test_nothing_small_enough_keeps_the_original(self):
+        orig = self.big_model()
+        with mock.patch.object(E, "too_big", return_value="x"), \
+                mock.patch.object(E, "plan_quant", return_value=("Q3_K_M", 4000, "")):
+            with self.assertRaises(E.EngineError) as c:
+                E.quantize("big")
+        self.assertIn("even Q2_K", str(c.exception))
+        self.assertEqual(E.need("big")["model"], orig["model"])
+        self.assertTrue(os.path.exists(E.blob_path(orig["model"])))
+        self.assertEqual([f for f in os.listdir(E.BLOBS) if f.startswith("quant-")], [])
+
+    def test_a_quantised_source_is_requantised_and_a_failure_is_said(self):
+        self.big_model(file_type=7)   # Q8_0
+        E.quantize("big", "Q4_K_M")
+        self.assertIn("--allow-requantize", json.loads(open(self.qlog).readline()))
+        self.big_model("b2", file_type=7)
+        with mock.patch.dict(os.environ, {"FAKE_QFAIL": "1"}):
+            with self.assertRaises(E.EngineError) as c:
+                E.quantize("b2", "Q4_K_M")
+        self.assertIn("unknown model architecture", str(c.exception))
+        with self.assertRaises(E.EngineError):
+            E.quantize("b2", "Q9")
+
+    def test_a_stop_ends_llama_quantize_and_leaves_nothing_behind(self):
+        self.big_model()
+
+        def stop(row):
+            if row.get("total"):
+                raise E.Cancelled("the caller went away", 499)
+        with self.assertRaises(E.Cancelled):
+            E.quantize("big", "Q4_K_M", stop)
+        self.assertEqual([f for f in os.listdir(E.BLOBS) if f.startswith("quant-")], [])
+        self.assertEqual(E.need("big")["info"]["quantization_level"], "F16")
+
+    def test_a_too_big_model_in_the_store_is_made_smaller_in_the_background(self):
+        self.big_model()
+        with mock.patch.object(E, "too_big", side_effect=lambda n, need, t=None:
+                               f"{n} is {E.TOO_BIG_MARK}" if need > 10000 else ""), \
+                mock.patch.object(E, "plan_quant", return_value=("Q4_K_M", 4900, "")):
+            st, rows = self.chat(model="big")
+            self.assertEqual(st, 507)
+            self.assertIn(E.TOO_BIG_MARK, rows[0]["error"])               # gnoc chat still answers elsewhere
+            self.assertIn("making a smaller copy", rows[0]["error"])
+            for _ in range(200):
+                if (E.quant_job("big") or {}).get("finished"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(E.quant_job("big")["error"], "")
+            st, rows = self.chat(model="big")
+        self.assertEqual(st, 200, rows)
+        self.assertEqual(E.need("big")["info"]["quantization_level"], "Q4_K_M")
+
+    def test_the_api_and_the_command(self):
+        self.big_model()
+        st, rows = self.call("/api/gnoc/quantize", {"model": "big", "quant": "Q6_K", "stream": True})
+        self.assertEqual(st, 200, rows)
+        self.assertEqual([r["result"]["quant"] for r in rows if r.get("result")], ["Q6_K"])
+        self.assertEqual(rows[-1]["status"], "success")
+        self.big_model("b3")
+        with mock.patch.object(E, "who", return_value="ollama"), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(E.main(["quantize", "b3", "Q3_K_M"]), 0)
+        self.assertIn("is now Q3_K_M", out.getvalue())
+
+
 # THE RUNNER GOES LAST: a unittest.main() above test classes makes python3 test_gnoc_engine.py
 # (and gnoc-qaqc.py, which runs each file as a script) collect only the classes defined before it.
 if __name__ == "__main__":
