@@ -5606,7 +5606,7 @@ def menu():
 
 
 COMMANDS = ["setup", "privacy", "engine", "pair", "gateway", "split", "chair", "dash", "leads", "lab", "sandbox", "droid", "models", "chat", "collab", "graph", "mcp", "dchat", "code", "gui", "prune", "inbox", "pivot", "zip", "bundle", "orch", "ship", "mine", "dupcheck", "status", "watch", "menu", "stop", "resume", "lock", "unlock", "lane", "lanes", "kill-lane",
-            "outcomes", "reports", "needs", "handoff", "fleet", "hq", "svc", "submit", "qaqc", "endpoint", "asset", "redteam", "mission", "re", "malware", "emulate", "sample-run",
+            "outcomes", "reports", "needs", "handoff", "fleet", "hq", "svc", "submit", "qaqc", "endpoint", "asset", "approvals", "redteam", "mission", "re", "malware", "emulate", "sample-run",
             # kept in sync with main()'s dispatch table by hand (there is no single source for both) -
             # these four were real, working commands that tab-completion in watch()/chair's box
             # silently never suggested until now:

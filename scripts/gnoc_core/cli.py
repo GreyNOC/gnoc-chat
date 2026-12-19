@@ -73,7 +73,10 @@ dashboard; retest/retests schedule and close re-tests; rules lists the operator 
                            visual cockpit page and opens it; draft <finding_id> assembles a REPORT-FORMAT
                            report draft from a confirmed finding (files nothing)
   /approvals [state|on|off]  the intercept approval queue: calls that needed your yes but had no prompt;
-                           on|off switches approval prompts for this session (off = /auto on)
+                           on|off switches approval prompts for this session (off = /auto on: writes, shell,
+                           non-GET HTTP and the asset / endpoint / gnoc asset commands run without asking,
+                           tainted turns and copied response text included; commits, scans, desktop control
+                           and the gnoc tool's hunt controls still ask)
   /approve <id> [reason]   approve one queued call (single use; the model must retry the exact call)
   /deny <id> [reason]      deny one queued call
   /gpu1 <request>          ask the worker model on the second GPU directly (it answers, no tools); typed WHILE

@@ -291,15 +291,22 @@ def _approval_required(name, args, ctx):
         return True  # stop / resume / pivot / lock / fleet: the whole hunt machinery, asked every time
     if name in ("bash", "bg") and gnoc_defend.scans_remote(args.get("command", "") or args.get("text", "") or ""):
         return True  # the same rule for a scan started in the background (QAQC 2026-11-19: bg skipped it)
-    if ctx.s.get("_tainted") and name in ACTING_TOOLS and not _scoped_read(name, args, ctx) \
+    # /approvals off (s["approvals_off"], also set by /auto on and /redteam: the operator's explicit "no prompts
+    # for this session") covers the two walls below too: a tainted turn and a verbatim copy of response text.
+    # -s-p / /skipperms alone (SKIP_PERMS) does NOT: it is a launch flag and leaves those two guards standing.
+    # Always-ask rules above (scan, desktop request, gnoc controls, scans_remote, _DRIVES_A_MACHINE) and
+    # commits/pushes/cloud spend/live-repo writes/plugins below still ask either way.
+    _approvals_off = isinstance(getattr(ctx, "s", None), dict) and bool(ctx.s.get("approvals_off"))
+    if not _approvals_off and ctx.s.get("_tainted") and name in ACTING_TOOLS and not _scoped_read(name, args, ctx) \
             and not (name == "bash" and _bash_readonly(
             args.get("command", ""))) and not (name == "git" and _git_reads(args)) \
             and not (name == "bg" and _bg_reads(args)) and not (name == "mcp" and _mcp_reads(args)) \
             and not (name == "defend" and _defend_reads(args)) \
+            and not (name == "gnoc" and _gnoc_class(args.get("args", ""))[0] == "read") \
             and not (name == "desktop" and args.get("action") in ("look", "release")):
         return True  # this turn read someone else's text (email/discord/web): no unattended actions after it
-    if copies_untrusted(ctx, name, args):
-        return True  # it is acting out text a target sent us: asked every time, skip-perms and /auto included
+    if not _approvals_off and copies_untrusted(ctx, name, args):
+        return True  # it is acting out text a target sent us; /approvals off (s["auto"]) is the explicit opt-out
     if isinstance(getattr(ctx, "s", None), dict) and ctx.s.get("_root_override") and \
             name in (_EDIT_TOOLS | _VERIFY_TOOLS):
         return False  # a builder in its own disposable worktree (approved when its isolated delegate was);

@@ -717,6 +717,63 @@ class CodeAssetSyntax(unittest.TestCase):
         self.assertIn("gnoc asset bucket", TA.code_brief(A.from_any("s3://" + BUCKET), "p"))
 
 
+
+class ApprovalsOffAndNewFeatures(unittest.TestCase):
+    """2026-12-19: /approvals off covers the new asset / endpoint / approvals features and the taint + copy walls."""
+
+    def _ctx(self, **s):
+        return G.Ctx({"program": "endpoint-z3namie-998.zendesk-staging.com", **s})
+
+    def test_readonly_new_gnoc_commands_never_ask_even_after_taint(self):
+        tainted = self._ctx(_tainted=["http_request"])
+        for args in ("asset bucket check", "asset container inspect", "asset brief",
+                     "approvals list", "approvals show 2", "endpoint status"):
+            self.assertFalse(G._approval_required("gnoc", {"args": args}, tainted), args)
+        for args in ("asset bucket put --key x", "approvals approve 3", "approvals deny 3"):
+            self.assertTrue(G._approval_required("gnoc", {"args": args}, tainted), args)
+        self.assertEqual(G._gnoc_class("asset bucket check")[0], "read")
+        self.assertEqual(G._gnoc_class("approvals list")[0], "read")
+        self.assertEqual(G._gnoc_class("approvals approve 3")[0], "control")
+        self.assertEqual(G._gnoc_class("endpoint status")[0], "read")
+        self.assertEqual(G._gnoc_class("endpoint add s3://demo-bucket")[0], "write")
+
+    def test_readonly_new_bash_commands_are_read_only_and_writes_are_not(self):
+        for cmd in ("gnoc asset bucket check", "gnoc asset bucket list --prefix logs/",
+                    "gnoc asset container inspect", "gnoc asset brief", "gnoc approvals list",
+                    "gnoc endpoint status"):
+            self.assertTrue(G._bash_readonly(cmd), cmd)
+        for cmd in ("gnoc asset bucket put --key x", "gnoc approvals approve 3", "gnoc endpoint add s3://b"):
+            self.assertFalse(G._bash_readonly(cmd), cmd)
+
+    def test_approvals_off_lifts_the_taint_and_copy_walls_for_the_new_work(self):
+        cmd = ("cd /tmp/raw && python3 - <<'EOF'\n"
+               "import json,glob\nfor f in sorted(glob.glob('*.json')):\n"
+               "    d=json.load(open(f))\n    print(d['request']['url'])\nEOF\n")
+        untrusted = '{"request":{"url":"https://z3namie-998.zendesk-staging.com/api/v2/voice"}}'
+        off = self._ctx(auto=True, approvals_off=True, _tainted=["http_request"], _untrusted_text=[untrusted])
+        self.assertFalse(G._approval_required("bash", {"command": cmd}, off),
+                         "/approvals off must let the capture-inspection command run")
+        self.assertFalse(G._approval_required(
+            "bash", {"command": "echo https://z3namie-998.zendesk-staging.com/x"}, off))
+        normal = self._ctx(_tainted=["http_request"], _untrusted_text=[untrusted])
+        self.assertTrue(G._approval_required("bash", {"command": cmd}, normal),
+                        "without /approvals off a tainted turn still asks")
+        # always-ask rules stay under /approvals off
+        self.assertTrue(G._approval_required("scan", {"url": "https://z3namie-998.zendesk-staging.com"}, off))
+        self.assertTrue(G._approval_required("gnoc", {"args": "stop"}, off))
+        self.assertTrue(G._approval_required("git", {"action": "commit", "message": "x"}, off))
+        self.assertTrue(G._approval_required("gnoc", {"args": "approvals approve 3"}, off))
+        self.assertTrue(G._approval_required("bucket_probe", {"action": "put", "key": "x"}, off) is False)
+        # /approvals off / on and /auto on / off set and clear the session switch
+        for line, want in (("/approvals off", True), ("/approvals on", False),
+                           ("/auto on", True), ("/auto off", False)):
+            ctx = self._ctx()
+            agent = type("A", (), {"ctx": ctx, "s": ctx.s, "save": lambda self: None})()
+            with contextlib.redirect_stdout(io.StringIO()):
+                G.handle_slash(agent, line, {})
+            self.assertIs(bool(ctx.s.get("approvals_off")), want, line)
+
+
 class HookGate(unittest.TestCase):
     """The bash scope hook must not turn a typed asset row into a broad host allow.
 

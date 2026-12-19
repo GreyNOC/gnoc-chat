@@ -801,6 +801,27 @@ def _gnoc_class(args):
             return "badquote", []
     if not w or w[0] in GNOC_DENY:
         return "deny", w
+    # the new endpoint / asset / approvals commands (2026-12-19): read subcommands never ask; issuing an approval
+    # (approvals approve|deny) is the operator's own decision and always asks, even under /auto or -s-p.
+    sub = w[1].lower() if len(w) > 1 else ""
+    act = w[2].lower() if len(w) > 2 else ""
+    if w[0] == "asset":
+        if any(x in ("-h", "--help", "help") for x in w[1:]):
+            return "read", w
+        if sub == "brief" or (sub == "bucket" and act in ("check", "list", "get", "head")) or (
+                sub == "container" and act in ("inspect", "ping", "tags", "manifest", "config", "layers")):
+            return "read", w
+        return "write", w
+    if w[0] == "approvals":
+        if sub in ("", "list", "ls", "show", "get"):
+            return "read", w
+        if sub in ("approve", "deny"):
+            return "control", w
+        return "write", w
+    if w[0] == "endpoint":
+        if sub in ("", "status", "list"):
+            return "read", w
+        return "write", w
     if tuple(w[:2]) in GNOC_SUB_READONLY and not any(x in GNOC_MUTATING for x in w[2:]):
         return "read", w
     if w[0] in GNOC_READONLY and not any(x in GNOC_MUTATING for x in w[1:]):

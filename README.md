@@ -245,8 +245,10 @@ gnoc chat
 Type what you want done. gnoc answers in Markdown, shows each action it takes, and asks before it
 writes a file or runs a command that changes something. You do not approve each step: reading files,
 searching and in-scope GET probes run on their own, and only a write, a shell command that changes something
-or a non-GET request asks. `/auto` approves those for the session; `/redteam` runs an endpoint hunt with
-approvals off (the scope gate and deny lists still apply). On a domain or endpoint, `gnoc mission https://host/path`
+or a non-GET request asks. `/auto` approves those for the session, including after the turn has read target
+text and when an action copies text from a target response (commits, scans and desktop control still ask);
+`/approvals off` is the same switch. `/redteam` runs an endpoint hunt with approvals off (the scope gate and
+deny lists still apply). On a domain or endpoint, `gnoc mission https://host/path`
 (or `/mission`, or `/hunt https://host/path` in the chat) writes that host's `SCOPE.txt` for you; a subdomain of
 it that resolves publicly under the same site is added on its first probe, so you do not edit `SCOPE.txt`.
 The same commands take a non-host **asset**: `/endpoint s3://bucket` (or a bucket URL, `gs://bucket`,
@@ -270,7 +272,8 @@ Useful commands inside the chat:
 | Command | What it does |
 |---|---|
 | `/help` | everything you can type |
-| `/auto` | `/auto on` or `/auto off`: approve writes, shell and non-GET HTTP for this session (commits, scans and desktop control still ask) |
+| `/auto` | `/auto on` or `/auto off`: approve writes, shell and non-GET HTTP for this session, including after reading target text and for commands that quote a response (commits, scans, desktop control and gnoc controls still ask) |
+| `/approvals [state|on|off]` | the approval queue; `off` / `on` is the same session switch as `/auto` (`/approve <id>` approves one queued call, single use) |
 | `/model` | pick or switch the model |
 | `/cloud` | add or switch a cloud model service |
 | `/goal <objective>` | work toward an objective until it is achieved: it keeps going turn after turn, stops only when it needs you (`NEEDS:`), when you press Ctrl-C (say "continue" to go on), or after six turns with no progress, and picks itself back up after you answer |

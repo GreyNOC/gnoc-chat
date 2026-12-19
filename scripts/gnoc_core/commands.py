@@ -253,6 +253,7 @@ def endpoint_cmd(agent, arg, loop=False, redteam=False):
         # "/redteam <url>" is the point-and-shoot form, and it means approvals OFF; "/hunt-endpoint
         # <url> auto" (or "... on auto") asks for the same switch. Said out loud either way.
         agent.s["auto"] = True
+        agent.s["approvals_off"] = True
         say(dim("  auto-approve ON for this session (writes, shell and non-GET HTTP run without asking; "
                 "the scope gate and deny lists still apply) - /auto off turns it back off"))
     if redteam:
@@ -1351,12 +1352,18 @@ def handle_slash(agent, line, legacy):
         arg = (w[0].strip().lower() if w and w[0].strip() else "")
         if cmd == "approvals" and arg in ("on", "off"):
             # `/approvals off` is the same session switch as `/auto on`: writes, shell and non-GET HTTP
-            # run without asking. `/approvals on` asks again. Kept in step with the /auto branch below.
+            # run without asking, including after a tainted turn / copied response text (s["approvals_off"]).
+            # `/approvals on` asks again. Kept in step with the /auto branch below.
             agent.s["auto"] = arg == "off"
+            if arg == "off":
+                agent.s["approvals_off"] = True
+            else:
+                agent.s.pop("approvals_off", None)
             agent.save()
             if arg == "off":
-                say(green("  approvals off") + dim("   writes, shell and non-GET HTTP run without asking; "
-                                                     "the scope gate and deny lists still apply"))
+                say(green("  approvals off") + dim("   writes, shell and non-GET HTTP run without asking, including "
+                                                     "after reading target data; commits, scans, desktop control and "
+                                                     "the gnoc tool's hunt controls still ask; the scope gate and deny lists apply"))
                 tip = __import__("gnoc_sandbox").auto_tip(agent.s)
                 if tip:
                     say(dim("  " + tip))
@@ -1607,6 +1614,10 @@ def handle_slash(agent, line, legacy):
         rest = rest.strip().lower()
         if rest in ("on", "off"):
             agent.s["auto"] = rest == "on"
+            if rest == "on":
+                agent.s["approvals_off"] = True
+            else:
+                agent.s.pop("approvals_off", None)
             agent.save()
         elif rest:
             say(red("  usage: /auto on|off"))

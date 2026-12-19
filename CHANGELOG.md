@@ -5,6 +5,21 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### `/approvals off` covers the new features and the taint / copy walls
+
+- **`/approvals off` (and `/auto on`, `/redteam`) now really switches approval prompts off for the session.**
+  After the turn has read target text (the taint wall) or an action would act on a verbatim run of a target
+  response (the untrusted-copy wall), the agent no longer re-asks for writes, shell or non-GET HTTP while the
+  session switch is on. `-s-p` / `/skipperms` alone still leaves those two guards standing, and the always-ask
+  rules are unchanged: commits/pushes, cloud spend, scans, desktop control, gnoc hunt controls,
+  `gnoc approvals approve|deny`, live-repo edits, plugin tools and the scope gate.
+- **The new commands are classified with the read-only and action rules.** `gnoc asset brief`,
+  `gnoc asset bucket check|list|get|head`, `gnoc asset container inspect|ping|tags|manifest|config|layers`,
+  `gnoc approvals list|show` and `gnoc endpoint status|list` (through the `gnoc` tool or bash) no longer ask in
+  a tainted turn; `gnoc asset bucket put` and `gnoc endpoint add|revoke` ask as writes, and
+  `gnoc approvals approve|deny` always asks (control). `gnoc approvals` is in command completion.
+- README: `/approvals` row in the chat command table; `/auto` wording updated.
+
 ### `gnoc code` asset hunts and the `gnoc asset` command
 
 - **`gnoc code --endpoint <asset>` (alias `--asset <asset>`)** mints one non-host asset the same way the chat
