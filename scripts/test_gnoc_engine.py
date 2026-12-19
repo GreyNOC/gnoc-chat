@@ -35,6 +35,10 @@ port, ctx = int(a[a.index("--port") + 1]), int(a[a.index("-c") + 1])
 print("load_tensors: offloaded 3/4 layers to GPU", flush=True)
 class H(BaseHTTPRequestHandler):
     def log_message(self, *x): pass
+    def _j(self, obj, code=200):
+        out = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
     def do_GET(self):
         self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"ok")
     def do_POST(self):
@@ -42,6 +46,10 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(raw)
         with open(os.environ["FAKE_LOG"], "a") as f:
             f.write(json.dumps({"path": self.path, "ctx": ctx, "argv": a[1:], "body": body}) + "\n")
+        if self.path == "/tokenize":      # a token a word
+            return self._j({"tokens": list(range(len(body["content"].split())))})
+        if self.path == "/detokenize":
+            return self._j({"content": " ".join("w%d" % t for t in body["tokens"])})
         text = json.dumps(body.get("messages"))
         if "OVERFLOW" in text:
             err = json.dumps({"error": {"code": 400, "type": "exceed_context_size_error", "n_prompt_tokens": 20378,
@@ -54,6 +62,12 @@ class H(BaseHTTPRequestHandler):
                 self.send_response(501); self.send_header("Content-Length", str(len(err))); self.end_headers()
                 return self.wfile.write(err)
             texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
+            ub = int(a[a.index("-ub") + 1]) if "-ub" in a else 512     # an input must fit one batch, as llama.cpp's
+            big = [len(t.split()) for t in texts if len(t.split()) > ub]
+            if big:
+                return self._j({"error": {"code": 400, "type": "invalid_request_error", "message": "input (%d tokens) "
+                                "is too large to process. increase the physical batch size (current batch size: %d)"
+                                % (big[0], ub)}}, 400)
             # out of order on purpose: the engine must put them back by index
             data = [{"index": i, "embedding": [float(i), float(len(t)), 0.5]} for i, t in enumerate(texts)][::-1]
             out = json.dumps({"data": data, "usage": {"prompt_tokens": 7}}).encode()
@@ -783,11 +797,28 @@ class TheApi(ApiCase):
         self.assertEqual(self.call("/api/ps")[1][0]["models"], [])
         self.assertFalse(runner.alive())
 
+    def vision(self, name="eyes"):
+        """A model with a vision projector beside it, as a Hugging Face pull stores one."""
+        base = E.need("base")
+        mm = os.path.join("blobs", "sha256-" + "c" * 64)
+        with open(E.blob_path(mm), "wb") as f:
+            f.write(gguf_bytes(arch="clip", gtype="mmproj"))
+        return E._save(name, base["model"], mm, source="hf.co/o/r:Q4_K_M", digest="c" * 64)
+
     def test_generate_with_an_image_answers_in_response(self):
-        st, rows = self.call("/api/generate", {"model": "base", "prompt": "what is this", "images": ["QUJD"],
+        self.vision()
+        st, rows = self.call("/api/generate", {"model": "eyes", "prompt": "what is this", "images": ["QUJD"],
                                                "stream": False})
         self.assertEqual((st, rows[0]["response"], rows[0]["done"]), (200, "hello", True))
         self.assertEqual(self.sent()[-1]["body"]["messages"][-1]["content"][1]["type"], "image_url")
+
+    def test_an_image_to_a_model_with_no_vision_part_is_a_plain_refusal_20261219(self):
+        """llama-server's own answer was a raw 500 JSON ("image input is not supported - hint: ... mmproj")."""
+        for path, body in (("/api/generate", {"prompt": "what is this", "images": ["QUJD"]}),
+                           ("/api/chat", {"messages": [{"role": "user", "content": "this?", "images": ["QUJD"]}]})):
+            st, rows = self.call(path, dict(body, model="base", stream=False))
+            self.assertEqual(st, 400)
+            self.assertIn("does not read images", rows[0]["error"])
 
     def test_create_show_tags_delete_over_http(self):
         st, rows = self.call("/api/create", {"model": "third", "from": "base", "parameters": {"num_ctx": 4096}})
@@ -2606,6 +2637,43 @@ class AnyGguf20261219(ApiCase):
         self.assertFalse(os.path.exists(E.blob_path(orig["model"])))   # the big file is gone
         self.assertEqual([f for f in os.listdir(E.BLOBS) if f.startswith("quant-")], [])
 
+    def test_after_a_download_a_copy_still_too_big_is_made_again_smaller_20261219(self):
+        """The automatic paths passed the plan's pick as a fixed target, which kept a copy whatever its size and
+        deleted the download (engine QAQC 2026-12-19)."""
+        orig = self.big_model()
+        with mock.patch.object(E, "too_big", side_effect=lambda n, need, t=None: "x" if need > 5200 else ""), \
+                mock.patch.object(E, "plan_quant", return_value=("Q5_K_M", 5000, "")):
+            man = E._auto_quant_after_pull(E.need("big"), None)
+        runs = [json.loads(ln) for ln in open(self.qlog)]
+        self.assertEqual([r[-2] for r in runs], ["Q5_K_M", "Q4_K_M"])
+        self.assertEqual({r[-4] for r in runs}, {E.blob_path(orig["model"])})    # both from the original
+        self.assertEqual(man["info"]["quantization_level"], "Q4_K_M")
+
+    def test_in_the_background_a_copy_still_too_big_is_made_again_smaller_20261219(self):
+        self.big_model()
+        with mock.patch.object(E, "too_big", side_effect=lambda n, need, t=None: "x" if need > 5200 else ""), \
+                mock.patch.object(E, "plan_quant", return_value=("Q5_K_M", 5000, "")):
+            job = E.quantize_in_background("big", "Q5_K_M", 5000)
+            for _ in range(200):
+                if job.get("finished"):
+                    break
+                time.sleep(0.05)
+        self.assertEqual((job["error"], job["target"]), ("", "Q4_K_M"))
+        self.assertEqual(E.need("big")["info"]["quantization_level"], "Q4_K_M")
+
+    def test_a_gpu_whose_memory_nothing_reads_is_never_too_big_and_nothing_is_made_smaller_20261219(self):
+        """A Windows PC with an AMD card read as 0 GB of GPU memory: a model bigger than the RAM alone was made
+        smaller after its download, and the download deleted, though GPU and RAM together held it."""
+        man = self.big_model()
+        with mock.patch.object(E, "memory_totals", return_value=(0, 8000)), \
+                mock.patch.object(E, "gpu_memory_known", return_value=False):
+            self.assertEqual(E.too_big("big", 16000), "")
+            self.assertIs(E._auto_quant_after_pull(man, None), man)
+        with mock.patch.object(E, "memory_totals", return_value=(0, 8000)), \
+                mock.patch.object(E, "gpu_memory_known", return_value=True):     # no GPU at all: RAM is the limit
+            self.assertIn(E.TOO_BIG_MARK, E.too_big("big", 16000))
+        self.assertFalse(os.path.exists(self.qlog))
+
     def test_nothing_small_enough_keeps_the_original(self):
         orig = self.big_model()
         with mock.patch.object(E, "too_big", return_value="x"), \
@@ -2674,3 +2742,185 @@ class AnyGguf20261219(ApiCase):
 # (and gnoc-qaqc.py, which runs each file as a script) collect only the classes defined before it.
 if __name__ == "__main__":
     unittest.main()
+
+
+LIST_DEVICES = r"""#!/bin/sh
+echo "load_backend: loaded Vulkan backend"
+echo "Available devices:"
+echo "  Vulkan0: AMD Radeon RX 7700S (RADV NAVI33) (8176 MiB, 7443 MiB free)"
+echo "  Vulkan1: AMD Radeon 680M (RADV REMBRANDT) (16176 MiB, 16147 MiB free)"
+echo "  Vulkan2: NVIDIA GeForce RTX 3060 (12288 MiB, 11000 MiB free)"
+echo "  Vulkan3: llvmpipe (LLVM 19.1.7, 256 bits) (31000 MiB, 31000 MiB free)"
+"""
+
+
+def gguf_with(kv):
+    """A GGUF header with these u32 (int) and string metadata values."""
+    def s(x):
+        b = x.encode()
+        return struct.pack("<Q", len(b)) + b
+    out = b"GGUF" + struct.pack("<IQQ", 3, 0, len(kv))
+    for k, v in kv.items():
+        out += s(k) + (struct.pack("<I", 8) + s(v) if isinstance(v, str) else struct.pack("<II", 4, v))
+    return out
+
+
+@unittest.skipIf(os.name == "nt", "the stand-in llama-server is a #! script")
+class EngineQaqc20261219(ApiCase):
+    """The engine QAQC of 2026-12-19: GPU memory on every OS, the KV cache, long embeddings, cut-off downloads, the
+    shared engine's key and web pages, images to a text model, and an unload asked for mid-answer."""
+
+    # --- GPU memory from llama.cpp's own device list
+    def lister(self, body=LIST_DEVICES):
+        p = os.path.join(self.tmp, "list-devices")
+        with open(p, "w") as f:
+            f.write(body)
+        os.chmod(p, 0o755)
+        return p
+
+    def test_the_device_list_gives_discrete_gpus_only(self):
+        exe = self.lister()
+        got = E.gpu_devices(exe)
+        self.assertEqual([(d[0], d[2], d[3]) for d in got], [("Vulkan0", 8176, 7443), ("Vulkan2", 12288, 11000)])
+        with mock.patch.dict(os.environ, {"GNOC_ENGINE_ARGS": "--device Vulkan0 -ctk q8_0"}):
+            self.assertEqual([d[0] for d in E.gpu_devices(exe)], ["Vulkan0"])
+        with mock.patch.dict(os.environ, {"GNOC_ENGINE_ARGS": "--device none"}):
+            self.assertEqual(E.gpu_devices(exe), [])
+        self.assertIsNone(E.gpu_devices(self.lister("#!/bin/sh\nexit 3\n")))     # cannot be told
+
+    def test_integrated_gpus_are_told_from_cards(self):
+        for name in ("AMD Radeon 680M (RADV REMBRANDT)", "AMD Radeon(TM) Graphics", "AMD Radeon 8060S Graphics",
+                     "Intel(R) UHD Graphics 620", "Intel(R) Iris(R) Xe Graphics", "Intel(R) Arc(TM) Graphics",
+                     "Intel(R) Graphics (RPL-P)", "llvmpipe (LLVM 19.1.7, 256 bits)"):
+            self.assertTrue(E.integrated_gpu(name), name)
+        for name in ("AMD Radeon RX 7700S (RADV NAVI33)", "Intel(R) Arc(TM) A770 Graphics", "Intel(R) Arc(TM) B580 "
+                     "Graphics", "NVIDIA GeForce RTX 4090", "AMD Radeon RX 9070 XT", "AMD Radeon Pro W7900"):
+            self.assertFalse(E.integrated_gpu(name), name)
+
+    def test_with_no_nvidia_smi_or_amdgpu_files_the_memory_comes_from_the_device_list(self):
+        exe = self.lister()
+        E._GPU_LISTED.clear()
+        self.addCleanup(E._GPU_LISTED.clear)
+        with mock.patch.object(E.shutil, "which", return_value=None), \
+                mock.patch.object(E.os, "listdir", side_effect=OSError), \
+                mock.patch.object(E, "server_path", return_value=exe), mock.patch.object(E.sys, "platform", "win32"):
+            self.assertEqual(E.gpu(), ("", (8176 + 12288) << 20))       # the kind stays '': build choices unchanged
+            self.assertEqual(E.free_vram_mib(), 7443 + 11000)
+            self.assertTrue(E.gpu_memory_known())
+
+    # --- the KV cache
+    def test_the_kv_cache_is_sized_from_the_header(self):
+        def man(**kv):
+            rel = os.path.join("blobs", "sha256-kv")
+            with open(E.blob_path(rel), "wb") as f:
+                f.write(gguf_with(dict({"general.architecture": "qwen3"}, **{"qwen3." + k: v for k, v in kv.items()})))
+            return {"model": rel}
+        os.makedirs(E.BLOBS, exist_ok=True)
+        q8b = man(block_count=36, **{"attention.head_count": 32, "attention.head_count_kv": 8,
+                                     "attention.key_length": 128, "attention.value_length": 128})
+        self.assertEqual(E.kv_cache_bytes(q8b, 32768), 36 * 8 * 256 * 2 * 32768)    # 4.5 GiB, as llama.cpp logged
+        hybrid = man(block_count=40, full_attention_interval=4, **{"attention.head_count": 16,
+                                                                   "attention.head_count_kv": 2,
+                                                                   "attention.key_length": 256})
+        self.assertEqual(E.kv_cache_bytes(hybrid, 1000), 10 * 2 * 512 * 2 * 1000)
+        self.assertEqual(E.kv_cache_bytes({"model": "blobs/none"}, 32768), 0)
+
+    def test_a_model_that_fits_but_not_with_its_cache_gets_the_q8_cache(self):
+        """qwen3 8B (5.0 GB) on an RX 7700S with 7.4 GB free: 25 of 37 layers on the GPU at 19 tokens/s with the
+        f16 cache, 33 of 37 at 29 with q8_0 (llama.cpp b13521)."""
+        G = 1 << 30
+        with mock.patch.object(E, "server_supports", return_value=True):
+            self.assertEqual(E.overflow_args("x", 5 * G, int(7.4 * G), kv_bytes=int(4.5 * G))[-4:],
+                             ["-ctk", "q8_0", "-ctv", "q8_0"])
+            self.assertEqual(E.overflow_args("x", 5 * G, int(7.4 * G), kv_bytes=G // 2), [])
+            self.assertEqual(E.overflow_args("x", 5 * G, int(7.4 * G), mode="f16", kv_bytes=5 * G), [])
+
+    # --- embeddings longer than one batch
+    def test_a_long_embedding_input_is_cut_to_fit_and_truncate_false_says_so(self):
+        E.pull(self.gguf("emb.gguf", arch="nomic-bert", template="", pooling=1), name="emb")
+        with mock.patch.object(E, "EMBED_BATCH", 600):
+            long = " ".join(["word"] * 700)
+            st, rows = self.call("/api/embed", {"model": "emb", "input": ["short one", long]})
+            self.assertEqual(st, 200, rows)
+            argv = self.sent()[-1]["argv"]
+            self.assertEqual(argv[argv.index("-ub") + 1], "600")
+            sent = self.sent()[-1]["body"]["input"]
+            self.assertEqual((sent[0], len(sent[1].split())), ("short one", 592))
+            st, rows = self.call("/api/embed", {"model": "emb", "input": long, "truncate": False})
+            self.assertEqual(st, 400)
+            self.assertIn("in smaller pieces", rows[0]["error"])
+
+    # --- a download cut off before the length the server announced
+    def test_a_cut_off_download_from_a_plain_link_is_not_stored(self):
+        import http.server
+        import socketserver
+
+        class Short(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "4096")
+                self.end_headers()
+                self.wfile.write(b"GGUF" + b"x" * 596)
+                self.close_connection = True
+
+        srv = socketserver.TCPServer(("127.0.0.1", 0), Short)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        dest = os.path.join(self.tmp, "cut.gguf")
+        with mock.patch.object(E.time, "sleep"), self.assertRaises(E.EngineError) as c:
+            E.fetch(f"http://127.0.0.1:{srv.server_address[1]}/m.gguf", dest)
+        self.assertIn("of 4096 bytes", str(c.exception))
+        self.assertFalse(os.path.exists(dest))
+
+    # --- the shared engine
+    def keyed(self, ip, start_key="", sent=""):
+        h = E.Handler.__new__(E.Handler)
+        h.server = types.SimpleNamespace(start_key=start_key)
+        h.client_address = (ip, 5000)
+        h.headers = {"Authorization": f"Bearer {sent}"} if sent else {}
+        return h._keyed()
+
+    def test_the_key_it_started_with_stays_required_when_share_json_goes(self):
+        self.assertFalse(self.keyed("192.168.1.9", start_key="k1"))
+        self.assertTrue(self.keyed("192.168.1.9", start_key="k1", sent="k1"))
+        self.assertFalse(self.keyed("192.168.1.9", start_key="k1", sent="k2"))
+        self.assertTrue(self.keyed("127.0.0.1", start_key="k1"))
+        self.assertTrue(self.keyed("192.168.1.9"))      # never shared: as before
+
+    def test_a_web_page_cannot_send_a_simple_request_that_changes_anything(self):
+        page = {"Origin": "http://localhost:3000"}
+        st, rows = self.call("/api/show", {"model": "base"}, headers=dict(page, **{"Content-Type": "text/plain"}))
+        self.assertEqual((st, rows[0]["error"]), (403, "a request from a web page must be application/json"))
+        self.assertEqual(self.call("/api/show", {"model": "base"}, headers=page)[0], 200)
+        self.assertEqual(self.call("/api/show", {"model": "base"}, headers={"Content-Type": "text/plain"})[0], 200)
+
+    def test_a_bad_content_length_is_refused_not_waited_on(self):
+        import socket
+        host, port = self.at.rsplit(":", 1)
+        with socket.create_connection((host, int(port)), timeout=10) as so:
+            so.sendall(b"POST /api/show HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: -1\r\n\r\n")
+            self.assertIn(b" 400 ", so.recv(4096).split(b"\r\n")[0] + b" ")
+
+    def test_a_forced_update_obeys_updates_off(self):
+        with mock.patch.dict(os.environ, {"GNOC_NO_UPDATE_CHECK": "1"}):
+            st, rows = self.call("/api/gnoc/update", {})
+        self.assertEqual(st, 403)
+        self.assertIn("updates are off", rows[0]["error"])
+
+    def test_the_cli_dials_this_computer_for_an_engine_on_every_address(self):
+        self.assertEqual(E._dial("0.0.0.0:11434"), "127.0.0.1:11434")
+        self.assertEqual(E._dial("[::]:11434"), "127.0.0.1:11434")
+        self.assertEqual(E._dial("192.168.1.5:11434"), "192.168.1.5:11434")
+
+    # --- an unload asked for while the model answers
+    def test_an_unload_during_an_answer_happens_when_it_ends(self):
+        r = E.POOL.take("base")
+        E.POOL.unload("base")
+        self.assertTrue(r.alive())                          # in use: not cut off
+        E.POOL.give(r)                                      # keep_alive defaults to 5 minutes: the unload still wins
+        self.assertEqual(E.POOL.ps(), [])
+        self.assertFalse(r.alive())

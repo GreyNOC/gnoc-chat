@@ -5,6 +5,31 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### The engine checked over: GPU memory on every computer, faster 8B models, and the gaps closed (engine 1.6.0)
+
+- **GPU memory is read on Windows with an AMD or Intel card, and on Linux with Intel Arc**, from llama.cpp's own
+  device list (a GPU built into the processor is left out: it shares the RAM). These read as 0 GB, so a model bigger
+  than the RAM alone was called too big for the computer, and would have been made smaller and the download deleted,
+  though the GPU and RAM together held it. A GPU whose memory still cannot be read is never "too big" and nothing is
+  made smaller for it. The vision-part-on-the-CPU and smaller-cache fixes below now reach those computers too.
+- **8B models on 8 GB cards run about half again as fast.** The KV cache is stored at 8 bits (q8_0) whenever the
+  model and its full-precision cache at the smallest window do not both fit the card, not only when the model alone
+  does not: qwen3 8B on an RX 7700S went from 25 to 33 of 37 layers on the GPU, 19 to 29 tokens a second.
+- **A smaller copy that still does not fit is made again one step smaller from the original** after a download and
+  in the background too (only `gnoc engine quantize <model>` did this before).
+- **Embeddings take long inputs.** An input over 512 tokens failed ("too large to process"); the batch is now the
+  longest input the model takes (up to 4096 tokens), and a longer one is cut to fit, as Ollama does, unless the call
+  sends `truncate: false`.
+- **A download from a plain link that is cut off is not kept as a model**: the length the server announced is
+  checked, and a broken-off transfer is retried like any other.
+- **A shared engine keeps asking for its key** if share.json goes away under it, connections that send nothing are
+  closed after two minutes, a bad Content-Length is refused, a web page cannot send a plain-text request that changes
+  anything, a forced update obeys "updates off", and the command line reaches an engine listening on every address
+  (`share off` and `stop` did nothing on Windows).
+- **An image to a model that cannot read images is a plain refusal** (it was llama-server's raw 500), and **an unload
+  asked for while a model answers happens when the answer ends** (it was dropped, and the model held the GPU five
+  minutes more).
+
 ### Any GGUF download loads, GPU first, and one too big is made smaller (engine 1.6.0)
 
 - **A model whose vision projector is newer than llama.cpp still loads.** Muse-Glimmer 1.5 30B from Hugging Face

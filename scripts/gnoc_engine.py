@@ -58,7 +58,9 @@ Settings (environment):
     GNOC_ENGINE_HOME         llama.cpp builds, logs, pid file (default ~/.local/share/gnoc-chat/engine)
     GNOC_LLAMA_SERVER        use this llama-server binary instead of an installed build
     GNOC_ENGINE_ARGS         extra llama-server arguments, e.g. "-ngl 99 -ctk q8_0 -ctv q8_0"
-    GNOC_ENGINE_KV           KV cache type: auto (q8_0 when the model overflows the GPU), f16, q8_0, q4_0
+    GNOC_ENGINE_KV           KV cache type: auto (q8_0 when the model and its cache overflow the GPU), f16, q8_0,
+                             q4_0
+    GNOC_ENGINE_EMBED_BATCH  the longest input an embedding takes at once, in tokens (default 4096); longer is cut
     GNOC_ENGINE_CTX          context window for every GPU: a number, or auto (default: what `gnoc engine context`
                              set for this GPU, else auto; 16384 on the CPU)
     GNOC_ENGINE_FIT_MARGIN   MiB of GPU memory auto leaves free for the desktop and other programs (default 1024)
@@ -69,6 +71,7 @@ Settings (environment):
     GNOC_ENGINE_AUTO_QUANT   0: never make a too-big model smaller by itself (default 1)
     GNOC_ENGINE_AUTO_UPDATE  0: never fetch a newer llama.cpp for a model too new for this one (default 1)
     GNOC_ENGINE_MAX_LOADED   models kept loaded at once (default 1)
+    GNOC_ENGINE_CONN_TIMEOUT seconds a connection may send or read nothing before it is closed (default 120)
     GNOC_ENGINE_KEY          a key callers on OTHER computers must send (Authorization: Bearer ...); set it
                              whenever GNOC_ENGINE_ADDR opens the server to a network
     GNOC_IMAGE_QUALITY       pictures: fast (default; SDXL-Lightning or LCM-LoRA, 6-8 steps) or full (25 steps)
@@ -584,15 +587,17 @@ def _fetch(url, dest, part, size, sha256, progress, label):
                             last = time.time()
                             progress({"status": f"pulling {label or os.path.basename(dest)}", "total": total,
                                       "completed": have})
-            if size and have < size:
-                raise OSError(f"connection closed at {have} of {size} bytes")
+            # a plain link has no size or checksum from a catalogue: the length the server announced is the check
+            # (a transfer cut off at 600 of 4096 bytes was stored as a whole model, engine QAQC 2026-12-19)
+            if total and have < total:
+                raise OSError(f"connection closed at {have} of {total} bytes")
             break
         except urllib.error.HTTPError as e:
             with e:
                 if e.code == 416 and have:      # the partial file is already everything: verify it below
                     break
                 raise EngineError(f"download failed: HTTP {e.code} for {label or url}", 502)
-        except (urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             if attempt == 4:
                 raise EngineError(f"download failed after 5 tries: {getattr(e, 'reason', e)} "
                                   "(run the same pull again: it resumes)", 502)
@@ -769,6 +774,8 @@ def too_big(name, need, totals=None):
     vram, ram = totals if totals is not None else memory_totals()
     if not ram or need + LOAD_HEADROOM <= vram + ram:
         return ""
+    if totals is None and not vram and not gpu_memory_known():
+        return ""      # a GPU whose memory nothing could read is not 0 GB: never "too big", never made smaller
     gib = 1 << 30
     return (f"{name} is {TOO_BIG_MARK}: it needs about {need / gib:.1f} GB, and this computer has "
             f"{vram / gib:.1f} GB of GPU memory and {ram / gib:.1f} GB of RAM in all. Pick a smaller model, or a "
@@ -789,20 +796,56 @@ _BUFFER = re.compile(r"(\S+) model buffer size =\s*([\d.]+) MiB")
 
 # KV CACHE WHEN A MODEL OVERFLOWS THE GPU. Weights the card cannot hold run from RAM on the CPU, and while they do the
 # GPU mostly waits on them. A q8_0 cache takes half the GPU memory of the default f16 one with a quality loss too
-# small to measure in practice, so llama.cpp's fit puts that much more of the model on the card. Used only when the
-# model file alone is larger than the card's free memory (a model that fits keeps the full-precision cache).
+# small to measure in practice, so llama.cpp's fit puts that much more of the model on the card. Used when the model
+# and its f16 cache at the smallest window it gets (32k in auto) do not both fit the card's free memory; a model
+# that fits with its cache keeps the full-precision one. Until 2026-12-19 only the model file counted: qwen3 8B (5.0
+# GB) on an RX 7700S (7.4 GB free) fitted, its 4.5 GB cache did not, and it ran 25 of 37 layers on the GPU at 19
+# tokens/s; with q8_0, 33 of 37 at 29 tokens/s (llama.cpp b13521, engine QAQC).
 # GNOC_ENGINE_KV: "auto" (default), "f16" never quantise, "q8_0"/"q4_0" always.
 KV_MODE = (os.environ.get("GNOC_ENGINE_KV", "auto") or "auto").strip().lower()
+# the longest input an embedding runner takes at once (its batch); a longer one is cut to this (Ollama's truncate)
+EMBED_BATCH = int(os.environ.get("GNOC_ENGINE_EMBED_BATCH", "4096") or 4096)
 
 
-def overflow_args(exe, size, free_vram_bytes, mode=None):
+def kv_cache_bytes(man, ctx):
+    """About how many bytes an f16 KV cache of `ctx` tokens takes for this model, read from its GGUF header; 0 when
+    it cannot be told. High rather than low where the header is not specific: layers of a hybrid model that are not
+    attention hold none, and sliding-window layers only their window."""
+    try:
+        md = gguf_meta(blob_path(man["model"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+    arch = md.get("general.architecture") or ""
+
+    def num(key, default=0):
+        v = md.get(f"{arch}.{key}")
+        return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else default
+    layers, heads = num("block_count"), num("attention.head_count")
+    kv_heads = num("attention.head_count_kv", heads)
+    width = num("embedding_length")
+    k_len = num("attention.key_length", width // heads if heads else 0)
+    v_len = num("attention.value_length", k_len)
+    if not (layers and kv_heads and k_len and ctx):
+        return 0
+    interval = num("full_attention_interval")
+    if interval > 1:                  # a hybrid: one attention layer in every `interval`, the rest hold no cache
+        layers = max(1, layers // interval)
+    per_token = kv_heads * (k_len + v_len) * 2           # f16: two bytes a value
+    window = num("attention.sliding_window")
+    if window and window < ctx:       # half its layers see only the window: the usual split is that or fewer
+        return layers // 2 * per_token * window + (layers - layers // 2) * per_token * ctx
+    return layers * per_token * ctx
+
+
+def overflow_args(exe, size, free_vram_bytes, mode=None, kv_bytes=0):
     """llama-server arguments that give an overflowing model more room on the GPU: a quantised KV cache (which
-    needs flash attention). [] when the model fits, the GPU is unknown, or this build lacks the flags."""
+    needs flash attention). [] when the model and its f16 cache of `kv_bytes` fit, the GPU is unknown, or this build
+    lacks the flags."""
     mode = (mode or KV_MODE)
     if mode in ("f16", "off", "none", "0"):
         return []
     if mode == "auto":
-        if not size or not free_vram_bytes or size <= free_vram_bytes - FIT_MARGIN * (1 << 20):
+        if not size or not free_vram_bytes or size + kv_bytes <= free_vram_bytes - FIT_MARGIN * (1 << 20):
             return []
         mode = "q8_0"
     if mode not in ("q8_0", "q4_0") or not (server_supports(exe, "-ctk") and server_supports(exe, "-ctv")):
@@ -1745,8 +1788,11 @@ def quantize_in_background(name, target, est):
 
     def run():
         try:
-            quantize(key, target, row)
-            print(f"gnoc-engine: {shown(key)} is now {target}", flush=True)
+            # no fixed target: the plan's pick first, and a copy still too big is followed by the next smaller one,
+            # made from the original (a fixed target kept a copy whatever its size, and deleted the download)
+            got = quantize(key, None, row)
+            job["target"] = str((got.get("quantized") or {}).get("to") or target)
+            print(f"gnoc-engine: {shown(key)} is now {job['target']}", flush=True)
         except Exception as e:  # noqa: BLE001 - kept for the next request to say
             job["error"] = str(e)[:300]
             print(f"gnoc-engine: making {shown(key)} smaller failed: {e}", flush=True)
@@ -1791,8 +1837,8 @@ def _auto_quant_after_pull(man, progress):
     say({"status": f"{shown(man['name'])} ({man['size'] / 1e9:.1f} GB) is {TOO_BIG_MARK}: making a {target} "
                    f"copy (about {est / 1e9:.1f} GB) that fits"})
     try:
-        return quantize(man["name"], target, progress)
-    except EngineError as e:
+        return quantize(man["name"], None, progress)   # the plan again, with a smaller one if the copy is too big
+    except (EngineError, OSError, ValueError) as e:    # llama-quantize would not start, or wrote no GGUF
         say({"status": f"note: could not make it smaller: {e}"})
         return man
 
@@ -1843,6 +1889,14 @@ def gpu():
                     best = max(best, int(f.read()))
     except OSError:
         pass
+    if not best and sys.platform != "darwin":
+        # no nvidia-smi and no amdgpu files: a Windows PC with an AMD or Intel card, Linux with Intel Arc. The kind
+        # stays '' (the build choices keep their own rules); the memory comes from llama.cpp's own device list
+        exe = server_path()
+        if exe not in _GPU_LISTED:
+            _GPU_LISTED[exe] = gpu_devices(exe)
+        best = sum(d[2] for d in _GPU_LISTED[exe] or []) << 20
+        return "", best
     return ("amd" if best else ""), best
 
 
@@ -1864,7 +1918,67 @@ def free_vram_mib():
                     used = int(f.read())
                 if best is None or tot > best[0]:
                     best = (tot, (tot - used) >> 20)
-    return best[1] if best else None
+    if best:
+        return best[1]
+    if sys.platform == "darwin":
+        return None
+    devs = gpu_devices()
+    return sum(d[3] for d in devs) if devs else None
+
+
+# GPU MEMORY FROM LLAMA.CPP ITSELF. nvidia-smi and amdgpu's sysfs files cover NVIDIA cards and AMD cards on Linux.
+# Everywhere else (a Windows PC with an AMD or Intel card, Linux with Intel Arc) the GPU read as 0 GB, so a model
+# bigger than the RAM alone was "too big for this computer" though the GPU and RAM together held it, and 1.6.0 made
+# a smaller copy of it and deleted the download (engine QAQC 2026-12-19). `llama-server --list-devices` names every
+# device with its memory on every OS and backend. A GPU built into the processor is left out: its "memory" is the
+# system RAM again (a Radeon 680M lists 16 GB, half this laptop's RAM), and llama.cpp loads on a discrete card when
+# there is one.
+_DEV_LINE = re.compile(r"(?m)^\s*(\w+): (.+?) \((\d+) MiB, (\d+) MiB free\)\s*$")
+_IGPU_RE = re.compile(r"(?i)llvmpipe|\bRadeon(?:\(TM\))? Graphics|\bRadeon(?:\(TM\))? \d{3,4}[MS]\b|\bVega \d+ Graphics"
+                      r"|\b(?:UHD|HD)(?:\(TM\))? Graphics|\bIris\b|\bIntel\(R\) Graphics"
+                      r"|\bArc\(TM\) Graphics|\bArc Graphics|\bApple\b")
+_GPU_LISTED: dict = {}
+
+
+def integrated_gpu(name):
+    """True for a GPU built into the processor (it shares the system RAM), or llvmpipe (the CPU)."""
+    return bool(_IGPU_RE.search(name or ""))
+
+
+def gpu_devices(exe=None):
+    """[(id, name, total MiB, free MiB)] of the discrete GPUs llama.cpp loads on (only those GNOC_ENGINE_ARGS
+    --device names, when it names any). [] when there is none; None when it cannot be told (no llama.cpp yet, or
+    the build cannot list its devices)."""
+    args = shlex.split(os.environ.get("GNOC_ENGINE_ARGS", ""))
+    want = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--device", "-dev")), "")
+    if want.lower() == "none" or soft_gpu_marked():
+        return []
+    exe = exe or server_path()
+    if not exe:
+        return None
+    try:
+        p = subprocess.run([exe, "--list-devices"], capture_output=True, text=True, errors="replace", timeout=30,
+                           env=_server_env(exe), stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    rows = [(i, n, int(t), int(f)) for i, n, t, f in _DEV_LINE.findall(p.stdout + "\n" + p.stderr)]
+    if p.returncode != 0 and not rows:
+        return None
+    if want:
+        names = {w.strip() for w in want.split(",")}
+        rows = [r for r in rows if r[0] in names]
+    return [r for r in rows if not integrated_gpu(r[1])]
+
+
+def gpu_memory_known():
+    """False when this computer may have a GPU whose memory nothing could read: then no model is called too big
+    for it, and none is made smaller (llama.cpp's own fit tries it instead)."""
+    if sys.platform == "darwin" or gpu()[1]:
+        return True
+    exe = server_path()
+    if exe not in _GPU_LISTED:
+        _GPU_LISTED[exe] = gpu_devices(exe)
+    return _GPU_LISTED[exe] is not None
 
 
 _HELP = {}
@@ -2691,13 +2805,18 @@ class Runner:
                *win, "-np", "1", "--no-webui", "--offline", "--jinja", "-lv", "4",
                # prompt batch 512, as Ollama runs it: 2048 was ~2-4% slower on long prompts on an RX 7700S (Vulkan),
                # and 1024/2048 micro-batches slower still (engine QAQC against Ollama, 2026-11-23)
-               "-b", os.environ.get("GNOC_ENGINE_BATCH", "512")]
+               *self._batch_args()]
         free = free_vram_mib() if not getattr(self, "cpu_only", False) else None
         free_b = (free << 20) if free is not None else gpu()[1]
         if self.man.get("mmproj") and not self.text_only():
             cmd += ["--mmproj", blob_path(self.man["mmproj"])] + mmproj_offload_args(exe, self.man, free_b)
         if not getattr(self, "embed", False) and not getattr(self, "cpu_only", False):
-            cmd += overflow_args(exe, int(self.man.get("size") or 0), free_b)
+            # the cache at the smallest window this runner gets: auto never goes under AUTO_MIN (or the model's own)
+            trained = int((self.man.get("info") or {}).get("context_length") or 0)
+            ctx = AUTO_MIN if getattr(self, "auto", False) else self.ctx
+            ctx = min(ctx, trained) if trained else ctx
+            cmd += overflow_args(exe, int(self.man.get("size") or 0), free_b,
+                                 kv_bytes=kv_cache_bytes(self.man, ctx) if free_b else 0)
         if SPEC.lower() not in ("", "none", "off", "0") and not getattr(self, "embed", False) \
                 and server_supports(exe, "--spec-type") and server_supports(exe, SPEC):
             cmd += ["--spec-type", SPEC]
@@ -2711,6 +2830,15 @@ class Runner:
             # of gpu on user computers")
             cmd += ["--device", "none"]
         return cmd + shlex.split(os.environ.get("GNOC_ENGINE_ARGS", ""))
+
+    def _batch_args(self):
+        """-b for a chat runner. An embedding runner takes each input in ONE batch, so its batch (and micro-batch)
+        is the longest input it accepts: with 512, a 400-word chunk from a document search failed with "input (1490
+        tokens) is too large to process" (engine QAQC 2026-12-19)."""
+        if not getattr(self, "embed", False):
+            return ["-b", os.environ.get("GNOC_ENGINE_BATCH", "512")]
+        self.batch = max(512, min(int(self.ctx or EMBED_BATCH), EMBED_BATCH))
+        return ["-b", str(self.batch), "-ub", str(self.batch)]
 
     def _healthy(self):
         with contextlib.suppress(OSError, http.client.HTTPException):
@@ -3070,8 +3198,9 @@ class Pool:
             if note:    # "pick a smaller quantisation" is what the engine is doing: said once, short enough to show
                 never = never.split(" Pick a smaller model")[0]
             raise EngineError(never + note, 507)
-        why = memory_refusal(shown(man["name"]), int(man.get("size") or 0),
-                             (free << 20) if free is not None else gpu()[1], avail_ram_bytes())
+        vram_now = (free << 20) if free is not None else gpu()[1]
+        why = memory_refusal(shown(man["name"]), int(man.get("size") or 0), vram_now, avail_ram_bytes()) \
+            if vram_now or gpu_memory_known() else ""
         if why:
             raise EngineError(why, 507)
         fixed = int((man.get("params") or {}).get("num_ctx") or 0)
@@ -3121,6 +3250,10 @@ class Pool:
             r.used = time.time()
             secs = keep_alive_secs(keep_alive)
             r.expires = float("inf") if secs < 0 else time.time() + secs
+            # an unload asked for while this request ran: its "expires = 0" was overwritten just above, and the model
+            # held the GPU for keep_alive more (engine QAQC 2026-12-19)
+            if getattr(r, "unload_pending", False):
+                secs, r.expires = 0, 0
             if secs == 0 and r.active == 0 and self.runners.get(r.name) is r:
                 self.runners.pop(r.name).stop()
             self.cv.notify_all()
@@ -3133,6 +3266,7 @@ class Pool:
                 self.runners.pop(key).stop()
             elif r:
                 r.expires = 0   # in use: goes as soon as the request holding it ends
+                r.unload_pending = True
             self.cv.notify_all()
 
     def reap(self):
@@ -3283,12 +3417,16 @@ def _dropped(r, e):
 
 def chat_stream(r, body, man):
     """Yield Ollama /api/chat chunks (dicts) for one request against runner r."""
-    if any(isinstance(m, dict) and m.get("images") for m in body.get("messages") or []) and \
-            getattr(r, "text_only", lambda: False)():
+    images = any(isinstance(m, dict) and m.get("images") for m in body.get("messages") or [])
+    if images and getattr(r, "text_only", lambda: False)():
         raise EngineError(f"{shown(r.name)} runs text only here: llama.cpp {build_info().get('tag') or ''} cannot "
                           "load the part of it that reads images (its vision projector is newer than this build). "
                           "Send the message without the image, or run  gnoc engine update  once a newer llama.cpp "
                           "is out.", 400)
+    if images and isinstance(man, dict) and man.get("model") and not man.get("mmproj"):
+        # llama-server's own answer was a raw 500 ("image input is not supported - hint: ... mmproj")
+        raise EngineError(f"{shown(man['name'])} does not read images: it has no vision part. Send the message "
+                          "without the image, or pick a model that reads images (one with vision).", 400)
     req = to_openai(body, man)
     think = body.get("think")
     pre = think_prefill(body, man)   # a prefilled closed think block comes back at the start of the content: cut it
@@ -3390,23 +3528,47 @@ def collect(chunks):
     return dict(last, message=msg)
 
 
-def embed(r, texts, man):
-    """Vectors for texts from runner r (llama-server's /v1/embeddings). Returns (vectors, prompt tokens)."""
-    c = r.conn(timeout=600)
+def _runner_json(r, path, body, timeout=600):
+    """POST body to runner r's llama-server; its JSON answer, or its error raised as Ollama would relay it."""
+    c = r.conn(timeout=timeout)
     try:
-        c.request("POST", "/v1/embeddings", json.dumps({"input": texts}).encode(),
-                  {"Content-Type": "application/json"})
+        c.request("POST", path, json.dumps(body).encode(), {"Content-Type": "application/json"})
         resp = c.getresponse()
         raw = resp.read()
         if resp.status != 200:
             raise _upstream_error(resp.status, raw)
-        d = json.loads(raw)
-        rows = sorted(d.get("data") or [], key=lambda x: x.get("index", 0))
-        return [x.get("embedding") or [] for x in rows], int((d.get("usage") or {}).get("prompt_tokens") or 0)
+        return json.loads(raw)
     except _UPSTREAM_LOST as e:
         raise _dropped(r, e)
     finally:
         c.close()
+
+
+def _cut_to(r, texts, limit):
+    """texts with each one longer than `limit` tokens cut to its first `limit` (Ollama's truncate)."""
+    out = []
+    for t in texts:
+        toks = _runner_json(r, "/tokenize", {"content": t}).get("tokens") or []
+        out.append(t if len(toks) <= limit else str(_runner_json(r, "/detokenize", {"tokens": toks[:limit]})
+                                                     .get("content") or ""))
+    return out
+
+
+def embed(r, texts, man, truncate=True):
+    """Vectors for texts from runner r (llama-server's /v1/embeddings). Returns (vectors, prompt tokens). An input
+    longer than the runner takes at once is cut to fit, as Ollama does, unless truncate is False."""
+    try:
+        d = _runner_json(r, "/v1/embeddings", {"input": texts})
+    except EngineError as e:
+        if "too large to process" not in str(e) and "exceeds the available context size" not in str(e):
+            raise
+        limit = max(16, int(getattr(r, "batch", 0) or 512) - 8)    # room for the tokens llama.cpp adds itself
+        if not truncate:
+            raise EngineError(f"an input is longer than {shown(man['name'])} embeds at once ({limit} tokens): send it "
+                              "in smaller pieces, or without truncate:false to have it cut to fit", 400) from None
+        d = _runner_json(r, "/v1/embeddings", {"input": _cut_to(r, texts, limit)})
+    rows = sorted(d.get("data") or [], key=lambda x: x.get("index", 0))
+    return [x.get("embedding") or [] for x in rows], int((d.get("usage") or {}).get("prompt_tokens") or 0)
 
 
 def show(name):
@@ -3569,6 +3731,9 @@ def _is_local(ip):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "gnoc-engine/" + VERSION
+    # a connection that sends nothing (or reads nothing) for this long is closed: 300 half-sent requests held 300
+    # threads open for good (engine QAQC 2026-12-19). Waiting on a model is not counted: no read or write is pending.
+    timeout = float(os.environ.get("GNOC_ENGINE_CONN_TIMEOUT", "120") or 120)
 
     def log_message(self, fmt, *args):   # noqa: D401 - one line per request in the engine log
         sys.stderr.write(f"{time.strftime('%H:%M:%S')} {self.address_string()} {fmt % args}\n")
@@ -3578,7 +3743,9 @@ class Handler(BaseHTTPRequestHandler):
     def _keyed(self):
         """With GNOC_ENGINE_KEY set, a caller on another computer must send it. Callers on this computer need
         none, so gnoc itself and local tools keep working unchanged."""
-        key = engine_key()
+        # the key it started with stays required: share.json deleted under a shared engine (`share off` whose stop
+        # did not land) let every computer on the network in with no key (engine QAQC 2026-12-19)
+        key = engine_key() or getattr(self.server, "start_key", "")
         if not key or _is_local(self.client_address[0]):
             return True
         sent = self.headers.get("Authorization") or ""
@@ -3594,10 +3761,21 @@ class Handler(BaseHTTPRequestHandler):
             return host in ("127.0.0.1", "localhost", "::1", "")
         return True
 
-    def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+    def _length(self):
+        """The request body's length: 400 for one that is not a number or below 0 (read(-1) waited for the caller to
+        hang up), 413 over 256 MiB."""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise EngineError("Content-Length is not a number", 400) from None
+        if n < 0:
+            raise EngineError("Content-Length is below 0", 400)
         if n > 256 << 20:
             raise EngineError("request too large", 413)
+        return n
+
+    def _body(self):
+        n = self._length()
         raw = self.rfile.read(n) if n else b""
         if not raw.strip():
             return {}
@@ -3649,6 +3827,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not self._allowed():
                 raise EngineError("forbidden", 403)
+            if method in ("POST", "DELETE") and self.headers.get("Origin") and \
+                    (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+                # a page on any localhost port could POST text/plain (no CORS preflight) to pull, update or quantize;
+                # a browser sends JSON only after a preflight, which this server does not grant (QAQC 2026-12-19)
+                raise EngineError("a request from a web page must be application/json", 403)
             if not self._keyed():
                 raise EngineError("this server needs its key: send Authorization: Bearer <GNOC_ENGINE_KEY>", 401)
             fn = ROUTES.get((method, path))
@@ -3685,6 +3868,9 @@ class Handler(BaseHTTPRequestHandler):
         asks for it). From another computer only when this engine has a key; then the key was already checked."""
         if not _is_local(self.client_address[0]) and not engine_key():
             raise EngineError("updating this engine from another computer needs its key: gnoc-engine share on", 403)
+        if not _privacy_allows_updates():
+            raise EngineError("updates are off on this computer (gnoc privacy, or GNOC_OFFLINE / "
+                              "GNOC_NO_UPDATE_CHECK): turn them on to update the engine", 403)
         if not standalone():
             self._send(_update_whole_app())
             return
@@ -3774,7 +3960,7 @@ class Handler(BaseHTTPRequestHandler):
             raise EngineError("input must be a string or a list of strings", 400)
         t0 = time.time()
         with self._runner(body, name, embed=True) as r:
-            vecs, n = embed(r, texts, man)
+            vecs, n = embed(r, texts, man, truncate=body.get("truncate") is not False)
         return vecs, n, time.time() - t0, r.loaded_in, man
 
     def h_embed(self):
@@ -3929,7 +4115,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_v1(self):
         """The OpenAI-compatible endpoints go to llama-server as they are, once the model they name is loaded."""
-        n = int(self.headers.get("Content-Length") or 0)
+        n = self._length()
         raw = self.rfile.read(n) if n else b"{}"
         try:
             body = json.loads(raw)
@@ -4008,6 +4194,7 @@ def serve(host=None, port=None):
     host, port = host or h, port or p
     os.makedirs(HOME, exist_ok=True)
     srv = _Server((host, port), Handler)
+    srv.start_key = engine_key()
     stop_orphans()
     with open(PIDFILE, "w") as f:
         json.dump({"pid": os.getpid(), "addr": f"{host}:{port}"}, f)
@@ -4037,8 +4224,11 @@ def serve(host=None, port=None):
     finally:
         POOL.close()
         srv.server_close()
-        with contextlib.suppress(OSError):
-            os.remove(PIDFILE)
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            with open(PIDFILE) as f:
+                mine = int(json.load(f)["pid"]) == os.getpid()
+            if mine:        # another engine started since owns the file now
+                os.remove(PIDFILE)
 
 
 # ------------------------------------------------------------------ talking to a server (the engine or an Ollama)
@@ -4200,7 +4390,7 @@ def running():
     except (OSError, ValueError, KeyError, TypeError):
         return None
     # asked over HTTP, not with a signal: os.kill(pid, 0) ENDS the process on Windows, and a pid can be reused
-    return d if who(str(d.get("addr") or ""), 1) == "gnoc" else None
+    return d if who(_dial(d.get("addr")), 1) == "gnoc" else None
 
 
 def _console_python():
@@ -4400,8 +4590,15 @@ def _status():
     return 0
 
 
+def _dial(a):
+    """host:port to connect to for an engine listening at `a`: 0.0.0.0 and :: are every address, and Windows
+    cannot connect to them (stop, share off and run silently did nothing there)."""
+    host, _, port = str(a or "").rpartition(":")
+    return f"{'127.0.0.1' if host.strip('[]') in ('0.0.0.0', '::', '') else host}:{port}"
+
+
 def _at():
-    return "%s:%d" % addr()
+    return _dial("%s:%d" % addr())
 
 
 def _cmd_help(rest, opt):
