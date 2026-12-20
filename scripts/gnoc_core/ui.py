@@ -1,7 +1,9 @@
 """Terminal output: the spinner, the bottom input bar, sub-agent focus, thought blocks, diffs and result panels, tty handling."""
 from gnoc_core.terms import OWL_BREATH_S
+import contextlib
 import os
 import threading
+import time as _time
 from . import cpumode as _cpumode
 from .runtime import bind
 
@@ -41,8 +43,7 @@ class Spinner:
         )
         now = time.time()
         self.label, self.t0, self.who, self.step = label, now, who, step
-        self.kind = kind or ("tool" if label.startswith(("Running", "Building", "Planning")) else
-                             "wait" if "waiting" in label.lower() else "think")
+        self.kind = kind or self._kind_for(label)
         try:
             toks = MON.live_tokens()
         except Exception:
@@ -57,6 +58,79 @@ class Spinner:
         self._gen += 1
         self.th = threading.Thread(target=self._run, args=(self._gen,), daemon=True)
         self.th.start()
+
+    @staticmethod
+    def _kind_for(label):
+        return ("tool" if label.startswith(("Running", "Building", "Planning")) else
+                "wait" if "waiting" in label.lower() else "think")
+
+    def push(self, label, who="", step="", kind=None):
+        """Start a labelled phase that may run INSIDE one already on screen; pop(token) ends it.
+
+        start()/stop() do not nest: start() on a live indicator only relabels it, and the inner stop() then ended
+        the OUTER one. A tool that reads with a model under its own label (code_review's "Reviewing") switched off
+        dispatch's "Running code_review", and the rest of the tool ran with no indicator at all (2026-12-19, "the
+        indicator for gnoc chat while its working stopped showing up"). Here, when one is already running, the
+        phase relabels it and pop() puts the outer label, step and clock back; when none is, it starts one and
+        pop() stops it. Use it for any start/stop pair that can run while something else is spinning."""
+        if not self.on:
+            self.start(label, who=who, step=step, kind=kind)
+            return {"fresh": True}
+        tok = {"fresh": False, "gen": self._gen, "bar": self._bar,
+               "saved": (self.label, self.who, self.step, self.kind, self.t0)}
+        self.label, self.who, self.step = label, who, step
+        self.kind = kind or self._kind_for(label)
+        self.t0 = _time.time()
+        return tok
+
+    def pop(self, tok):
+        """End a push(). A nested phase gives the screen back to what was running before it; if something inside
+        the phase stopped the indicator (an old-style start/stop pair, a nested model turn), the outer one is drawn
+        again, because the work it labels is still going and its owner stops it as before."""
+        if not tok or tok.get("fresh"):
+            self.stop()
+            return
+        label, who, step, kind, t0 = tok["saved"]
+        if self.on and self._gen == tok["gen"]:
+            self.label, self.who, self.step, self.kind, self.t0 = label, who, step, kind, t0
+            return
+        if not self.on:
+            if tok.get("bar"):
+                self.streaming(label)
+            else:
+                self.start(label, who=who, step=step, kind=kind)
+            self.t0 = t0
+
+    @contextlib.contextmanager
+    def phase(self, label, who="", step="", kind=None):
+        """push()/pop() as a with-block."""
+        tok = self.push(label, who=who, step=step, kind=kind)
+        try:
+            yield self
+        finally:
+            self.pop(tok)
+
+    @contextlib.contextmanager
+    def paused(self):
+        """Nothing is drawn while the person is being asked something; the indicator comes back after the answer.
+
+        A running indicator redraws its row every 0.1 s at the scroll area's foot, exactly where a "[y]es / [n]o"
+        question waits, so an approval asked under it (a tool that probes inside another tool, the mission's
+        engine passes) was painted over while it waited."""
+        if not self.on:
+            yield
+            return
+        label, who, step, kind, t0, bar = self.label, self.who, self.step, self.kind, self.t0, self._bar
+        self.stop()
+        try:
+            yield
+        finally:
+            if not self.on:
+                if bar:
+                    self.streaming(label)
+                else:
+                    self.start(label, who=who, step=step, kind=kind)
+                self.t0 = t0
 
     def streaming(self, label="Writing"):
         """The answer has started streaming. Its raw text owns the scroll area, so the status line cannot stay
@@ -1099,7 +1173,13 @@ class BottomBar:
         rows = _strip_rl(self.prompt_fn() if self.prompt_fn else dim("› ")).split("\n")
         rows = rows[-self.rows:]                       # the prompt is two lines; keep its tail if longer
         if self.status and len(rows) > 1:
-            # the live indicator rides on the prompt's top row, right-aligned when it fits
+            # the live indicator rides on the prompt's top row, right-aligned when it fits. When the row is too
+            # long for both (a deep cwd, a narrow window), the PROMPT gives way: the row used to be cut at the edge
+            # after the indicator was appended, so the indicator was the part that disappeared while an answer
+            # streamed (2026-12-19).
+            room = cols - 1 - _vis_len(self.status) - 2
+            if _vis_len(rows[0]) > room:
+                rows[0] = _fit_cols(rows[0], max(0, room))
             gap = cols - 1 - _vis_len(rows[0]) - _vis_len(self.status)
             rows[0] = rows[0] + (" " * gap if gap >= 2 else "  ") + self.status
         # HORIZONTAL SCROLL, like a shell: when prompt+typed overflows the row, show the TAIL of what is
@@ -1142,11 +1222,12 @@ class BottomBar:
             # minimized. "\x1b[0;1H\x1b[J" is "go to the top-left and clear to the end of the screen": the
             # whole conversation, wiped by one refresh while the window was an icon (2026-11-21)
             return
+        # A FORCED redraw (_rl_redraw), not readline.redisplay(): the rows were just cleared, but redisplay() only
+        # repaints what readline believes changed, and it believes its prompt is still there. Any line printed
+        # while the input waited (the late "still starting" notice, a sub-agent finishing, a host notice) wiped
+        # both prompt rows, and what you typed next appeared alone on a blank row (2026-12-19).
         with contextlib.suppress(Exception):
-            with _print_lock:
-                sys.stdout.write(f"\x1b[{lines - self.rows + 1};1H\x1b[J")
-                sys.stdout.flush()
-            readline.redisplay()
+            self._rl_redraw()
 
     # kept for callers that only want the typed text updated
     def draw(self, text=""):

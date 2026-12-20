@@ -566,11 +566,11 @@ def _stdin_ready(timeout):
 
 def _approve(name, args, interactive, approver=None):
     (
-        APPROVAL_WAIT_S, BAR, TYPED, _preview, _stdin_ready, contextlib, diff_panel, dim, json, normalize_answer,
-        re, root, say, show_diff, sys, yellow,
+        APPROVAL_WAIT_S, BAR, SPIN, TYPED, _preview, _stdin_ready, contextlib, diff_panel, dim, json,
+        normalize_answer, re, root, say, show_diff, sys, yellow,
     ) = bind(
-        "APPROVAL_WAIT_S", "BAR", "TYPED", "_preview", "_stdin_ready", "contextlib", "diff_panel", "dim", "json",
-        "normalize_answer", "re", "root", "say", "show_diff", "sys", "yellow",
+        "APPROVAL_WAIT_S", "BAR", "SPIN", "TYPED", "_preview", "_stdin_ready", "contextlib", "diff_panel", "dim",
+        "json", "normalize_answer", "re", "root", "say", "show_diff", "sys", "yellow",
     )
     if not interactive and approver is None:
         return False
@@ -599,68 +599,72 @@ def _approve(name, args, interactive, approver=None):
                 if len(rows) > keep:   # never cut silently: an unseen row is an unapproved row
                     detail += f"\n[... {len(rows) - keep} more diff rows not shown]"
         return _remote_answer(approver, name, detail)
-    rows = _preview(name, args) if name in ("edit_file", "write_file") else []
-    if rows:
-        show_diff("    ", rows)
-    # say(), not print(): with the bottom input bar on, the cursor lives on the bar, and a bare print or
-    # input() drew the question over the input row (the "? allow" line vanished, 2026-10-24). The lock is
-    # never held around the human: that froze every other writer until you answered.
-    say(yellow(f"  ? allow {name}: {str(detail)[:300]}"))
-    try:   # he may be in another window after a long turn (Hermes review, 2026-11-23)
-        __import__("gnoc_notify").waiting(name)
-    except Exception:  # noqa: BLE001 - a notification never costs the prompt
-        pass
-    offer = None
-    try:
-        import gnoc_perms
-        offer = gnoc_perms.suggest(name, args, root())
-    except Exception:  # noqa: BLE001 - the offer is a convenience; the question is still asked
+    # The live indicator redraws its row every 0.1 s at the foot of the scroll area, which is where this
+    # question and "[y]es / [n]o" wait: asked under it (a probe inside another tool, the mission's engine
+    # passes) the question was painted over (2026-12-19). It is paused while a human is asked, then restored.
+    with SPIN.paused():
+        rows = _preview(name, args) if name in ("edit_file", "write_file") else []
+        if rows:
+            show_diff("    ", rows)
+        # say(), not print(): with the bottom input bar on, the cursor lives on the bar, and a bare print or
+        # input() drew the question over the input row (the "? allow" line vanished, 2026-10-24). The lock is
+        # never held around the human: that froze every other writer until you answered.
+        say(yellow(f"  ? allow {name}: {str(detail)[:300]}"))
+        try:   # he may be in another window after a long turn (Hermes review, 2026-11-23)
+            __import__("gnoc_notify").waiting(name)
+        except Exception:  # noqa: BLE001 - a notification never costs the prompt
+            pass
         offer = None
-    choices = ("    [y]es / [n]o / [a]uto for this session" + (" / [d]iff" if rows else "")
-               + (f" / [p] always allow {offer} here" if offer else "") + " > ")
-    with TYPED.paused():   # the type-ahead reader owns stdin mid-turn: without this it ate the answer
         try:
-            while True:
-                BAR.to_scroll()
-                try:
-                    # A question nobody answers must not freeze the hunt. Under /goal with skip-perms on, the
-                    # copy gate asked "? allow bash" and the loop sat on it for 12 minutes until a human typed
-                    # y (program-53, 2026-11-10 01:39Z); unattended it would have sat there until the session
-                    # died. No answer in APPROVAL_WAIT_S means no: the safe default, and the lead is told why.
-                    sys.stdout.write(yellow(choices))
-                    sys.stdout.flush()
-                    if not _stdin_ready(APPROVAL_WAIT_S):
-                        say(yellow(f"\n    no answer in {APPROVAL_WAIT_S}s: taking that as NO. The action was not "
-                                   "run; the hunt goes on without it."))
+            import gnoc_perms
+            offer = gnoc_perms.suggest(name, args, root())
+        except Exception:  # noqa: BLE001 - the offer is a convenience; the question is still asked
+            offer = None
+        choices = ("    [y]es / [n]o / [a]uto for this session" + (" / [d]iff" if rows else "")
+                   + (f" / [p] always allow {offer} here" if offer else "") + " > ")
+        with TYPED.paused():   # the type-ahead reader owns stdin mid-turn: without this it ate the answer
+            try:
+                while True:
+                    BAR.to_scroll()
+                    try:
+                        # A question nobody answers must not freeze the hunt. Under /goal with skip-perms on, the
+                        # copy gate asked "? allow bash" and the loop sat on it for 12 minutes until a human typed
+                        # y (program-53, 2026-11-10 01:39Z); unattended it would have sat there until the session
+                        # died. No answer in APPROVAL_WAIT_S means no: the safe default, and the lead is told why.
+                        sys.stdout.write(yellow(choices))
+                        sys.stdout.flush()
+                        if not _stdin_ready(APPROVAL_WAIT_S):
+                            say(yellow(f"\n    no answer in {APPROVAL_WAIT_S}s: taking that as NO. The action was not "
+                                       "run; the hunt goes on without it."))
+                            return "n"
+                        typed = input().strip()
+                    except (EOFError, KeyboardInterrupt):
+                        # Ctrl-C at the "? allow" prompt is the operator saying no, not "kill the chat". With the
+                        # SIGINT handler gone (gnoc_session 2026-11-10) the interrupt reaches this input(); unguarded
+                        # it climbed past the REPL's per-turn guards and the pane died with status 130 (01:55Z).
+                        say(yellow("\n    interrupted: taking that as NO"))
                         return "n"
-                    typed = input().strip()
-                except (EOFError, KeyboardInterrupt):
-                    # Ctrl-C at the "? allow" prompt is the operator saying no, not "kill the chat". With the
-                    # SIGINT handler gone (gnoc_session 2026-11-10) the interrupt reaches this input(); unguarded
-                    # it climbed past the REPL's per-turn guards and the pane died with status 130 (01:55Z).
-                    say(yellow("\n    interrupted: taking that as NO"))
-                    return "n"
-                raw = typed.lower()
-                if normalize_answer(raw) is None and (len(typed.split()) >= 3 or typed.endswith("?")):
-                    # a message typed ahead that landed on the prompt: it was eaten as a bad answer (2026-10-24)
-                    TYPED.push(typed)
-                    say(dim("    that looks like a message, not an answer: queued to run after this turn"))
-                    continue
-                if offer and raw in ("p", "perm", "permanent", "always here"):
-                    ok, msg = gnoc_perms.add("allow", offer, repo=root())
-                    say(dim(f"    {msg}" + ("  ·  /permissions lists and removes rules" if ok else "")))
-                    return "y"
-                if raw in ("d", "diff") and rows:
-                    adds = sum(1 for r in rows if re.match(r"\s*\d*\s*\+", r))
-                    diff_panel([(args.get("path") or name, rows, adds, max(0, len(rows) - adds))])
-                    continue
-                ans = normalize_answer(raw)
-                if ans:
-                    return ans
-                say(dim("    type y, yes, n, no, a or auto" + (", or p" if offer else "")))
-        finally:
-            with contextlib.suppress(Exception):
-                BAR.paint(TYPED.buf)
+                    raw = typed.lower()
+                    if normalize_answer(raw) is None and (len(typed.split()) >= 3 or typed.endswith("?")):
+                        # a message typed ahead that landed on the prompt: it was eaten as a bad answer (2026-10-24)
+                        TYPED.push(typed)
+                        say(dim("    that looks like a message, not an answer: queued to run after this turn"))
+                        continue
+                    if offer and raw in ("p", "perm", "permanent", "always here"):
+                        ok, msg = gnoc_perms.add("allow", offer, repo=root())
+                        say(dim(f"    {msg}" + ("  ·  /permissions lists and removes rules" if ok else "")))
+                        return "y"
+                    if raw in ("d", "diff") and rows:
+                        adds = sum(1 for r in rows if re.match(r"\s*\d*\s*\+", r))
+                        diff_panel([(args.get("path") or name, rows, adds, max(0, len(rows) - adds))])
+                        continue
+                    ans = normalize_answer(raw)
+                    if ans:
+                        return ans
+                    say(dim("    type y, yes, n, no, a or auto" + (", or p" if offer else "")))
+            finally:
+                with contextlib.suppress(Exception):
+                    BAR.paint(TYPED.buf)
 
 
 def _remote_answer(approver, name, detail):

@@ -293,12 +293,13 @@ def _goal_set(agent, arg):
             + dim("  (Ctrl-C hands control back)"))
         # SAY IT BEFORE THE SLOW PART, AND SPIN THROUGH IT. _goal_hypotheses can hold the thread for minutes;
         # printed after it, the terminal went dead silent and read as a broken chat (T-270, 2026-11-03).
-        SPIN.start("Aiming hypotheses at the goal", kind="think")
+        # push/pop: the goal tool runs this under dispatch's "Running goal", which a plain stop() switched off
+        _spin = SPIN.push("Aiming hypotheses at the goal", kind="think")
         try:
             _goal_turn_text(agent, d)
             fresh = _goal_hypotheses(agent, d)
         finally:
-            SPIN.stop()
+            SPIN.pop(_spin)
         if fresh:
             say(dim("  " + fresh[:300]))
         agent.hunt(prog, d["text"])

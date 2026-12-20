@@ -12064,8 +12064,9 @@ class GoalDoesNotFreezeTheChat(unittest.TestCase):
     def test_the_proposer_pass_runs_under_a_spinner(self):
         src = inspect.getsource(G._goal_set)
         blk = re.search(r"\n    if prog:\n(.*?)\n        agent\.hunt\(prog", src, re.S).group(1)
-        self.assertLess(blk.index("SPIN.start("), blk.index("_goal_hypotheses(agent, d)"))
-        self.assertIn("SPIN.stop()", blk)
+        # push/pop since 2026-12-19: under dispatch's "Running goal" a plain stop() ended the tool's indicator too
+        self.assertLess(blk.index("SPIN.push("), blk.index("_goal_hypotheses(agent, d)"))
+        self.assertIn("SPIN.pop(", blk)
 
     def test_both_propose_calls_carry_a_timeout(self):
         """The retry had none, so it fell back to the 360 s read wall on top of the first call's 300 s."""

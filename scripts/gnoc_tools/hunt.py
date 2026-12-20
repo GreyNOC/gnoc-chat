@@ -1996,7 +1996,9 @@ def t_code_review(ctx, scope="diff", paths=None, focus=""):
             g["_by"] = f"{model}@{host}"
         return got, mine, f"{model}@{host}"
 
-    SPIN.start("Reviewing", who=" + ".join(f"{m}@{h}" for _, m, h in readers), kind="think")
+    # push/pop, not start/stop: this runs inside dispatch's "Running code_review", and the inner stop() ended
+    # that indicator for the rest of the review (2026-12-19)
+    _spin = SPIN.push("Reviewing", who=" + ".join(f"{m}@{h}" for _, m, h in readers), kind="think")
     proposed = []
     try:
         # the lead's reading is the review; a second reader is a second opinion, and a slow one is not waited for
@@ -2015,7 +2017,7 @@ def t_code_review(ctx, scope="diff", paths=None, focus=""):
                 say(dim("  ⎿  ") + dim(f"{m}@{h} was still reading after {int(limits[readers.index((role, m, h))])}s; "
                                        "not waited for"))
     finally:
-        SPIN.stop()
+        SPIN.pop(_spin)
     findings = gnoc_modes.merge_suspicions(proposed)
     if per_reader:
         say(dim("  ⎿  ") + dim("read by " + ", ".join(f"{w} ({n})" for w, n in per_reader)))

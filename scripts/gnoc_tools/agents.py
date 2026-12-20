@@ -819,14 +819,14 @@ def _ultra_plan(model, host, msgs):
                    'conversational, a question you can answer from what you already know, about anything that is '
                    'not on this machine, or cannot be split, reply {"tasks": []}. Never send bots to search the '
                    'disk for a topic that has nothing to do with the files here.'}]
-    SPIN.start("Planning the fan-out")
+    _spin = SPIN.push("Planning the fan-out")   # may run under another indicator: pop() hands it back
     try:
         # quick bookkeeping, not deep thought: at ultra's "high" the reasoning ate the whole budget, no JSON
         text = llm_chat(model, host, ask, num_predict=2500, think="low", timeout=TOOL_LLM_TIMEOUT)["content"]
     except Exception:
         return []
     finally:
-        SPIN.stop()
+        SPIN.pop(_spin)
     m = re.search(r"\{.*\}", text or "", re.S)
     try:
         tasks = json.loads(m.group(0)).get("tasks") if m else []
