@@ -97,6 +97,28 @@ _LABEL_KINDS = {"bucket": "bucket", "container": "container", "repo": "repo", "a
 
 
 # --------------------------------------------------------------------------- host helpers
+
+def _inet_aton_part(part):
+    """One dot-separated part of an inet_aton spelling as an int, or None. Leading zeros are free (libc and curl
+    take 00000000000000000177 as octal 0177); only the significant digits are bounded, which also keeps a
+    huge string from reaching int(). The old 16-character cap made 00000000000000000177.0.0.1 a hostname."""
+    p = str(part or "").lower()
+    if p.startswith("0x"):
+        digits, base, ok = p[2:], 16, "0123456789abcdef"
+        if not digits:
+            return None
+    elif len(p) > 1 and p.startswith("0"):
+        digits, base, ok = p[1:], 8, "01234567"
+    else:
+        digits, base, ok = p, 10, "0123456789"
+    if not digits or any(c not in ok for c in digits):
+        return None
+    digits = digits.lstrip("0") or "0"
+    if len(digits) > 11:                    # more than 0xFFFFFFFF in any base: libc refuses it too
+        return None
+    return int(digits, base)
+
+
 def _is_numeric_ip(h: str) -> bool:
     """inet_aton spellings (127.1, 0x7f000001, 0177.0.0.1) are IP literals to libc, not hostnames."""
     if not h or ":" in h:
@@ -105,19 +127,10 @@ def _is_numeric_ip(h: str) -> bool:
     if not (1 <= len(parts) <= 4):
         return False
     for part in parts:
-        if not part or len(part) > 16:
-            return False
-        try:
-            if part.lower().startswith("0x"):
-                int(part, 16)
-            elif len(part) > 1 and part.startswith("0"):
-                int(part, 8)
-            else:
-                int(part, 10)
-        except ValueError:
+        if _inet_aton_part(part) is None:
             return False
     try:
-        socket.inet_aton(h)
+        socket.inet_aton(h.strip("[]").rstrip("."))
         return True
     except OSError:
         return False
@@ -394,6 +407,14 @@ def _from_http_url(url: str) -> dict | None:
     if not host:
         return None
     path = p.path or "/"
+    # A dot segment names a DIFFERENT object once the client collapses it (urllib3, requests and curl all do):
+    # /acme-public/../other-bucket matched the acme-public row and fetched other-bucket (QAQC 2026-12-20).
+    # Not an asset, so the gate falls through to the third-party floor and refuses it. An encoded slash or
+    # backslash inside a segment is refused for the same reason: a server may decode it into a new segment.
+    for seg in path.split("/"):
+        dec = unquote(seg)
+        if dec in (".", "..") or "/" in dec or "\\" in seg or "\\" in dec:
+            return None
     # S3 virtual-host / website / accelerate
     for rx in _S3_VHOST_RES:
         m = rx.match(host)

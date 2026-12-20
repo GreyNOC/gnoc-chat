@@ -806,7 +806,7 @@ def _gnoc_class(args):
     sub = w[1].lower() if len(w) > 1 else ""
     act = w[2].lower() if len(w) > 2 else ""
     if w[0] == "asset":
-        if any(x in ("-h", "--help", "help") for x in w[1:]):
+        if len(w) == 2 and sub in ("-h", "--help", "help"):   # only `gnoc asset help`: elsewhere it is data
             return "read", w
         if sub == "brief" or (sub == "bucket" and act in ("check", "list", "get", "head")) or (
                 sub == "container" and act in ("inspect", "ping", "tags", "manifest", "config", "layers")):

@@ -5084,6 +5084,13 @@ class CommandSurface(unittest.TestCase):
         import gnoc_goal
         self.io, self.LE, self.goal = io, llm_endpoints, gnoc_goal
         self.tmp = tempfile.mkdtemp()
+        # '/workspace zz!!bad' SAVES a workspace pointer: unredirected, every suite run wrote '<cwd>/zz!!bad' into
+        # the real ~/.local/share/gnoc-chat/workspace, so the installed launcher started in a junk folder, and left
+        # a zz!!bad/targets folder in scripts/ (QAQC 2026-12-20). Pointer and relative paths stay in self.tmp.
+        import gnoc_wspointer
+        self._wsp = (gnoc_wspointer, gnoc_wspointer.data_dir, os.getcwd())
+        gnoc_wspointer.data_dir = lambda: os.path.join(self.tmp, "data")
+        os.chdir(self.tmp)
         self.saved = (llm_endpoints.ROLES, llm_endpoints.up, gnoc_goal.PATH, G.model_rows, G.write_gchat, G.undo,
                       G.SPLIT_FLAG, G._ACTIVE_ROOT[0], G.EFFORT[0], G.OFFLINE[0], G.SPIN.show_thoughts)
         llm_endpoints.ROLES = os.path.join(self.tmp, "models.json")
@@ -5106,6 +5113,9 @@ class CommandSurface(unittest.TestCase):
         # this class fires EVERY command with a junk argument, so it also queues a '/btw zz!!bad' side note;
         # left behind, the next test that runs a real turn finds an extra user message in its history
         G.take_btw()
+        wsp, data_dir, cwd = self._wsp
+        wsp.data_dir = data_dir
+        os.chdir(cwd)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     @staticmethod

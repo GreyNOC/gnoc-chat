@@ -433,7 +433,10 @@ def _gnoc_args_readonly(args):
     w = [str(x) for x in args]
     if not w:
         return False
-    if any(x in ("-h", "--help", "help") for x in w):
+    # Help only where gnoc honours it: the first word (`gnoc help`, `gnoc -h`) or the whole call being
+    # `gnoc <cmd> help`. A help token anywhere else is DATA to the subcommand: `gnoc endpoint add <url> help`
+    # minted a scope and `gnoc approvals approve <id> help` self-approved with no prompt (QAQC 2026-12-20).
+    if w[0] in ("-h", "--help", "help") or (len(w) == 2 and w[1] in ("-h", "--help", "help")):
         return True
     if [x for x in w if not x.startswith("-")] in (
             ["engine", "ps"], ["engine", "status"], ["engine", "version"], ["gpus"], ["ps"], ["status"],

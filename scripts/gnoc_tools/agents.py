@@ -1759,6 +1759,9 @@ def run_worker(ctx, task, model=None, host=None, tag="worker", system=None, tool
         # A delegated child never inherits the lead's /auto: that grant was the user's answer to the LEAD's
         # questions. What a child needs approved comes back to the lead as a request (phase 4).
         wctx.s.pop("auto", None)
+        # /approvals off IS inherited, on purpose (the operator, 2026-12-20: "delegated helper should inherit /approvals
+        # off so the operator can burn tokens while grabbing coffee"): the operator switched prompts off for the
+        # whole run, children included. Do not pop "approvals_off" here.
     usage = wctx.s.get("_child_usage")
     import contextlib as _cl
     from gnoc_core import receipts

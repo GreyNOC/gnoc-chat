@@ -357,7 +357,14 @@ def url_in_scope(url_or_host: str, scope_file: str) -> bool:
     s = str(url_or_host or "").strip()
     if not s:
         return False
-    h = extract_host(s) if ("://" in s or "/" in s) else s.strip("[]").rstrip(".").lower()
+    bare = s.strip("[]").rstrip(".").lower()
+    try:
+        ipaddress.ip_address(bare)          # a bare IPv6 literal: extract_host would cut it at the first ':'
+        h = bare
+    except ValueError:
+        # host:port, host?query and host#frag reach here too: comparing them raw matched no row, so a NOSCOPE
+        # host spelled payments.acme.test:443 passed program_allows (QAQC 2026-12-20)
+        h = extract_host(s) if any(c in s for c in ":/?#@") else bare
     if h and host_in_scope(h, scope_file):
         return True
     return asset_in_scope(s, scope_file)
@@ -366,6 +373,28 @@ def url_in_scope(url_or_host: str, scope_file: str) -> bool:
 def in_scope(host_or_url: str, scope_file: str) -> bool:
     """Public entry: accepts a bare host, a URL, or an asset spec."""
     return url_in_scope(host_or_url, scope_file)
+
+
+
+def _inet_aton_part(part):
+    """One dot-separated part of an inet_aton spelling as an int, or None. Leading zeros are free (libc and curl
+    take 00000000000000000177 as octal 0177); only the significant digits are bounded, which also keeps a
+    huge string from reaching int(). The old 16-character cap made 00000000000000000177.0.0.1 a hostname."""
+    p = str(part or "").lower()
+    if p.startswith("0x"):
+        digits, base, ok = p[2:], 16, "0123456789abcdef"
+        if not digits:
+            return None
+    elif len(p) > 1 and p.startswith("0"):
+        digits, base, ok = p[1:], 8, "01234567"
+    else:
+        digits, base, ok = p, 10, "0123456789"
+    if not digits or any(c not in ok for c in digits):
+        return None
+    digits = digits.lstrip("0") or "0"
+    if len(digits) > 11:                    # more than 0xFFFFFFFF in any base: libc refuses it too
+        return None
+    return int(digits, base)
 
 
 def legacy_ipv4(host: str):
@@ -384,18 +413,8 @@ def legacy_ipv4(host: str):
         return None
     nums = []
     for part in parts:
-        if not part or len(part) > 16:
-            return None
-        try:
-            if part.lower().startswith("0x"):
-                val = int(part, 16)
-            elif len(part) > 1 and part.startswith("0"):
-                val = int(part, 8)
-            else:
-                val = int(part, 10)
-        except ValueError:
-            return None
-        if val < 0:
+        val = _inet_aton_part(part)
+        if val is None:
             return None
         nums.append(val)
     if len(nums) == 1:
@@ -420,6 +439,37 @@ def legacy_ipv4(host: str):
         return None
 
 
+def _hosts_loopback_name(h):
+    """A NAME that reaches this machine without DNS: this machine's hostname (Debian maps it to 127.0.1.1) or a
+    hosts-file name on a loopback address (ip6-localhost, ip6-loopback). curl reached gnoc code's port through
+    each of them while the guard read them as ordinary hostnames (QAQC 2026-12-20)."""
+    import socket
+    h = str(h or "").strip().rstrip(".").lower()
+    if not h:
+        return False
+    try:
+        if h == socket.gethostname().lower():
+            return True
+    except OSError:
+        pass
+    try:
+        with open("/etc/hosts", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                cols = line.split("#", 1)[0].split()
+                if len(cols) < 2:
+                    continue
+                try:
+                    ip = ipaddress.ip_address(cols[0].split("%")[0])
+                except ValueError:
+                    continue
+                base = getattr(ip, "ipv4_mapped", None) or ip
+                if (base.is_loopback or base.is_unspecified) and h in (c.lower().rstrip(".") for c in cols[1:]):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
 def internal_address_reason(host: str) -> str:
     """'internal-ip' when host is loopback/private/link-local/reserved/multicast/unspecified in ANY
     spelling (localhost names, IPv4/IPv6 literals, legacy inet_aton numeric forms), else ''."""
@@ -433,7 +483,7 @@ def internal_address_reason(host: str) -> str:
     except ValueError:
         ip = legacy_ipv4(h)
     if ip is None:
-        return ""
+        return "internal-ip" if _hosts_loopback_name(h) else ""
     mapped = getattr(ip, "ipv4_mapped", None)
     ip = mapped or ip
     if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
@@ -472,7 +522,7 @@ def program_allows(host_or_url: str, program: str, root: str = WS_ROOT) -> tuple
     if ip is not None and (ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved
                            or ip.is_multicast or ip.is_unspecified):
         return False, "internal-ip"
-    if os.path.isfile(noscope_f) and url_in_scope(host_or_url, noscope_f):
+    if os.path.isfile(noscope_f) and (host_in_scope(host, noscope_f) or url_in_scope(host_or_url, noscope_f)):
         return False, "noscope"
     if ip is not None:
         rows = {e.lower().lstrip("=") for e in parse_scope(scope_f)}

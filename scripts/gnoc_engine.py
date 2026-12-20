@@ -4968,10 +4968,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
                 # llama-server names the model by its file (blobs/sha256-...): the caller gets the name it asked for
-                fix = (lambda b: b.replace(json.dumps(blob_path(man["model"]))[1:-1].encode(),
-                                           shown(man["name"]).encode())
-                       .replace(b'"model":"' + os.path.basename(blob_path(man["model"])).encode() + b'"',
-                                b'"model":"' + shown(man["name"]).encode() + b'"'))
+                def fix(b):
+                    return (b.replace(json.dumps(blob_path(man["model"]))[1:-1].encode(), shown(man["name"]).encode())
+                            .replace(b'"model":"' + os.path.basename(blob_path(man["model"])).encode() + b'"',
+                                     b'"model":"' + shown(man["name"]).encode() + b'"'))
                 events = (resp.getheader("Content-Type") or "").startswith("text/event")
                 tail = b""
                 try:

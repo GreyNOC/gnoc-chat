@@ -1063,7 +1063,6 @@ def _repair_offer(when, failures=()):
     just failed on because their files were deleted or damaged (2026-12-12). Its dependencies are read here, by
     import, so the offer adds no facade lookups."""
     import os
-    import sys
     import gnoc_agent
     import gnoc_engine
     import gnoc_privacy

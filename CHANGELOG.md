@@ -5,6 +5,32 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### A full QA/QC before release: scope and approval gates tightened
+
+- **A help word is no longer a free pass.** `gnoc endpoint add <url> help`, `gnoc endpoint revoke <h> help` and
+  `gnoc approvals approve <id> help` ran without asking, because a `help` or `-h` anywhere in a `gnoc` command made
+  it count as read-only. Help is read-only now only where gnoc treats it as help: `gnoc help`, `gnoc -h`, or
+  `gnoc <command> help` on its own.
+- **A `..` in a bucket, repo or image URL cannot reach a different one.** With only `s3://acme-public` in scope,
+  `.../acme-public/../other-bucket/...` passed the gate and fetched `other-bucket` (the HTTP client collapses the
+  `..`). The same worked for GitHub repos and container images. A path with a dot segment (plain, encoded, or with
+  an encoded slash) is no longer an asset, so the third-party floor refuses it.
+- **NOSCOPE holds for `host:port` and `host?query`.** An excluded host written with a port or a query string
+  passed the gate.
+- **Every loopback spelling counts as loopback.** An IPv4 part with many leading zeros
+  (`00000000000000000177.0.0.1`, which curl reaches as 127.0.0.1), this computer's own hostname, and hosts-file
+  names such as `ip6-localhost` got past the internal-address floor and the guard on gnoc code's own API.
+  Spellings only Python accepts (`1_0.0.0.1`, `+1.0.0.1`) are no longer taken as addresses.
+- **`/approvals off` reaches delegated helpers too**, so a long run with prompts off is not held up by a
+  helper's question. `/auto` stays with the lead.
+- **The test suite no longer moves your workspace.** One test sent `/workspace zz!!bad` and saved it as the
+  workspace for the next start, so running the tests pointed the installed gnoc at a junk folder.
+- **The working indicator stays up for the whole turn** (2026.12.19.3): a step shown inside it (reviewing,
+  planning, aiming a goal) handed it back instead of stopping it, mission passes run under it, and a background
+  message no longer erases the prompt and what you typed.
+- Release builder: a pinned version whose packaging failed can be retried under the same number, and a leftover
+  `dist.old/` is never packed into a release. Two lint errors that turned CI red are fixed.
+
 ### The engine checked over: GPU memory on every computer, faster 8B models, and the gaps closed (engine 1.6.0)
 
 - **GPU memory is read on Windows with an AMD or Intel card, and on Linux with Intel Arc**, from llama.cpp's own
