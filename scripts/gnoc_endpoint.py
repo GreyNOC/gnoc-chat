@@ -143,6 +143,29 @@ except Exception:  # noqa: BLE001 - a public install still mints; the floors bel
     _lib_scope = None
 
 
+def _assets():
+    """gnoc_assets - the non-host target parser/matcher (bucket, container, repo, app, IP/CIDR, asset).
+    Imported lazily so an older public install without the module still mints host endpoints."""
+    try:
+        import gnoc_assets
+        return gnoc_assets
+    except Exception:  # noqa: BLE001 - no assets module: host-only behaviour stays
+        return None
+
+
+# Credentials in any scheme (s3://user:pw@bucket, https://user:pw@host) are refused before parsing.
+_CRED_SCHEME = re.compile(r"(?i)^[a-z][a-z0-9+.-]*://[^/\s]*@")
+# Scheme-prefixed asset targets that can appear in a typed order line.
+_ASSET_SCHEME_TOKEN = re.compile(
+    r"(?i)(?<![\w@.-])(?:(?:s3|gs|gcs|az|azure|docker|oci|git\+https?|git\+ssh)://[^\s<>'\"`)\]]+"
+    r"|(?:bucket|container|image|docker|repo|git|app|android|ios|apple|package|ip|cidr|asset|other):"
+    r"[^\s<>'\"`)\]]+)")
+# Hosts that are platform infrastructure for one asset kind: a bare host endpoint on them is refused
+# with the asset form to use instead (their subdomains/extras are not the operator's to widen).
+_ASSET_ONLY_HOSTS = {"ghcr.io", "quay.io", "gcr.io", "public.ecr.aws", "registry.gitlab.com",
+                     "docker.io", "index.docker.io", "registry-1.docker.io", "auth.docker.io"}
+
+
 # ------------------------------------------------------------------ host / URL handling
 def extract_host(url_or_host: str) -> str:
     """The host, through lib_scope when it is there (one normalisation for every gate)."""
@@ -199,6 +222,13 @@ def _host_floor(host: str) -> str:
         return f"{h} is not a hostname (no dot)"
     if h.rsplit(".", 1)[-1] in _PUBLIC_SUFFIX_LOCAL:
         return f"{h} is a public suffix, not a host"
+    if h in _ASSET_ONLY_HOSTS or h.endswith((".azurecr.io", ".gcr.io", ".pkg.dev")) \
+            or re.search(r"\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com$", h):
+        return (f"{h} is a container registry host, not a web endpoint: name the image "
+                f"(registry/repo[:tag|@digest]) instead")
+    if h.endswith(".blob.core.windows.net"):
+        return (f"{h} is an Azure Blob account host: name the container "
+                f"(https://{h}/<container>) instead")
     if _lib_scope is not None and _lib_scope.THIRD_PARTY.search(h):
         return (f"{h} is a third-party platform/infrastructure host (code hosting, CDN, the bounty "
                 f"platform itself): it is never a target's asset")
@@ -255,9 +285,24 @@ def raw_request_endpoint(text: str) -> dict | None:
 
 
 def endpoints(text: str, limit: int = MAX_URLS) -> list[dict]:
-    """Every endpoint a line names, in order, de-duplicated by host+path. A URL is taken anywhere in
-    the line; a bare host only when the line is shaped as an order ("hunt acme.test/x")."""
+    """Every endpoint an operator line names, in order, de-duplicated by host+path or asset identity.
+
+    A URL is taken anywhere in the line; a bare host only when the line is shaped as an order
+    ("hunt acme.test/x"). Non-host assets (buckets, container images, source repos, app packages,
+    IPs/CIDRs, named assets) are taken from their scheme/prefix or, in an order line, from a
+    scheme-less asset reference ("hunt ghcr.io/org/app:tag", "hunt s3://bucket")."""
     out, seen = [], set()
+    A = _assets()
+
+    def add_asset(asset, url):
+        if A is None:
+            return
+        key = "asset:" + A.key_identity(asset)
+        if not key or key in seen:
+            return
+        seen.add(key)
+        out.append({"host": A.display_host(asset) or A.label(asset), "url": url,
+                    "path": "/", "asset": asset, "label": A.label(asset)})
 
     def add(host, url, path):
         host = (host or "").lower().rstrip(".")
@@ -279,17 +324,37 @@ def endpoints(text: str, limit: int = MAX_URLS) -> list[dict]:
             continue
         host = extract_host(u)
         path = parts.path or "/"
-        if host:
+        asset = A.parse_url(u) if A is not None else None
+        if asset is not None:
+            add_asset(asset, u)
+        elif host:
             add(host, u, path)
+    # scheme-prefixed asset tokens anywhere in the line: s3://, gs://, docker://, app:, ip: ...
+    # HTTP URLs were handled above; strip them first so a path like /asset:123 is not read as an asset.
+    if A is not None:
+        _no_urls = _URL.sub(" ", text or "")
+        for m in _ASSET_SCHEME_TOKEN.finditer(_no_urls):
+            tok = m.group(0).rstrip(".,;:!?)")
+            asset = A.parse_target(tok, allow_bare=False)
+            if asset is not None:
+                add_asset(asset, tok)
     if not out:
         probe = (text or "").strip()
         if probe.endswith("?"):
             probe = probe[:-1].rstrip()
         m = _ORDER.match(probe)
         if m:
+            if A is not None:
+                for tok in re.split(r"\s+", m.group(1)):
+                    cand = tok.strip("<>\"'`,;()[]")
+                    asset = A.parse_target(cand, allow_bare=True)
+                    if asset is not None:
+                        add_asset(asset, cand)
             for hm in _HOSTISH.finditer(m.group(1)):
                 host = hm.group(1).lower()
                 path = hm.group(2) or "/"
+                if A is not None and A.parse_target(hm.group(0).rstrip(".,;:!?"), allow_bare=True) is not None:
+                    continue    # already captured as an asset (bucket host, image ref, repo path)
                 add(host, "https://" + host + path, path)
     return out[:limit]
 
@@ -386,6 +451,20 @@ def _bare_endpoint(text: str) -> dict | None:
     raw = raw_request_endpoint(line)
     if raw:
         return raw
+    A = _assets()
+    if A is not None:
+        parts = line.split(None, 1)
+        cand = parts[0].strip("<>\"'`,;()[]")
+        goal_text = parts[1].strip() if len(parts) > 1 else ""
+        asset = A.parse_target(cand, allow_bare=True)
+        if asset is not None:
+            # same goal rule as a host target: a sentence about the asset is not an order
+            if len(goal_text.split()) > 12:
+                return None
+            if goal_text and not _GOAL_LEAD.match(goal_text):
+                return None
+            return {"host": A.display_host(asset) or A.label(asset), "url": cand, "path": "/",
+                    "asset": asset, "label": A.label(asset)}
     m = _BARE_TARGET.match(line) or _BARE_HOST.match(line)
     if not m:
         return None
@@ -484,22 +563,33 @@ def for_host(host: str, ws: str | None = None) -> str:
 
     Checked by handle first (the common engagement), then by scanning the profiles: a promoted
     program's handle is HIS name for it ("acme-api"), so the slug alone cannot find it.
+    `host` may also be a URL or an asset spec (bucket/container/repo URLs): an asset profile matches
+    when its scoped asset covers that URL, so http_request with no program resolves it too.
     """
     ws = ws or WS
-    h = (host or "").lower().rstrip(".")
-    if not h:
+    raw = str(host or "").strip()
+    h = extract_host(raw) if ("://" in raw or "/" in raw) else raw.lower().rstrip(".")
+    if not h and not raw:
         return ""
-    handle = _slug(h)
+    handle = _slug(h) if h else ""
     data = profile(handle, ws) if handle else None
-    if data and not data.get("revoked") and str(data.get("host") or "").lower() == h:
+    if data and not data.get("revoked") and h and str(data.get("host") or "").lower() == h:
         return handle
     for data in all_profiles(ws):
-        if not data.get("revoked") and str(data.get("host") or "").lower() == h:
+        if not data.get("revoked") and h and str(data.get("host") or "").lower() == h:
             return str(data.get("program") or "")
     for data in all_profiles(ws):
         # a subdomain recon added is that engagement's host too: a call that names no program resolves to it
-        if not data.get("revoked") and h in adopted_hosts(data):
+        if not data.get("revoked") and h and h in adopted_hosts(data):
             return str(data.get("program") or "")
+    A = _assets()
+    if A is not None and raw:
+        for data in all_profiles(ws):
+            if data.get("revoked"):
+                continue
+            a = data.get("asset")
+            if isinstance(a, dict) and (A.matches(a, raw) or (h and A.matches(a, h))):
+                return str(data.get("program") or "")
     return ""
 
 
@@ -799,6 +889,152 @@ def program_for_host(host: str, ws: str | None = None) -> str:
     return ""
 
 
+def program_for_asset(asset: dict, ws: str | None = None) -> str:
+    """An already-intaken (non-endpoint) program whose SCOPE.txt covers this asset, else ''."""
+    ws = ws or WS
+    A = _assets()
+    if A is None or not isinstance(asset, dict):
+        return ""
+    h = str(asset.get("host") or "")
+    if h:
+        real = program_for_host(h, ws)
+        if real:
+            return real
+    try:
+        names = sorted(os.listdir(os.path.join(ws, "targets")))
+    except OSError:
+        return ""
+    label = A.label(asset)
+    for name in names:
+        if is_endpoint_handle(name) or name.startswith("_"):
+            continue
+        scope = os.path.join(ws, "targets", name, SCOPE)
+        if not os.path.isfile(scope):
+            continue
+        try:
+            if _lib_scope is not None and _lib_scope.asset_in_scope(label, scope):
+                return name
+        except Exception:  # noqa: BLE001 - one unreadable program must not break the mint
+            continue
+    return ""
+
+
+def _scope_txt_asset(handle: str, asset: dict, line: str, source: str) -> str:
+    A = _assets()
+    label = A.label(asset)
+    kind = asset.get("kind") or "asset"
+    rows = A.scope_rows(asset)
+    out = (f"# {kind} hunt {handle} - minted from an operator instruction ({source})\n"
+           f"# {_now()}: {str(line or '').strip()[:300]}\n"
+           f"# this engagement covers ONLY {label} (one {kind} asset). The typed row below names it; the =host\n"
+           f"# rows are that asset's own endpoints for the bash scope hook. No sibling bucket/image/repo/range,\n"
+           f"# no provider console and no subdomain is in scope.\n")
+    out += "".join(r + "\n" for r in rows)
+    return out
+
+
+def _program_md_asset(handle: str, asset: dict, line: str, source: str, as_program: bool = False) -> str:
+    A = _assets()
+    label = A.label(asset)
+    kind = asset.get("kind") or "asset"
+    what = "# asset-derived program" if as_program else f"# {kind} hunt"
+    return (f"{what}: {label}\n\n"
+            f"{'Program' if as_program else 'Engagement'}: `{handle}`\n"
+            f"Authorized by: the operator, in {source}, {_now()}\n"
+            f"Asset kind: {kind}\n"
+            f"Seed: {asset.get('seed') or '(none - offline asset)'}\n\n"
+            f"The instruction as typed (verbatim):\n\n"
+            f"> {str(line or '').strip()[:2000]}\n\n"
+            f"In scope: ONLY the {kind} `{label}`. A sibling bucket/image/repo/range and the provider console\n"
+            f"are NOT in scope, and no subdomain is adopted for an asset. Every request still goes through the\n"
+            f"normal gate, capture, rate and approval path.\n\n"
+            f"How to hunt it: {A.hunt_hint(asset)}\n\n"
+            f"Nothing is filed from here: this engagement has no bug bounty program behind it, so a confirmed bug\n"
+            f"is written up for the operator by hand, not submitted to a platform.\n")
+
+
+def _authorize_asset(A, asset: dict, raw: str, line: str, source: str, ws: str, handle: str,
+                     as_program: bool) -> dict:
+    """Mint (or refresh) the scope for ONE operator-named non-host asset (bucket, container image, repo,
+    app package, IP/CIDR or named asset). One asset only: no sibling asset and no subdomain adoption."""
+    host = A.display_host(asset) or A.label(asset)
+    label = A.label(asset)
+    why = A.floor(asset)
+    if why:
+        return {"ok": False, "reason": why, "host": host}
+    real = program_for_asset(asset, ws)
+    if real:
+        return {"ok": True, "program": real, "host": host, "label": label, "seed": asset.get("seed") or "",
+                "path": "/", "existing": True, "as_program": bool(as_program), "asset": asset,
+                "asset_kind": asset.get("kind"), "reason": f"{label} is already in scope for {real}"}
+    # Two spellings of one asset (s3://b and https://b.s3.us-east-1.amazonaws.com) must refresh ONE
+    # engagement, not mint a second one for the same bucket/image/repo.
+    key = A.key_identity(asset)
+    existing_handle = ""
+    for pdata in all_profiles(ws):
+        pa = pdata.get("asset")
+        if not pdata.get("revoked") and isinstance(pa, dict) and A.key_identity(pa) == key:
+            existing_handle = str(pdata.get("program") or "")
+            break
+    base = A.handle_id(asset) or host
+    if not handle and existing_handle and not as_program:
+        handle = existing_handle
+    h = _program_handle(base, handle) if as_program else (_slug(base) if not handle else handle)
+    if not h:
+        if as_program:
+            return {"ok": False, "reason": args_handle_reason(handle)}
+        return {"ok": False, "reason": f"{label} cannot be turned into a program handle"}
+    pdir = _profile_dir(h, ws)
+    old = profile(h, ws) or {}
+    if old.get("revoked"):
+        return {"ok": False, "reason": (f"{h} was revoked and stays revoked; name the asset in a fresh "
+                                        f"engagement (gnoc endpoint add <target>) if it is authorized again")}
+    old_asset = old.get("asset") if isinstance(old.get("asset"), dict) else None
+    old_key = A.key_identity(old_asset) if old_asset else ""
+    if old and old_key != A.key_identity(asset):
+        return {"ok": False, "reason": (f"{h} already covers {old.get('label') or old.get('host')}; this asset "
+                                        f"normalises to the same handle, so it cannot share that engagement - "
+                                        f"revoke it first if you really mean to move it")}
+    noscope = os.path.join(pdir, NOSCOPE)
+    if os.path.isfile(noscope):
+        try:
+            hit = False
+            if _lib_scope is not None:
+                hit = (_lib_scope.url_in_scope(label, noscope)
+                       or _lib_scope.url_in_scope(asset.get("seed") or label, noscope))
+            if not hit:
+                with open(noscope, encoding="utf-8", errors="replace") as fh:
+                    hit = bool(re.search(r"(?i)(?<![\w.-])" + re.escape(label) + r"(?![\w.-])", fh.read()))
+            if hit:
+                return {"ok": False, "reason": f"{label} is listed OUT of scope in {noscope}"}
+        except OSError:
+            pass
+    consent = {"source": source, "at": _now(), "line": str(line or raw).strip()[:2000],
+               "sha256": hashlib.sha256(str(line or raw).encode("utf-8", "replace")).hexdigest()}
+    history = list(old.get("history") or [])
+    history.append({"at": consent["at"], "source": source, "seed": asset.get("seed") or label,
+                    "line": consent["line"][:300]})
+    data = {
+        "kind": "endpoint", "handle": h, "host": host, "label": label,
+        "seed": asset.get("seed") or "", "path": "/",
+        "asset": asset, "asset_kind": asset.get("kind"),
+        "created": old.get("created") or consent["at"], "updated": consent["at"],
+        "consent": consent, "history": history[-HISTORY_MAX:], "revoked": "",
+        "as_program": bool(as_program or old.get("as_program")),
+        "subdomains": "exact", "adopted": [],
+    }
+    _atomic_write(os.path.join(pdir, SCOPE), _scope_txt_asset(h, asset, line or raw, source))
+    _atomic_write(os.path.join(pdir, PROGRAM), _program_md_asset(h, asset, line or raw, source,
+                                                                 as_program=as_program))
+    _atomic_write(os.path.join(pdir, META), json.dumps(data, indent=2, sort_keys=True) + "\n")
+    if as_program:
+        for sub in PROGRAM_SUBDIRS:
+            os.makedirs(os.path.join(pdir, sub), exist_ok=True)
+    return {"ok": True, "program": h, "host": host, "label": label, "seed": data["seed"], "path": "/",
+            "existing": bool(old), "as_program": bool(as_program), "asset": asset,
+            "asset_kind": asset.get("kind"), "reason": ""}
+
+
 def _scope_txt(handle: str, host: str, seed: str, line: str, source: str, adopted=()) -> str:
     rows = [r for r in (adopted or ()) if isinstance(r, dict) and r.get("host")]
     out = (f"# endpoint hunt {handle} - minted from an operator instruction ({source})\n"
@@ -845,6 +1081,17 @@ def authorize(url_or_line: str, line: str = "", source: str = "chat", ws: str | 
     program: a host that an intaken program already covers comes back as that program.
     """
     ws = ws or WS
+    raw = str(url_or_line or "").strip()
+    if raw and _CRED_SCHEME.match(raw):
+        return {"ok": False, "reason": "the target carries credentials: a scope file never holds a secret"}
+    A = _assets()
+    if A is not None and raw:
+        asset = A.parse_target(raw, allow_bare=True)
+        if asset is not None:
+            return _authorize_asset(A, asset, raw, line, source, ws, handle, as_program)
+        why_asset = A.invalid_reason(raw)
+        if why_asset:
+            return {"ok": False, "reason": why_asset}
     seed = _clean_url(url_or_line)
     if not seed:
         return {"ok": False, "reason": "no endpoint given (usage: /endpoint https://host/path)"}
@@ -959,6 +1206,33 @@ def promote(url_or_line: str, handle: str = "", line: str = "", ws: str | None =
     intaken program that already covers the host is returned instead, and the scope row is `=host`.
     """
     ws = ws or WS
+    raw = str(url_or_line or "").strip()
+    if raw and _CRED_SCHEME.match(raw):
+        return {"ok": False, "reason": "the target carries credentials: a scope file never holds a secret"}
+    A = _assets()
+    if A is not None and raw:
+        asset = A.parse_target(raw, allow_bare=True)
+        if asset is not None:
+            why_asset = A.floor(asset)
+            host_a = A.display_host(asset) or A.label(asset)
+            if why_asset:
+                return {"ok": False, "reason": why_asset, "host": host_a}
+            real_a = program_for_asset(asset, ws)
+            if real_a:
+                return {"ok": True, "program": real_a, "host": host_a, "label": A.label(asset),
+                        "seed": asset.get("seed") or "", "existing": True, "as_program": True,
+                        "asset": asset, "asset_kind": asset.get("kind"),
+                        "reason": f"{A.label(asset)} is already in scope for {real_a}"}
+            ha = _program_handle(A.handle_id(asset) or host_a, handle)
+            if not ha:
+                return {"ok": False, "reason": args_handle_reason(handle)}
+            got_a = _authorize_asset(A, asset, raw, line or f"set up a program from {raw}", source, ws, ha, True)
+            if got_a.get("ok"):
+                got_a["as_program"] = True
+            return got_a
+        why_invalid = A.invalid_reason(raw)
+        if why_invalid:
+            return {"ok": False, "reason": why_invalid}
     seed = _clean_url(url_or_line)
     host = extract_host(seed)
     why = _host_floor(host)
@@ -1013,6 +1287,30 @@ def summary(handle: str, ws: str | None = None) -> str:
     if not data:
         return f"{handle}: not an endpoint engagement"
     n = len(data.get("history") or [])
+    asset = data.get("asset") if isinstance(data.get("asset"), dict) else None
+    if asset:
+        A = _assets()
+        kind = asset.get("kind") or data.get("asset_kind") or "asset"
+        label = data.get("label") or (A.label(asset) if A is not None else "") or data.get("host")
+        prog = f"program made from a {kind}" if data.get("as_program") else f"{kind} hunt"
+        hint = (A.hunt_hint(asset).split(". ")[0] + ".") if A is not None else "use the asset tool"
+        lines = [
+            f"{prog} {handle}",
+            f"  asset: {label}  (one {kind} only - no sibling asset, no provider console, no subdomains)",
+            f"  seed: {data.get('seed') or '(none - offline asset)'}",
+            f"  authorized: {data.get('created')} from {(data.get('consent') or {}).get('source') or '?'}"
+            f"  ({n} instruction(s) on record)",
+            f"  profile: targets/{handle}/ (SCOPE.txt, PROGRAM.md, ENDPOINT.json"
+            + (", recon/, poc/, evidence/, hunts/)" if data.get("as_program") else ")"),
+            f"  hunt: {hint}",
+        ]
+        if data.get("revoked"):
+            lines.append(f"  REVOKED: {data.get('revoked')} - no asset row passes the gate")
+        lines.append("  pass " + f"program={handle!r} to the hunt tools; every request goes through the same "
+                     "scope/rate/capture/approval path")
+        lines.append("  no bug bounty program behind it: nothing is filed from here")
+        lines.append("  approvals: " + APPROVAL_HINT)
+        return "\n".join(lines)
     prog = "program made from an endpoint" if data.get("as_program") else "endpoint hunt"
     lines = [
         f"{prog} {handle}",
@@ -1061,7 +1359,7 @@ def _main(argv: list[str]) -> int:
         else:
             # the host already belongs to an intaken program: say so instead of printing "not an
             # endpoint engagement" over a scope that is perfectly usable
-            print(f"{got['host']} is already in scope for {got['program']} - work it with "
+            print(f"{got.get('label') or got['host']} is already in scope for {got['program']} - work it with "
                   f"program={got['program']!r}; no endpoint engagement was made")
         return 0
     if action in ("program", "promote"):
@@ -1078,7 +1376,7 @@ def _main(argv: list[str]) -> int:
             print(summary(got["program"]))
             print(f"  it is a normal program now: gnoc chat then /hunt {got['program']}")
         else:
-            print(f"{got['host']} is already in scope for {got['program']} - work it with "
+            print(f"{got.get('label') or got['host']} is already in scope for {got['program']} - work it with "
                   f"program={got['program']!r}; no program was made")
         return 0
     if action in ("revoke", "rm", "remove"):

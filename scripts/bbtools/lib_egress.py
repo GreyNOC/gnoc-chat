@@ -170,7 +170,7 @@ class ScopedSession:
         host = extract_host(url)
         if not host:
             raise OutOfScope(f"could not parse host from {url!r}")
-        if not in_scope(host, self.scope_file):
+        if not in_scope(url, self.scope_file):   # URL-aware: host rows OR an explicit asset row
             raise OutOfScope(f"OUT_OF_SCOPE {host} (not in {self.scope_file})")
 
     def request(self, method: str, url: str, **kw):
@@ -221,7 +221,7 @@ class ScopedSession:
 def egress_for_scope(scope_file: str | None) -> str | None:
     """The program's configured egress proxy URL, or None for the default route.
 
-    Why this exists (2026-11-03, program-65): that program's host is SNI-hijacked on the local network
+    Why this exists (2026-11-03, program-68): that program's host is SNI-hijacked on the local network
     (TLS WRONG_VERSION_NUMBER from every direct client), so a gated `http_request` could not reach it at
     all and every probe had to be fired by hand through a side channel that bypassed the ledger. The
     route belongs to the PROGRAM, so it lives beside its SCOPE.txt as a one-line `.egress` file:

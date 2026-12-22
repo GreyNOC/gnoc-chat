@@ -1,13 +1,16 @@
 """gnoc_engine: the model store, the downloads, and the Ollama-shaped HTTP API, against a stand-in llama-server
 (a small script that speaks llama-server's /health and streaming /v1/chat/completions), so no model is needed."""
 import contextlib
+import errno
 import hashlib
+import http.client
 import http.server
 import io
 import json
 import os
 import re
 import shutil
+import socket
 import stat
 import struct
 import sys
@@ -35,13 +38,35 @@ port, ctx = int(a[a.index("--port") + 1]), int(a[a.index("-c") + 1])
 print("load_tensors: offloaded 3/4 layers to GPU", flush=True)
 class H(BaseHTTPRequestHandler):
     def log_message(self, *x): pass
+    def _j(self, obj, code=200):
+        out = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
     def do_GET(self):
+        if self.path == "/props":
+            return self._j({"bos_token": "<s>"})
         self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"ok")
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         body = json.loads(raw)
         with open(os.environ["FAKE_LOG"], "a") as f:
             f.write(json.dumps({"path": self.path, "ctx": ctx, "argv": a[1:], "body": body}) + "\n")
+        if self.path == "/tokenize":      # a token a word
+            return self._j({"tokens": list(range(len(body["content"].split())))})
+        if self.path == "/detokenize":
+            return self._j({"content": " ".join("w%d" % t for t in body["tokens"])})
+        if self.path == "/apply-template":
+            last = body["messages"][-1]["content"]
+            return self._j({"prompt": "<s>U:" + last + "\nA:"})
+        if self.path in ("/completion", "/infill"):
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+            for i, piece in enumerate(["fil", "led"]):
+                self.wfile.write(b"data: " + json.dumps({"content": piece, "stop": False, "tokens": [100 + i]}).encode()
+                                 + b"\n\n")
+            self.wfile.write(b"data: " + json.dumps({"content": "", "stop": True, "stop_type": "limit", "tokens": [],
+                             "tokens_evaluated": 4, "tokens_predicted": 2, "timings": {"prompt_ms": 1.0,
+                             "predicted_ms": 2.0}}).encode() + b"\n\n")
+            return
         text = json.dumps(body.get("messages"))
         if "OVERFLOW" in text:
             err = json.dumps({"error": {"code": 400, "type": "exceed_context_size_error", "n_prompt_tokens": 20378,
@@ -54,6 +79,12 @@ class H(BaseHTTPRequestHandler):
                 self.send_response(501); self.send_header("Content-Length", str(len(err))); self.end_headers()
                 return self.wfile.write(err)
             texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
+            ub = int(a[a.index("-ub") + 1]) if "-ub" in a else 512     # an input must fit one batch, as llama.cpp's
+            big = [len(t.split()) for t in texts if len(t.split()) > ub]
+            if big:
+                return self._j({"error": {"code": 400, "type": "invalid_request_error", "message": "input (%d tokens) "
+                                "is too large to process. increase the physical batch size (current batch size: %d)"
+                                % (big[0], ub)}}, 400)
             # out of order on purpose: the engine must put them back by index
             data = [{"index": i, "embedding": [float(i), float(len(t)), 0.5]} for i, t in enumerate(texts)][::-1]
             out = json.dumps({"data": data, "usage": {"prompt_tokens": 7}}).encode()
@@ -61,7 +92,8 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(out))); self.end_headers()
             return self.wfile.write(out)
         if not self.path.endswith("/chat/completions") or not body.get("stream"):
-            out = json.dumps({"choices": [{"message": {"role": "assistant", "content": "plain"}}]}).encode()
+            out = json.dumps({"model": a[a.index("-m") + 1], "choices": [{"message": {"role": "assistant",
+                              "content": "plain"}}]}).encode()
             self.send_response(200); self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(out))); self.end_headers()
             return self.wfile.write(out)
@@ -74,6 +106,12 @@ class H(BaseHTTPRequestHandler):
             ev({"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{\"pa"}}]})
             ev({"tool_calls": [{"index": 0, "function": {"arguments": "th\": \"/etc/hostname\"}"}}]})
             ev({}, "tool_calls")
+        elif body.get("logprobs"):
+            for t in ("hel", "lo"):
+                ev({"content": t}, logprobs=None)
+                self.wfile.write(b"data: " + json.dumps({"choices": [{"index": 0, "delta": {}, "logprobs": {"content": [
+                    {"token": t, "logprob": -0.5, "bytes": list(t.encode()), "top_logprobs": []}]}}]}).encode() + b"\n\n")
+            ev({}, "stop")
         else:
             ev({"content": "hel"}); ev({"content": "lo"}); ev({}, "stop")
         self.wfile.write(b"data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 3},
@@ -469,6 +507,17 @@ class Downloading(Store):
         self.assertEqual(m["name"], "f")
         self.assertEqual(m["blob"], hashlib.sha256(_Files.data).hexdigest())
 
+    def test_a_url_that_served_a_web_page_can_be_pulled_again_when_it_is_fixed(self):
+        _Files.data = b"<html>not a model</html>"
+        with self.assertRaises(E.EngineError) as c:
+            E.pull(self.url)
+        self.assertIn("not a GGUF", str(c.exception))
+        _Files.data = gguf_bytes()
+        _Files.ranges.clear()
+        m = E.pull(self.url)
+        self.assertEqual(m["name"], "f")
+        self.assertEqual(_Files.ranges, [None])      # back to the server; the bad file was not reused
+
     def test_the_token_never_follows_a_redirect_to_another_host(self):
         req = urllib.request.Request("https://huggingface.co/o/r/resolve/main/x.gguf",
                                      headers={"Authorization": "Bearer hf_secret", "User-Agent": "t"})
@@ -485,7 +534,18 @@ class Downloading(Store):
             self.assertNotIn("Authorization", E._headers("https://registry.ollama.ai/v2/library/x/manifests/y"))
 
 
+def _builds_run(test):
+    """The fake builds of these tests are not programs: their test run before an install is taken as passed."""
+    p = mock.patch.object(E, "_runs", lambda exe, why=False: "" if why else True)
+    p.start()
+    test.addCleanup(p.stop)
+
+
 class InstallingLlamaCpp(Store):
+    def setUp(self):
+        super().setUp()
+        _builds_run(self)
+
     def release(self, members):
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as t:
@@ -541,9 +601,54 @@ class InstallingLlamaCpp(Store):
                 mock.patch.dict(os.environ):
             os.environ.pop("GNOC_LLAMA_SERVER", None)
             self.assertEqual(E.update(), {"tag": "b10", "was": "b9", "changed": True})
-            self.assertFalse(os.path.exists(old))
-            self.assertEqual(os.listdir(os.path.join(E.HOME, "llama.cpp")), ["b10-ubuntu-vulkan-x64"])
+            # the build before stays, to go back to with no download; the one before that goes
+            self.assertTrue(os.path.exists(old))
             self.assertEqual(E.update(), {"tag": "b10", "was": "b10", "changed": False})
+        newest = [{"tag_name": "b11", "assets": [{"name": "llama-b11-bin-ubuntu-vulkan-x64.tar.gz"}]}]
+        with mock.patch.object(E, "_json", return_value=newest), mock.patch.object(E, "install", install), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("GNOC_LLAMA_SERVER", None)
+            self.assertEqual(E.update(), {"tag": "b11", "was": "b10", "changed": True})
+            self.assertFalse(os.path.exists(old))
+            self.assertEqual(sorted(os.listdir(os.path.join(E.HOME, "llama.cpp"))),
+                             ["b10-ubuntu-vulkan-x64", "b11-ubuntu-vulkan-x64"])
+
+    def test_android_keeps_its_android_build_name(self):
+        rel = {"tag_name": "b1", "assets": [
+            {"name": "llama-b1-bin-android-arm64.tar.gz", "browser_download_url": "u1", "size": 1}]}
+        fetched = []
+
+        def fetch(url, arc, size, sha, progress, label):
+            fetched.append(url)
+            os.makedirs(os.path.dirname(arc), exist_ok=True)
+            open(arc, "w").close()
+
+        def unpack(arc, dest, label):
+            os.makedirs(dest, exist_ok=True)
+            open(os.path.join(dest, "llama-server"), "w").close()
+
+        with mock.patch.object(E, "_releases", return_value=[rel]), \
+                mock.patch.object(E, "fetch", side_effect=fetch), \
+                mock.patch.object(E, "_unpack", side_effect=unpack), \
+                mock.patch.object(E, "pick_variant", return_value="android-arm64"), \
+                mock.patch.object(E, "_exe", return_value="llama-server"), mock.patch.dict(os.environ):
+            os.environ.pop("GNOC_LLAMA_SERVER", None)
+            got = E.install()
+        self.assertEqual(got["variant"], "android-arm64")
+        self.assertEqual(fetched, ["u1"])
+
+    def test_update_does_not_downgrade_a_newer_build_already_installed(self):
+        got, _seen = self.install([("llama-b9/llama-server", b"#!/bin/sh\n")])
+        info = E.build_info()
+        info["tag"] = "b11"
+        E._write_json(os.path.join(E.HOME, "current.json"), info)
+        older = [{"tag_name": "b10", "assets": [{"name": "llama-b10-bin-ubuntu-vulkan-x64.tar.gz"}]}]
+        with mock.patch.object(E, "_json", return_value=older), \
+                mock.patch.object(E, "install", side_effect=AssertionError("downgraded")), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("GNOC_LLAMA_SERVER", None)
+            self.assertEqual(E.update(), {"tag": "b11", "was": "b11", "changed": False})
+        self.assertTrue(os.path.isfile(got["server"]))
 
     def test_an_unknown_variant_lists_the_real_ones(self):
         with self.assertRaises(E.EngineError) as c:
@@ -733,13 +838,31 @@ class TheApi(ApiCase):
         runner.expires = time.time() - 0.001
         E.POOL.reap()
         self.assertEqual(self.call("/api/ps")[1][0]["models"], [])
+        E.POOL.settle()             # it exits in the background, the pool lock not held for it
         self.assertFalse(runner.alive())
 
+    def vision(self, name="eyes"):
+        """A model with a vision projector beside it, as a Hugging Face pull stores one."""
+        base = E.need("base")
+        mm = os.path.join("blobs", "sha256-" + "c" * 64)
+        with open(E.blob_path(mm), "wb") as f:
+            f.write(gguf_bytes(arch="clip", gtype="mmproj"))
+        return E._save(name, base["model"], mm, source="hf.co/o/r:Q4_K_M", digest="c" * 64)
+
     def test_generate_with_an_image_answers_in_response(self):
-        st, rows = self.call("/api/generate", {"model": "base", "prompt": "what is this", "images": ["QUJD"],
+        self.vision()
+        st, rows = self.call("/api/generate", {"model": "eyes", "prompt": "what is this", "images": ["QUJD"],
                                                "stream": False})
         self.assertEqual((st, rows[0]["response"], rows[0]["done"]), (200, "hello", True))
         self.assertEqual(self.sent()[-1]["body"]["messages"][-1]["content"][1]["type"], "image_url")
+
+    def test_an_image_to_a_model_with_no_vision_part_is_a_plain_refusal_20261219(self):
+        """llama-server's own answer was a raw 500 JSON ("image input is not supported - hint: ... mmproj")."""
+        for path, body in (("/api/generate", {"prompt": "what is this", "images": ["QUJD"]}),
+                           ("/api/chat", {"messages": [{"role": "user", "content": "this?", "images": ["QUJD"]}]})):
+            st, rows = self.call(path, dict(body, model="base", stream=False))
+            self.assertEqual(st, 400)
+            self.assertIn("does not read images", rows[0]["error"])
 
     def test_create_show_tags_delete_over_http(self):
         st, rows = self.call("/api/create", {"model": "third", "from": "base", "parameters": {"num_ctx": 4096}})
@@ -766,6 +889,16 @@ class TheApi(ApiCase):
         self.assertEqual((st, rows[0]["choices"][0]["message"]["content"]), (200, "plain"))
         self.assertEqual(self.sent()[-1]["path"], "/v1/chat/completions")
         self.assertEqual(self.call("/v1/models")[1][0]["data"][0]["id"], "base:latest")
+
+    def test_the_openai_endpoints_work_with_a_trailing_slash(self):
+        st, _rows = self.call("/v1/chat/completions/",
+                              {"model": "base", "messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual(st, 200)
+        self.assertEqual(self.sent()[-1]["path"], "/v1/chat/completions")
+        E.pull(self.gguf("emb.gguf", arch="nomic-bert", template="", pooling=1), name="emb")
+        st, rows = self.call("/v1/embeddings/", {"model": "emb", "input": "hey"})
+        self.assertEqual(st, 200)
+        self.assertEqual(rows[0]["data"][0]["embedding"], [0.0, 3.0, 0.5])
 
     def test_a_web_page_cannot_drive_the_engine(self):
         st, _ = self.call("/api/delete", {"model": "base"}, method="DELETE", headers={"Origin": "https://evil.example"})
@@ -1002,6 +1135,7 @@ class NvidiaRunsOnCuda(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="gnoc-engine-cuda-")
         self.saved = self.E.HOME
         self.E.HOME = self.tmp
+        _builds_run(self)
 
     def tearDown(self):
         self.E.HOME = self.saved
@@ -1258,9 +1392,6 @@ class OverflowKvCache(unittest.TestCase):
         self.assertEqual(self.args(2 * gib, 16 * gib, "q4_0")[-2:], ["-ctv", "q4_0"])
         self.assertEqual(self.args(20 * gib, 16 * gib, "bogus"), [])
         self.assertEqual(self.args(20 * gib, 16 * gib, knows=False), [])
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class WslShare20261123(unittest.TestCase):
@@ -1749,6 +1880,36 @@ class FasterImages20261210(unittest.TestCase):
         with mock.patch.object(E, "running", return_value=False), mock.patch.object(E, "make_image", side_effect=fake):
             E.main(["image", "a", "cat", "--model", "sdxl", "--quality", "full", "-o", out])
         self.assertEqual((seen["prompt"], seen["quality"]), ("a cat", "full"))
+
+    def test_the_cli_accepts_a_size(self):
+        seen = {}
+
+        def fake(prompt, negative, width, height, steps, seed, model, progress, quality):
+            seen.update(prompt=prompt, width=width, height=height)
+            return b"\x89PNG", {"label": "x", "width": 512, "height": 768, "seconds": 0}
+        out = os.path.join(self.tmp, "sized.png")
+        with mock.patch.object(E, "running", return_value=False), mock.patch.object(E, "make_image", side_effect=fake):
+            rc = E.main(["image", "a cat", "--size", "512x768", "-o", out])
+        self.assertEqual(rc, 0)
+        self.assertEqual((seen["prompt"], seen["width"], seen["height"]), ("a cat", "512", "768"))
+        self.assertTrue(os.path.isfile(out))
+
+
+class EngineCliErrors(unittest.TestCase):
+    def test_unload_without_a_running_engine_is_an_error_not_a_traceback(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(E, "addr", return_value=("127.0.0.1", 1)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = E.main(["unload", "x"])
+        self.assertEqual(rc, 1)
+        self.assertIn("did not answer", err.getvalue())
+
+    def test_pull_with_only_options_prints_usage_not_indexerror(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(E.main(["pull", "--as", "name"]), 2)
+            self.assertEqual(E.main(["pull", "qwen3:8b", "--ctx", "huge"]), 2)
+        self.assertIn("usage:", out.getvalue())
 
 
 class ImageClientFallback20261123(unittest.TestCase):
@@ -2311,3 +2472,933 @@ class NotAModel20261210(Store):
         with self.assertRaises(E.EngineError) as c:
             E.Pool._load(E.get("old-adapter"), 0, 0, False)
         self.assertIn("gnoc engine rm old-adapter:latest", str(c.exception))
+
+
+FAKE_QUANTIZE = r"""#!/usr/bin/env python3
+import json, os, struct, sys
+a = sys.argv[1:]
+with open(os.environ["FAKE_QLOG"], "a") as f:
+    f.write(json.dumps(a) + "\n")
+src, dst, typ = [x for x in a if not x.startswith("--")][:3]
+ft = {"Q8_0": 7, "Q6_K": 18, "Q5_K_M": 17, "Q4_K_M": 15, "Q3_K_M": 12, "Q2_K": 10}[typ]
+def s(x):
+    b = x.encode(); return struct.pack("<Q", len(b)) + b
+kvs = [("general.architecture", 8, s("qwen3")), ("general.size_label", 8, s("8B")),
+       ("general.file_type", 4, struct.pack("<I", ft))]
+out = b"GGUF" + struct.pack("<IQQ", 3, 0, len(kvs))
+for k, t, v in kvs:
+    out += s(k) + struct.pack("<I", t) + v
+print("[   1/   2] blk.0.attn_q.weight", flush=True)
+print("[   2/   2] output.weight", flush=True)
+if os.environ.get("FAKE_QFAIL"):
+    print("llama_model_quantize: failed to quantize: unknown model architecture", flush=True); sys.exit(1)
+with open(dst, "wb") as f:
+    f.write(out + b"x" * json.loads(os.environ["FAKE_QSIZES"])[typ])
+"""
+
+
+@unittest.skipIf(os.name == "nt", "the stand-in llama-server and llama-quantize are #! scripts")
+class AnyGguf20261219(ApiCase):
+    """The 2026-12-19 report: Muse-Glimmer 1.5 30B, downloaded from Hugging Face, failed every message with 'the
+    model engine could not load' on a PC whose llama.cpp ran the model but not its vision projector type. And: a
+    GGUF too big for the PC is made smaller with llama-quantize instead of refused."""
+
+    def setUp(self):
+        super().setUp()
+        fake = os.environ["GNOC_LLAMA_SERVER"]
+        with open(fake, "w") as f:   # this llama.cpp cannot read the projector: it exits once the model is loaded
+            f.write(FAKE_SERVER.replace("a = sys.argv\n", "a = sys.argv\nif '--mmproj' in a:\n"
+                                        "    print('0.18.922.652 E mtmd_init_from_file: error: load_hparams: unknown "
+                                        "projector type: muse-glimmer-1.5', flush=True)\n"
+                                        "    print('0.18.922.656 E srv    load_model: failed to load multimodal "
+                                        "model, \\'' + a[a.index('--mmproj') + 1] + '\\'', flush=True)\n"
+                                        "    print('0.18.923.493 E srv  server_run_i: exiting due to model loading "
+                                        "error', flush=True)\n    sys.exit(1)\n", 1))
+        q = os.path.join(os.path.dirname(fake), "llama-quantize")
+        with open(q, "w") as f:
+            f.write(FAKE_QUANTIZE)
+        os.chmod(q, os.stat(q).st_mode | stat.S_IEXEC)
+        self.qlog = os.path.join(self.tmp, "q.log")
+        env = mock.patch.dict(os.environ, {"FAKE_QLOG": self.qlog, "FAKE_QSIZES": json.dumps(
+            {"Q8_0": 8500, "Q6_K": 6600, "Q5_K_M": 5700, "Q4_K_M": 4900, "Q3_K_M": 4000, "Q2_K": 3400})})
+        env.start()
+        self.addCleanup(env.stop)
+        E._BAD_PROJECTORS.clear()
+        self.addCleanup(E._BAD_PROJECTORS.clear)
+        E.QUANT_JOBS.clear()
+        self.addCleanup(E.QUANT_JOBS.clear)
+
+    def vision_model(self):
+        os.makedirs(E.BLOBS, exist_ok=True)
+        rel, mm = os.path.join("blobs", "sha256-" + "a" * 64), os.path.join("blobs", "sha256-" + "b" * 64)
+        with open(E.blob_path(rel), "wb") as f:
+            f.write(gguf_bytes(arch="muse-glimmer"))
+        with open(E.blob_path(mm), "wb") as f:
+            f.write(gguf_bytes(arch="clip", gtype="mmproj"))
+        return E._save("vis", rel, mm, source="hf.co/o/r:Q4_K_M", digest="a" * 64)
+
+    def big_model(self, name="big", file_type=1, pad=16000):
+        """A stored model of `pad` bytes and more: F16 by default (file_type 1)."""
+        E.pull(self.gguf(f"{name}.gguf", file_type=file_type, pad=pad), name=name)
+        return E.need(name)
+
+    # --- a model whose vision projector this llama.cpp cannot read
+    def test_the_failure_is_named_from_the_log(self):
+        self.assertEqual(E.load_failure("0.1 E mtmd_init_from_file: error: load_hparams: unknown projector type: x\n"
+                                        "E srv load_model: failed to load multimodal model, '/b/sha'"), (True, True))
+        self.assertEqual(E.load_failure("llama_model_load: error loading model: unknown model architecture: 'zz'"),
+                         (True, False))
+        self.assertEqual(E.load_failure("ggml_vulkan: Device memory allocation of size 1 failed"), (False, False))
+
+    def test_it_loads_text_only_and_says_why_instead_of_failing_every_message(self):
+        self.vision_model()
+        st, rows = self.chat(model="vis")
+        self.assertEqual(st, 200, rows)
+        self.assertEqual("".join(r["message"]["content"] for r in rows), "hello")
+        argv = self.sent()[-1]["argv"]
+        self.assertNotIn("--mmproj", argv)
+        st, rows = self.call("/api/ps")
+        self.assertIn("text only", rows[0]["models"][0]["vision_note"])
+        # an image cannot be read now: said plainly, not passed on to fail inside llama-server
+        st, rows = self.chat(model="vis", messages=[{"role": "user", "content": "what is it", "images": ["AAAA"]}])
+        self.assertEqual(st, 400)
+        self.assertIn("runs text only", rows[0]["error"])
+
+    def test_the_next_load_skips_the_projector_without_failing_first(self):
+        man = self.vision_model()
+        r = E.Pool._start(lambda: E.Runner(man, 4096))
+        r.stop()
+        E._BAD_PROJECTORS.clear()       # a restarted engine reads the mark back from its file
+        r2 = E.Runner(man, 4096)
+        self.assertTrue(r2.text_only())
+        self.assertNotIn("--mmproj", r2._command(os.environ["GNOC_LLAMA_SERVER"]))
+
+    def test_a_new_llama_cpp_build_tries_the_projector_again(self):
+        man = self.vision_model()
+        E._mark_projector_bad(man["mmproj"], tag="b12608")
+        with mock.patch.object(E, "build_info", return_value={"tag": "b13521"}):
+            self.assertFalse(E.Runner(man, 4096).text_only())
+
+    def test_the_reason_survives_a_cut_to_160_characters(self):
+        man = self.vision_model()
+        with mock.patch.object(E, "update_for_new_model", return_value=False), \
+                mock.patch.object(E, "_mark_projector_bad"), mock.patch.object(E.Runner, "text_only",
+                                                                              return_value=False):
+            with self.assertRaises(E.EngineError) as c:
+                E.Runner(man, 4096).start()
+        text = str(c.exception)
+        self.assertIn("unknown projector type: muse-glimmer-1.5", text[:160])
+        self.assertNotIn("sha256-", text)
+        self.assertNotIn("exiting due to model loading error", text)
+
+    def test_a_model_too_new_fetches_the_newest_llama_cpp_once_and_loads_again(self):
+        class R:
+            made = []
+
+            def __init__(self, fail):
+                self.fail, self.name, self.man, self.no_mmproj = fail, "m", {"name": "m"}, False
+                R.made.append(self)
+
+            def start(self):
+                if self.fail:
+                    raise E.EngineError("llama-server exited while loading m: unknown model architecture", 500)
+                return self
+
+            def failure(self):
+                return True, False
+
+            def failure_text(self):
+                return "unknown model architecture: m"
+
+            def _log_end(self):
+                return ""
+
+            def text_only(self):
+                return False
+        fails = iter([True, False])
+        with mock.patch.object(E, "update_for_new_model", return_value=True) as up:
+            r = E.Pool._start(lambda: R(next(fails)))
+        self.assertIs(r, R.made[-1])
+        self.assertEqual(len(R.made), 2)
+        up.assert_called_once()
+
+    def test_the_update_is_tried_once_per_build(self):
+        with mock.patch.dict(os.environ, {"GNOC_LLAMA_SERVER": ""}), \
+                mock.patch.object(E, "build_info", return_value={"tag": "b1"}), \
+                mock.patch.object(E, "update", return_value={"changed": True, "tag": "b2", "was": "b1"}) as up, \
+                mock.patch.dict(E._UPDATE_TRIED, clear=True):
+            self.assertTrue(E.update_for_new_model("m", say=lambda *a: None))
+            self.assertFalse(E.update_for_new_model("m", say=lambda *a: None))
+        self.assertEqual(up.call_count, 1)
+        with mock.patch.dict(os.environ, {"GNOC_ENGINE_AUTO_UPDATE": "0"}):
+            self.assertFalse(E.update_for_new_model("m", say=lambda *a: None))
+
+    # --- the GPU holds the model before the projector
+    def test_the_projector_goes_to_the_cpu_when_the_model_needs_the_gpu(self):
+        man = {"mmproj": "mm", "model": "w", "size": 11_800_000_000,
+               "files": {"w": 8_100_000_000, "mm": 3_700_000_000}}
+        with mock.patch.object(E, "server_supports", return_value=True):
+            self.assertEqual(E.mmproj_offload_args("x", man, 7_800_000_000), ["--no-mmproj-offload"])
+            self.assertEqual(E.mmproj_offload_args("x", man, 24_000_000_000), [])     # both fit
+            self.assertEqual(E.mmproj_offload_args("x", man, 0), [])                  # GPU unknown
+            self.assertEqual(E.mmproj_offload_args("x", dict(man, mmproj=None), 7_800_000_000), [])
+        with mock.patch.object(E, "server_supports", return_value=False):
+            self.assertEqual(E.mmproj_offload_args("x", man, 7_800_000_000), [])
+
+    # --- a model too big for this computer is made smaller
+    def test_the_plan_takes_the_best_quantisation_that_sits_on_the_gpu(self):
+        man = {"name": "m", "model": "w", "size": 56e9, "files": {"w": 56e9}, "info": {"quantization_level": "F16"}}
+        gib = 1 << 30
+        q, est, why = E.plan_quant(man, (16 * gib, 32 * gib))
+        self.assertEqual(q, "Q5_K_M")                       # Q6_K (23 GB) is over the 20 GB the GPU runs well
+        self.assertLessEqual(est, 16 * gib * 1.25)
+        q, est, why = E.plan_quant(man, (0, 24 * gib))      # no GPU: what leaves 40% of the RAM to the rest
+        self.assertEqual(q, "Q3_K_M")
+        self.assertLessEqual(est, 24 * gib * 0.6)
+        q, est, why = E.plan_quant(man, (0, 6 * gib))       # nothing fits: refused with the reason
+        self.assertIsNone(q)
+        self.assertIn("Q2_K", why)
+        self.assertIsNone(E.plan_quant(dict(man, info={}), (0, 64 * gib))[0])  # unknown bits per weight
+
+    def test_a_too_big_download_is_made_smaller_right_away(self):
+        rows = []
+        with mock.patch.object(E, "too_big", side_effect=lambda n, need, t=None: "x" if need > 10000 else ""):
+            E.pull(self.gguf("huge.gguf", file_type=1, pad=16000), name="huge", progress=rows.append)
+        man = E.need("huge")
+        self.assertIn(man["info"]["quantization_level"], dict(E.QUANT_TARGETS))   # the best that fits here
+        self.assertLessEqual(man["size"], 10000)
+        self.assertEqual(man["quantized"]["from"], "F16")
+        self.assertTrue(any("making a" in str(r.get("status")) for r in rows), rows)
+        self.assertTrue(any(r.get("total") for r in rows))            # progress the pull displays can draw
+        self.assertEqual(len(os.listdir(E.BLOBS)), 2)                   # base's file (its alias shares it), and this
+
+    def test_a_copy_still_too_big_is_made_again_from_the_original(self):
+        orig = self.big_model()
+        E.create("alias", "big")
+        # the estimate said Q5_K_M fits; it came out bigger: Q4_K_M is made from the F16 file, not from the Q5_K_M
+        with mock.patch.object(E, "too_big", side_effect=lambda n, need, t=None: "x" if need > 5200 else ""), \
+                mock.patch.object(E, "plan_quant", return_value=("Q5_K_M", 5000, "")):
+            man = E.quantize("big")
+        runs = [json.loads(ln) for ln in open(self.qlog)]
+        self.assertEqual([r[-2] for r in runs], ["Q5_K_M", "Q4_K_M"])
+        self.assertEqual({r[-4] for r in runs}, {E.blob_path(orig["model"])})
+        self.assertNotIn("--allow-requantize", runs[0])                 # F16 is not a requantisation
+        self.assertEqual(man["info"]["quantization_level"], "Q4_K_M")
+        self.assertEqual(E.need("alias")["model"], man["model"])         # the alias moved with it
+        self.assertFalse(os.path.exists(E.blob_path(orig["model"])))   # the big file is gone
+        self.assertEqual([f for f in os.listdir(E.BLOBS) if f.startswith("quant-")], [])
+
+    def test_after_a_download_a_copy_still_too_big_is_made_again_smaller_20261219(self):
+        """The automatic paths passed the plan's pick as a fixed target, which kept a copy whatever its size and
+        deleted the download (engine QAQC 2026-12-19)."""
+        orig = self.big_model()
+        with mock.patch.object(E, "too_big", side_effect=lambda n, need, t=None: "x" if need > 5200 else ""), \
+                mock.patch.object(E, "plan_quant", return_value=("Q5_K_M", 5000, "")):
+            man = E._auto_quant_after_pull(E.need("big"), None)
+        runs = [json.loads(ln) for ln in open(self.qlog)]
+        self.assertEqual([r[-2] for r in runs], ["Q5_K_M", "Q4_K_M"])
+        self.assertEqual({r[-4] for r in runs}, {E.blob_path(orig["model"])})    # both from the original
+        self.assertEqual(man["info"]["quantization_level"], "Q4_K_M")
+
+    def test_in_the_background_a_copy_still_too_big_is_made_again_smaller_20261219(self):
+        self.big_model()
+        with mock.patch.object(E, "too_big", side_effect=lambda n, need, t=None: "x" if need > 5200 else ""), \
+                mock.patch.object(E, "plan_quant", return_value=("Q5_K_M", 5000, "")):
+            job = E.quantize_in_background("big", "Q5_K_M", 5000)
+            for _ in range(200):
+                if job.get("finished"):
+                    break
+                time.sleep(0.05)
+        self.assertEqual((job["error"], job["target"]), ("", "Q4_K_M"))
+        self.assertEqual(E.need("big")["info"]["quantization_level"], "Q4_K_M")
+
+    def test_a_gpu_whose_memory_nothing_reads_is_never_too_big_and_nothing_is_made_smaller_20261219(self):
+        """A Windows PC with an AMD card read as 0 GB of GPU memory: a model bigger than the RAM alone was made
+        smaller after its download, and the download deleted, though GPU and RAM together held it."""
+        man = self.big_model()
+        with mock.patch.object(E, "memory_totals", return_value=(0, 8000)), \
+                mock.patch.object(E, "gpu_memory_known", return_value=False):
+            self.assertEqual(E.too_big("big", 16000), "")
+            self.assertIs(E._auto_quant_after_pull(man, None), man)
+        with mock.patch.object(E, "memory_totals", return_value=(0, 8000)), \
+                mock.patch.object(E, "gpu_memory_known", return_value=True):     # no GPU at all: RAM is the limit
+            self.assertIn(E.TOO_BIG_MARK, E.too_big("big", 16000))
+        self.assertFalse(os.path.exists(self.qlog))
+
+    def test_nothing_small_enough_keeps_the_original(self):
+        orig = self.big_model()
+        with mock.patch.object(E, "too_big", return_value="x"), \
+                mock.patch.object(E, "plan_quant", return_value=("Q3_K_M", 4000, "")):
+            with self.assertRaises(E.EngineError) as c:
+                E.quantize("big")
+        self.assertIn("even Q2_K", str(c.exception))
+        self.assertEqual(E.need("big")["model"], orig["model"])
+        self.assertTrue(os.path.exists(E.blob_path(orig["model"])))
+        self.assertEqual([f for f in os.listdir(E.BLOBS) if f.startswith("quant-")], [])
+
+    def test_a_quantised_source_is_requantised_and_a_failure_is_said(self):
+        self.big_model(file_type=7)   # Q8_0
+        E.quantize("big", "Q4_K_M")
+        self.assertIn("--allow-requantize", json.loads(open(self.qlog).readline()))
+        self.big_model("b2", file_type=7)
+        with mock.patch.dict(os.environ, {"FAKE_QFAIL": "1"}):
+            with self.assertRaises(E.EngineError) as c:
+                E.quantize("b2", "Q4_K_M")
+        self.assertIn("unknown model architecture", str(c.exception))
+        with self.assertRaises(E.EngineError):
+            E.quantize("b2", "Q9")
+
+    def test_a_stop_ends_llama_quantize_and_leaves_nothing_behind(self):
+        self.big_model()
+
+        def stop(row):
+            if row.get("total"):
+                raise E.Cancelled("the caller went away", 499)
+        with self.assertRaises(E.Cancelled):
+            E.quantize("big", "Q4_K_M", stop)
+        self.assertEqual([f for f in os.listdir(E.BLOBS) if f.startswith("quant-")], [])
+        self.assertEqual(E.need("big")["info"]["quantization_level"], "F16")
+
+    def test_a_too_big_model_in_the_store_is_made_smaller_in_the_background(self):
+        self.big_model()
+        with mock.patch.object(E, "too_big", side_effect=lambda n, need, t=None:
+                               f"{n} is {E.TOO_BIG_MARK}" if need > 10000 else ""), \
+                mock.patch.object(E, "plan_quant", return_value=("Q4_K_M", 4900, "")):
+            st, rows = self.chat(model="big")
+            self.assertEqual(st, 507)
+            self.assertIn(E.TOO_BIG_MARK, rows[0]["error"])               # gnoc chat still answers elsewhere
+            self.assertIn("making a smaller copy", rows[0]["error"])
+            for _ in range(200):
+                if (E.quant_job("big") or {}).get("finished"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(E.quant_job("big")["error"], "")
+            st, rows = self.chat(model="big")
+        self.assertEqual(st, 200, rows)
+        self.assertEqual(E.need("big")["info"]["quantization_level"], "Q4_K_M")
+
+    def test_the_api_and_the_command(self):
+        self.big_model()
+        st, rows = self.call("/api/gnoc/quantize", {"model": "big", "quant": "Q6_K", "stream": True})
+        self.assertEqual(st, 200, rows)
+        self.assertEqual([r["result"]["quant"] for r in rows if r.get("result")], ["Q6_K"])
+        self.assertEqual(rows[-1]["status"], "success")
+        self.big_model("b3")
+        with mock.patch.object(E, "who", return_value="ollama"), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(E.main(["quantize", "b3", "Q3_K_M"]), 0)
+        self.assertIn("is now Q3_K_M", out.getvalue())
+
+
+# THE RUNNER GOES LAST: a unittest.main() above test classes makes python3 test_gnoc_engine.py
+# (and gnoc-qaqc.py, which runs each file as a script) collect only the classes defined before it.
+if __name__ == "__main__":
+    unittest.main()
+
+
+LIST_DEVICES = r"""#!/bin/sh
+echo "load_backend: loaded Vulkan backend"
+echo "Available devices:"
+echo "  Vulkan0: AMD Radeon RX 7700S (RADV NAVI33) (8176 MiB, 7443 MiB free)"
+echo "  Vulkan1: AMD Radeon 680M (RADV REMBRANDT) (16176 MiB, 16147 MiB free)"
+echo "  Vulkan2: NVIDIA GeForce RTX 3060 (12288 MiB, 11000 MiB free)"
+echo "  Vulkan3: llvmpipe (LLVM 19.1.7, 256 bits) (31000 MiB, 31000 MiB free)"
+"""
+
+
+def gguf_with(kv):
+    """A GGUF header with these u32 (int) and string metadata values."""
+    def s(x):
+        b = x.encode()
+        return struct.pack("<Q", len(b)) + b
+    out = b"GGUF" + struct.pack("<IQQ", 3, 0, len(kv))
+    for k, v in kv.items():
+        out += s(k) + (struct.pack("<I", 8) + s(v) if isinstance(v, str) else struct.pack("<II", 4, v))
+    return out
+
+
+@unittest.skipIf(os.name == "nt", "the stand-in llama-server is a #! script")
+class EngineQaqc20261219(ApiCase):
+    """The engine QAQC of 2026-12-19: GPU memory on every OS, the KV cache, long embeddings, cut-off downloads, the
+    shared engine's key and web pages, images to a text model, and an unload asked for mid-answer."""
+
+    # --- GPU memory from llama.cpp's own device list
+    def lister(self, body=LIST_DEVICES):
+        p = os.path.join(self.tmp, "list-devices")
+        with open(p, "w") as f:
+            f.write(body)
+        os.chmod(p, 0o755)
+        return p
+
+    def test_the_device_list_gives_discrete_gpus_only(self):
+        exe = self.lister()
+        got = E.gpu_devices(exe)
+        self.assertEqual([(d[0], d[2], d[3]) for d in got], [("Vulkan0", 8176, 7443), ("Vulkan2", 12288, 11000)])
+        with mock.patch.dict(os.environ, {"GNOC_ENGINE_ARGS": "--device Vulkan0 -ctk q8_0"}):
+            self.assertEqual([d[0] for d in E.gpu_devices(exe)], ["Vulkan0"])
+        with mock.patch.dict(os.environ, {"GNOC_ENGINE_ARGS": "--device none"}):
+            self.assertEqual(E.gpu_devices(exe), [])
+        self.assertIsNone(E.gpu_devices(self.lister("#!/bin/sh\nexit 3\n")))     # cannot be told
+
+    def test_integrated_gpus_are_told_from_cards(self):
+        for name in ("AMD Radeon 680M (RADV REMBRANDT)", "AMD Radeon(TM) Graphics", "AMD Radeon 8060S Graphics",
+                     "Intel(R) UHD Graphics 620", "Intel(R) Iris(R) Xe Graphics", "Intel(R) Arc(TM) Graphics",
+                     "Intel(R) Graphics (RPL-P)", "llvmpipe (LLVM 19.1.7, 256 bits)"):
+            self.assertTrue(E.integrated_gpu(name), name)
+        for name in ("AMD Radeon RX 7700S (RADV NAVI33)", "Intel(R) Arc(TM) A770 Graphics", "Intel(R) Arc(TM) B580 "
+                     "Graphics", "NVIDIA GeForce RTX 4090", "AMD Radeon RX 9070 XT", "AMD Radeon Pro W7900"):
+            self.assertFalse(E.integrated_gpu(name), name)
+
+    def test_with_no_nvidia_smi_or_amdgpu_files_the_memory_comes_from_the_device_list(self):
+        exe = self.lister()
+        E._GPU_LISTED.clear()
+        self.addCleanup(E._GPU_LISTED.clear)
+        with mock.patch.object(E.shutil, "which", return_value=None), \
+                mock.patch.object(E.os, "listdir", side_effect=OSError), \
+                mock.patch.object(E, "server_path", return_value=exe), mock.patch.object(E.sys, "platform", "win32"):
+            self.assertEqual(E.gpu(), ("", (8176 + 12288) << 20))       # the kind stays '': build choices unchanged
+            self.assertEqual(E.free_vram_mib(), 7443 + 11000)
+            self.assertTrue(E.gpu_memory_known())
+
+    # --- the KV cache
+    def test_the_kv_cache_is_sized_from_the_header(self):
+        def man(**kv):
+            rel = os.path.join("blobs", "sha256-kv")
+            with open(E.blob_path(rel), "wb") as f:
+                f.write(gguf_with(dict({"general.architecture": "qwen3"}, **{"qwen3." + k: v for k, v in kv.items()})))
+            return {"model": rel}
+        os.makedirs(E.BLOBS, exist_ok=True)
+        q8b = man(block_count=36, **{"attention.head_count": 32, "attention.head_count_kv": 8,
+                                     "attention.key_length": 128, "attention.value_length": 128})
+        self.assertEqual(E.kv_cache_bytes(q8b, 32768), 36 * 8 * 256 * 2 * 32768)    # 4.5 GiB, as llama.cpp logged
+        hybrid = man(block_count=40, full_attention_interval=4, **{"attention.head_count": 16,
+                                                                   "attention.head_count_kv": 2,
+                                                                   "attention.key_length": 256})
+        self.assertEqual(E.kv_cache_bytes(hybrid, 1000), 10 * 2 * 512 * 2 * 1000)
+        self.assertEqual(E.kv_cache_bytes({"model": "blobs/none"}, 32768), 0)
+
+    def test_a_model_that_fits_but_not_with_its_cache_gets_the_q8_cache(self):
+        """qwen3 8B (5.0 GB) on an RX 7700S with 7.4 GB free: 25 of 37 layers on the GPU at 19 tokens/s with the
+        f16 cache, 33 of 37 at 29 with q8_0 (llama.cpp b13521)."""
+        G = 1 << 30
+        with mock.patch.object(E, "server_supports", return_value=True):
+            self.assertEqual(E.overflow_args("x", 5 * G, int(7.4 * G), kv_bytes=int(4.5 * G))[-4:],
+                             ["-ctk", "q8_0", "-ctv", "q8_0"])
+            self.assertEqual(E.overflow_args("x", 5 * G, int(7.4 * G), kv_bytes=G // 2), [])
+            self.assertEqual(E.overflow_args("x", 5 * G, int(7.4 * G), mode="f16", kv_bytes=5 * G), [])
+
+    # --- embeddings longer than one batch
+    def test_a_long_embedding_input_is_cut_to_fit_and_truncate_false_says_so(self):
+        E.pull(self.gguf("emb.gguf", arch="nomic-bert", template="", pooling=1), name="emb")
+        with mock.patch.object(E, "EMBED_BATCH", 600):
+            long = " ".join(["word"] * 700)
+            st, rows = self.call("/api/embed", {"model": "emb", "input": ["short one", long]})
+            self.assertEqual(st, 200, rows)
+            argv = self.sent()[-1]["argv"]
+            self.assertEqual(argv[argv.index("-ub") + 1], "600")
+            sent = self.sent()[-1]["body"]["input"]
+            self.assertEqual((sent[0], len(sent[1].split())), ("short one", 592))
+            st, rows = self.call("/api/embed", {"model": "emb", "input": long, "truncate": False})
+            self.assertEqual(st, 400)
+            self.assertIn("in smaller pieces", rows[0]["error"])
+
+    # --- a download cut off before the length the server announced
+    def test_a_cut_off_download_from_a_plain_link_is_not_stored(self):
+        import http.server
+        import socketserver
+
+        class Short(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "4096")
+                self.end_headers()
+                self.wfile.write(b"GGUF" + b"x" * 596)
+                self.close_connection = True
+
+        srv = socketserver.TCPServer(("127.0.0.1", 0), Short)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        dest = os.path.join(self.tmp, "cut.gguf")
+        with mock.patch.object(E.time, "sleep"), self.assertRaises(E.EngineError) as c:
+            E.fetch(f"http://127.0.0.1:{srv.server_address[1]}/m.gguf", dest)
+        self.assertIn("of 4096 bytes", str(c.exception))
+        self.assertFalse(os.path.exists(dest))
+
+    # --- the shared engine
+    def keyed(self, ip, start_key="", sent=""):
+        h = E.Handler.__new__(E.Handler)
+        h.server = types.SimpleNamespace(start_key=start_key)
+        h.client_address = (ip, 5000)
+        h.headers = {"Authorization": f"Bearer {sent}"} if sent else {}
+        return h._keyed()
+
+    def test_the_key_it_started_with_stays_required_when_share_json_goes(self):
+        self.assertFalse(self.keyed("192.168.1.9", start_key="k1"))
+        self.assertTrue(self.keyed("192.168.1.9", start_key="k1", sent="k1"))
+        self.assertFalse(self.keyed("192.168.1.9", start_key="k1", sent="k2"))
+        self.assertTrue(self.keyed("127.0.0.1", start_key="k1"))
+        self.assertTrue(self.keyed("192.168.1.9"))      # never shared: as before
+
+    def test_a_web_page_cannot_send_a_simple_request_that_changes_anything(self):
+        page = {"Origin": "http://localhost:3000"}
+        st, rows = self.call("/api/show", {"model": "base"}, headers=dict(page, **{"Content-Type": "text/plain"}))
+        self.assertEqual((st, rows[0]["error"]), (403, "a request from a web page must be application/json"))
+        self.assertEqual(self.call("/api/show", {"model": "base"}, headers=page)[0], 200)
+        self.assertEqual(self.call("/api/show", {"model": "base"}, headers={"Content-Type": "text/plain"})[0], 200)
+
+    def test_a_bad_content_length_is_refused_not_waited_on(self):
+        import socket
+        host, port = self.at.rsplit(":", 1)
+        with socket.create_connection((host, int(port)), timeout=10) as so:
+            so.sendall(b"POST /api/show HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: -1\r\n\r\n")
+            self.assertIn(b" 400 ", so.recv(4096).split(b"\r\n")[0] + b" ")
+
+    def test_a_forced_update_obeys_updates_off(self):
+        with mock.patch.dict(os.environ, {"GNOC_NO_UPDATE_CHECK": "1"}):
+            st, rows = self.call("/api/gnoc/update", {})
+        self.assertEqual(st, 403)
+        self.assertIn("updates are off", rows[0]["error"])
+
+    def test_the_cli_dials_this_computer_for_an_engine_on_every_address(self):
+        self.assertEqual(E._dial("0.0.0.0:11434"), "127.0.0.1:11434")
+        self.assertEqual(E._dial("[::]:11434"), "127.0.0.1:11434")
+        self.assertEqual(E._dial("192.168.1.5:11434"), "192.168.1.5:11434")
+
+    # --- an unload asked for while the model answers
+    def test_an_unload_during_an_answer_happens_when_it_ends(self):
+        r = E.POOL.take("base")
+        E.POOL.unload("base")
+        self.assertTrue(r.alive())                          # in use: not cut off
+        E.POOL.give(r)                                      # keep_alive defaults to 5 minutes: the unload still wins
+        self.assertEqual(E.POOL.ps(), [])
+        E.POOL.settle()
+        self.assertFalse(r.alive())
+
+
+@unittest.skipIf(os.name == "nt", "the stand-in llama-server is a #! script")
+class EngineGapsClosed20261219(ApiCase):
+    """The rest of the engine QAQC of 2026-12-19: downloads, the quantizer, llama.cpp builds, the API's missing
+    Ollama fields, and the server and command line."""
+
+    # --- downloads and the store
+    def test_mxfp4_and_ternary_quants_are_read_from_names_and_headers(self):
+        for name, q in (("gpt-oss-20b-MXFP4.gguf", "MXFP4"), ("m-MXFP4_MOE-00001-of-00002.gguf", "MXFP4_MOE"),
+                        ("bitnet-TQ2_0.gguf", "TQ2_0"), ("x-TQ1_0.gguf", "TQ1_0")):
+            self.assertEqual(E.QUANT_RE.search(name).group(1).upper(), q)
+        self.assertEqual((E._FILE_TYPES[36], E._FILE_TYPES[37], E._FILE_TYPES[38]), ("TQ1_0", "TQ2_0", "MXFP4_MOE"))
+
+    def test_an_8x7b_size_label_counts_every_expert(self):
+        man = {"info": {"parameter_size": "8x7B"}, "files": {}}
+        with mock.patch.object(E, "_weights_bytes", return_value=int(28e9)):
+            self.assertAlmostEqual(E._source_bpw(man), 28e9 * 8 / 56e9)
+
+    def test_a_hugging_face_file_link_is_a_source_that_can_be_pulled_again(self):
+        self.assertEqual(E.parse_hf("hf.co/o/r/sub/m-Q4_K_M.gguf"), ("o/r", None, "sub/m-Q4_K_M.gguf"))
+        self.assertEqual(E.hf_revision("https://huggingface.co/o/r/resolve/v1.2/m.gguf"), "v1.2")
+        self.assertEqual(E.hf_revision("hf.co/o/r:Q4_K_M"), "main")
+        rows = [("Q4_K_M", 10, "m-Q4_K_M.gguf", "a" * 64, ["m-Q4_K_M.gguf"])]
+        seen = {}
+
+        def files(repo, helpers=None, rev="main"):
+            seen["rev"] = rev
+            return rows, None
+
+        def blob(url, size, sha, progress, label, key=None):
+            seen["url"] = url
+            return "blobs/sha256-" + "a" * 64, "a" * 64
+        with mock.patch.object(E, "hf_files", files), mock.patch.object(E, "_fetch_blob", blob):
+            got = E._pull_hf("https://huggingface.co/o/r/resolve/v1.2/m-Q4_K_M.gguf", None)
+        self.assertEqual(seen["rev"], "v1.2")
+        self.assertIn("/resolve/v1.2/", seen["url"])
+        self.assertEqual(E.parse_hf(got.source)[0::2], ("o/r", "m-Q4_K_M.gguf"))     # repair can read it back
+        self.assertEqual(E.hf_revision(got.source), "v1.2")
+        with mock.patch.object(E, "hf_files", files), mock.patch.object(E, "_fetch_blob", blob):
+            got = E._pull_hf("hf.co/o/r/m-Q4_K_M.gguf", None)
+        self.assertEqual(got.source, "hf.co/o/r/m-Q4_K_M.gguf")       # the name it always had
+        self.assertEqual(E.parse_hf(got.source), ("o/r", None, "m-Q4_K_M.gguf"))
+
+    def test_a_listing_in_pages_is_read_to_its_end(self):
+        pages = {"https://h/api?x=1": ([{"path": "a"}], '<https://h/api?cursor=2>; rel="next"'),
+                 "https://h/api?cursor=2": ([{"path": "b"}], "")}
+
+        class R(io.BytesIO):
+            def __init__(self, url):
+                body, link = pages[url]
+                super().__init__(json.dumps(body).encode())
+                self.headers = {"Link": link}
+        with mock.patch.object(E, "_open", lambda url, extra=None, timeout=30: R(url)):
+            self.assertEqual(E._json("https://h/api?x=1", pages=True), [{"path": "a"}, {"path": "b"}])
+
+    def test_a_full_disk_stops_the_download_at_once(self):
+        calls = []
+
+        def full(*a, **k):
+            calls.append(1)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch.object(E, "_open", full), mock.patch.object(E.time, "sleep"):
+            with self.assertRaises(E.EngineError) as e:
+                E.fetch("https://x/m.gguf", os.path.join(self.tmp, "d", "m.gguf"))
+        self.assertEqual((e.exception.status, len(calls)), (507, 1))
+        self.assertIn("disk is full", str(e.exception))
+
+    def test_a_busy_server_is_asked_again_after_the_time_it_names(self):
+        data = b"GGUF" + b"x" * 60
+        tries, waits = [], []
+
+        class R(io.BytesIO):
+            status = 200
+            headers = {"Content-Length": str(len(data))}
+
+        def opener(url, extra=None, timeout=60):
+            tries.append(1)
+            if len(tries) == 1:
+                raise urllib.error.HTTPError(url, 429, "busy", {"Retry-After": "7"}, io.BytesIO(b""))
+            return R(data)
+        with mock.patch.object(E, "_open", opener), mock.patch.object(E.time, "sleep", waits.append):
+            E.fetch("https://x/m.gguf", os.path.join(self.tmp, "d", "m.gguf"))
+        self.assertEqual((len(tries), waits[0]), (2, 7.0))
+
+    def test_a_second_file_with_the_same_name_gets_a_name_of_its_own(self):
+        a, b = os.path.join(self.tmp, "a"), os.path.join(self.tmp, "b")
+        os.makedirs(a)
+        os.makedirs(b)
+        for d in (a, b):
+            with open(os.path.join(d, "model.gguf"), "wb") as f:
+                f.write(gguf_bytes())
+        first = E.pull(os.path.join(a, "model.gguf"))
+        second = E.pull(os.path.join(b, "model.gguf"))
+        self.assertEqual((first["name"], second["name"]), ("model", "model-2"))
+        self.assertEqual(E.pull(os.path.join(a, "model.gguf"))["name"], "model")   # the same file again
+        with mock.patch.object(E, "_default_name", return_value="qwen3:8b"):
+            E.pull(os.path.join(a, "model.gguf"))
+            self.assertEqual(E.pull(os.path.join(b, "model.gguf"))["name"], "qwen3-2:8b")
+
+    def test_a_split_set_with_a_part_missing_is_refused(self):
+        d = os.path.join(self.tmp, "split")
+        os.makedirs(d)
+        with open(os.path.join(d, "m-00001-of-00003.gguf"), "wb") as f:
+            f.write(gguf_bytes())
+        with open(os.path.join(d, "m-00003-of-00003.gguf"), "wb") as f:
+            f.write(b"x")
+        with self.assertRaises(E.EngineError) as e:
+            E.pull(os.path.join(d, "m-00001-of-00003.gguf"))
+        self.assertEqual(e.exception.status, 400)
+        self.assertIn("m-00002-of-00003.gguf", str(e.exception))
+
+    def test_a_community_name_hugging_face_does_not_have_comes_from_the_ollama_registry(self):
+        def hf(src, progress):
+            raise E.EngineError("huggingface.co answered 404 for /api/models/huihui_ai/x", 404)
+        got = E.Pulled("huihui_ai/x:7b", "blobs/sha256-" + "b" * 64, None, {}, "b" * 64)
+        with mock.patch.object(E, "_pull_hf", hf), mock.patch.object(E, "_pull_registry", return_value=got) as reg:
+            self.assertIs(E._pull_source("huihui_ai/x:7b", None, True), got)
+        reg.assert_called_once()
+
+    def test_a_manifest_write_waits_out_a_moment_of_windows_locking(self):
+        real = os.replace
+        n = []
+
+        def flaky(a, b):
+            n.append(1)
+            if len(n) == 1:
+                raise PermissionError("in use")
+            return real(a, b)
+        with mock.patch.object(E.os, "replace", flaky), mock.patch.object(E.time, "sleep"):
+            E._write_json(os.path.join(self.tmp, "w", "x.json"), {"a": 1})
+        with open(os.path.join(self.tmp, "w", "x.json")) as f:
+            self.assertEqual(json.load(f), {"a": 1})
+
+    def test_a_pull_asked_from_another_computer_cannot_reach_this_one(self):
+        with self.assertRaises(E.EngineError) as e:
+            E.pull("http://127.0.0.1:9/m.gguf", local_ok=False)
+        self.assertEqual(e.exception.status, 403)
+        self.assertFalse(getattr(E._NET, "public_only", False))     # the guard ends with the pull
+
+    # --- the quantizer
+    def test_one_copy_at_a_time_per_model_and_a_cancel_with_nothing_running(self):
+        man = E.need("base")
+        E._QUANT_BUSY.add(man["model"])
+        self.addCleanup(E._QUANT_BUSY.discard, man["model"])
+        with self.assertRaises(E.EngineError) as e:
+            E.quantize("base", "Q4_K_M")
+        self.assertEqual(e.exception.status, 409)
+        E._QUANT_BUSY.discard(man["model"])
+        self.assertFalse(E.cancel_quantize("base"))
+
+    def test_background_copies_wait_their_turn_and_then_run(self):
+        ran, gate = [], threading.Event()
+
+        def q(name, target, progress):
+            ran.append(name)
+            if len(ran) == 1:
+                gate.wait(5)
+            return {"quantized": {"to": "Q4_K_M"}}
+        self.addCleanup(E.QUANT_JOBS.clear)
+        self.addCleanup(E._QUANT_QUEUE.clear)
+        with mock.patch.object(E, "quantize", q):
+            first = E.quantize_in_background("base", "Q4_K_M", 1)
+            second = E.quantize_in_background("other", "Q4_K_M", 1)
+            self.assertTrue(second.get("queued"))
+            self.assertTrue(any(j.get("queued") for j in E.ps().get("quantizing") or []))
+            gate.set()
+            for _ in range(100):
+                if len(ran) == 2 and E.QUANT_JOBS.get("other", {}).get("finished"):
+                    break
+                time.sleep(0.05)
+        self.assertEqual(ran, ["base", "other"])
+        self.assertFalse(first.get("queued"))
+
+    def test_a_failed_background_copy_is_tried_again_later(self):
+        self.addCleanup(E.QUANT_JOBS.clear)
+        E.QUANT_JOBS["base"] = {"name": "base", "target": "Q4_K_M", "error": "disk full",
+                                       "finished": time.time() - E.QUANT_RETRY_S - 1, "done": 0, "total": 0}
+        with mock.patch.object(E, "AUTO_QUANT", True), mock.patch.object(E, "quantizer_path", return_value="q"), \
+                mock.patch.object(E, "plan_quant", return_value=("Q4_K_M", 1 << 30, "")), \
+                mock.patch.object(E, "quantize_in_background", return_value={"name": "base"}) as bg:
+            E.auto_quant_note(E.need("base"))
+        bg.assert_called_once()
+
+    def test_half_made_copies_an_old_engine_left_are_swept(self):
+        os.makedirs(E.BLOBS, exist_ok=True)
+        old, new = os.path.join(E.BLOBS, "quant-aa.gguf.part"), os.path.join(E.BLOBS, "quant-bb.gguf.part")
+        for p in (old, new):
+            open(p, "w").close()
+        os.utime(old, (time.time() - 3600, time.time() - 3600))
+        E.sweep_quant_parts()
+        self.assertEqual((os.path.exists(old), os.path.exists(new)), (False, True))
+
+    def test_a_file_windows_would_not_delete_is_not_said_to_be_freed(self):
+        rel = "blobs/sha256-" + "c" * 64
+        os.makedirs(E.BLOBS, exist_ok=True)
+        with open(E.blob_path(rel), "wb") as f:
+            f.write(b"x" * 100)
+        with mock.patch.object(E.os, "remove"):
+            self.assertEqual(E._drop_unused([rel]), 0)
+
+    # --- llama.cpp builds
+    def test_short_variant_names_are_real_build_names(self):
+        with mock.patch("platform.machine", return_value="x86_64"), mock.patch.object(E.os, "name", "posix"), \
+                mock.patch.object(E.sys, "platform", "linux"):
+            self.assertEqual((E._variant_alias("cpu"), E._variant_alias("vulkan")), ("ubuntu-x64", "ubuntu-vulkan-x64"))
+        with mock.patch("platform.machine", return_value="AMD64"), mock.patch.object(E.os, "name", "nt"):
+            self.assertEqual((E._variant_alias("rocm"), E._variant_alias("cpu")), ("win-rocm-10.0-x64", "win-cpu-x64"))
+
+    def test_an_older_nvidia_card_on_windows_gets_a_build_it_can_run(self):
+        def pick(cc, drv, machine="AMD64", osname="nt"):
+            with mock.patch.object(E, "gpu", return_value=("nvidia", 8 << 30)), \
+                    mock.patch.object(E, "_nvidia_caps", return_value=(cc, drv)), \
+                    mock.patch("platform.machine", return_value=machine), mock.patch.object(E.os, "name", osname), \
+                    mock.patch.object(E.sys, "platform", "win32" if osname == "nt" else "linux"), \
+                    mock.patch.object(E, "on_android", return_value=False):
+                return E.pick_variant()
+        self.assertEqual(pick(8.9, 581), E.WIN_CUDA_VARIANT)
+        self.assertEqual(pick(6.1, 560), "win-cuda-12.4-x64")
+        self.assertEqual(pick(3.5, 470), "win-vulkan-x64")
+        self.assertEqual(pick(None, None), E.WIN_CUDA_VARIANT)
+        self.assertEqual(pick(9.0, 580, "aarch64", "posix"), "ubuntu-cuda-13.5-arm64")
+
+    def test_a_build_that_does_not_start_never_replaces_the_one_in_use(self):
+        rel = {"tag_name": "b2", "assets": [{"name": "llama-b2-bin-ubuntu-x64.tar.gz", "browser_download_url": "u",
+                                             "size": 1}]}
+
+        def fetch(url, arc, size, sha, progress, label):
+            os.makedirs(os.path.dirname(arc), exist_ok=True)
+            open(arc, "w").close()
+
+        def unpack(arc, dest, label):
+            os.makedirs(dest, exist_ok=True)
+            open(os.path.join(dest, "llama-server"), "w").close()
+        E._write_json(os.path.join(E.HOME, "current.json"), {"server": "/old/llama-server", "tag": "b1"})
+        with mock.patch.object(E, "_releases", return_value=[rel]), mock.patch.object(E, "fetch", side_effect=fetch), \
+                mock.patch.object(E, "_unpack", side_effect=unpack), mock.patch.object(E, "_exe",
+                                                                                     return_value="llama-server"), \
+                mock.patch.object(E, "_runs", lambda exe, why=False: "libvulkan.so.1: cannot open" if why else False):
+            with self.assertRaises(E.EngineError) as e:
+                E.install("ubuntu-x64")
+        self.assertIn("does not start", str(e.exception))
+        self.assertEqual(E.build_info()["tag"], "b1")
+        self.assertFalse(any(d.endswith(".new") for d in os.listdir(os.path.join(E.HOME, "llama.cpp"))))
+
+    def test_an_intel_mac_is_told_where_to_get_llama_cpp(self):
+        with mock.patch.object(E, "_releases", return_value=[{"tag_name": "b2", "assets": []}]):
+            with self.assertRaises(E.EngineError) as e:
+                E.install("macos-x64")
+        self.assertIn("brew install llama.cpp", str(e.exception))
+
+    # --- runners and the API
+    def test_sampling_options_reach_llama_server_and_num_gpu_reloads_with_it(self):
+        self.chat(options={"typical_p": 0.9, "mirostat": 2, "mirostat_tau": 4.0, "num_keep": 5})
+        body = self.sent()[-1]["body"]
+        self.assertEqual((body["typical_p"], body["mirostat"], body["mirostat_tau"], body["n_keep"]), (0.9, 2, 4.0, 5))
+        self.chat(options={"num_gpu": 0, "num_thread": 3})
+        argv = self.sent()[-1]["argv"]
+        self.assertEqual((argv[argv.index("-ngl") + 1], argv[argv.index("-t") + 1]), ("0", "3"))
+
+    def test_only_the_request_that_loaded_the_model_reports_the_load_time(self):
+        _st, rows = self.chat(stream=False)
+        _st, again = self.chat(stream=False)
+        self.assertEqual(again[0]["load_duration"], 0)
+        self.assertGreaterEqual(rows[0]["load_duration"], 0)
+
+    def test_the_models_own_thinking_goes_back_to_it(self):
+        self.chat(messages=[{"role": "user", "content": "hi"},
+                            {"role": "assistant", "content": "x", "thinking": "I considered y"},
+                            {"role": "user", "content": "and?"}])
+        self.assertEqual(self.sent()[-1]["body"]["messages"][1]["reasoning_content"], "I considered y")
+
+    def test_logprobs_are_returned_as_ollama_returns_them(self):
+        _st, rows = self.chat(stream=False, logprobs=True, top_logprobs=3)
+        self.assertEqual(self.sent()[-1]["body"]["top_logprobs"], 3)
+        self.assertEqual([(t["token"], t["logprob"]) for t in rows[0]["logprobs"]], [("hel", -0.5), ("lo", -0.5)])
+
+    def test_generate_raw_and_suffix_use_llama_servers_own_endpoints(self):
+        _st, rows = self.call("/api/generate", {"model": "base", "prompt": "<raw>", "raw": True, "stream": False})
+        sent = self.sent()[-1]
+        self.assertEqual((sent["path"], sent["body"]["prompt"]), ("/completion", "<raw>"))
+        self.assertEqual((rows[0]["response"], rows[0]["done_reason"]), ("filled", "length"))
+        self.assertEqual(rows[0]["context"][-2:], [100, 101])
+        _st, rows = self.call("/api/generate", {"model": "base", "prompt": "def f(", "suffix": "):", "stream": False})
+        sent = self.sent()[-1]
+        self.assertEqual((sent["path"], sent["body"]["input_prefix"], sent["body"]["input_suffix"]),
+                         ("/infill", "def f(", "):"))
+        self.assertEqual(rows[0]["response"], "filled")
+
+    def test_generate_returns_a_context_and_goes_on_from_one(self):
+        _st, rows = self.call("/api/generate", {"model": "base", "prompt": "hi there", "stream": False})
+        ctx = rows[0]["context"]
+        self.assertTrue(ctx and all(isinstance(t, int) for t in ctx))
+        self.call("/api/generate", {"model": "base", "prompt": "more", "context": ctx, "stream": False})
+        sent = [x for x in self.sent() if x["path"] == "/completion"][-1]
+        self.assertEqual(sent["body"]["prompt"][:len(ctx)], ctx)
+        self.assertEqual(sent["body"]["prompt"][-1], "U:more\nA:")    # the template's BOS is not repeated
+
+    def test_a_chunked_request_body_is_read(self):
+        c = http.client.HTTPConnection(self.at, timeout=30)
+        body = json.dumps({"model": "base", "messages": [{"role": "user", "content": "hi"}], "stream": False}).encode()
+        c.putrequest("POST", "/api/chat")
+        c.putheader("Content-Type", "application/json")
+        c.putheader("Transfer-Encoding", "chunked")
+        c.endheaders()
+        for part in (body[:10], body[10:]):
+            c.send(b"%x\r\n%s\r\n" % (len(part), part))
+        c.send(b"0\r\n\r\n")
+        r = c.getresponse()
+        self.assertEqual((r.status, json.loads(r.read())["message"]["content"]), (200, "hello"))
+        c.close()
+
+    def test_version_is_a_plain_version_number(self):
+        _st, rows = self.call("/api/version")
+        self.assertEqual((rows[0]["version"], rows[0]["engine"]), (E.VERSION, "gnoc"))
+        self.assertRegex(rows[0]["version"], r"^\d+\.\d+\.\d+$")
+
+    def test_show_gives_the_template_and_ollamas_parameter_lines(self):
+        _st, rows = self.call("/api/show", {"model": "base"})
+        self.assertIn("enable_thinking", rows[0]["template"])
+        self.assertIn("num_ctx", rows[0]["parameters"])
+        self.assertIn("PARAMETER num_ctx 8192", rows[0]["modelfile"])
+
+    def test_v1_answers_name_the_model_not_its_file(self):
+        req = urllib.request.Request(f"http://{self.at}/v1/chat/completions", json.dumps(
+            {"model": "base", "messages": [{"role": "user", "content": "hi"}]}).encode(),
+            {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            self.assertEqual(json.loads(r.read())["model"], "base:latest")
+
+    def test_cut_off_tool_arguments_are_closed_in_order(self):
+        self.assertEqual(E.repair_json_args('{"a": [1, {"b": 2'), {"a": [1, {"b": 2}]})
+        self.assertEqual(E.repair_json_args('{"a": 1,}'), {"a": 1})
+        self.assertEqual(E.repair_json_args('{"cmd": "ls -l'), {"cmd": "ls -l"})
+
+    def test_an_unstreamed_answer_stops_when_the_caller_hangs_up(self):
+        closed = []
+
+        def chunks():
+            try:
+                for i in range(1000):
+                    yield {"message": {"content": str(i)}}
+                    time.sleep(0.002)
+            finally:
+                closed.append(1)
+        h = E.Handler.__new__(E.Handler)
+        h._gone = lambda: True
+        with self.assertRaises(E.Cancelled):
+            list(h._watched(chunks()))
+        self.assertEqual(closed, [1])      # llama-server's connection is closed with it
+
+    def test_each_engine_port_has_its_own_runners_and_pid_file(self):
+        self.assertTrue(E.runners_dir(11434).endswith(os.sep + "runners"))
+        self.assertTrue(E.runners_dir(11435).endswith(os.sep + "runners-11435"))
+        self.assertEqual(E.pidfile(11434), E.PIDFILE)
+        self.assertTrue(E.pidfile(11435).endswith("engine-11435.pid"))
+
+    def test_with_free_gpu_memory_unknown_the_chat_models_stay(self):
+        self.chat()
+        with mock.patch.object(E, "free_vram_mib", return_value=None), \
+                mock.patch.object(E, "gpu", return_value=("", 0)):
+            self.assertEqual(E._free_gpu(2048), (None, False))
+        self.assertEqual(len(E.POOL.ps()), 1)
+
+    # --- the server and the command line
+    def handler(self, host, bound="0.0.0.0", auth=""):
+        h = E.Handler.__new__(E.Handler)
+        h.headers = {"Host": host, **({"Authorization": auth} if auth else {})}
+        h.server = types.SimpleNamespace(server_address=(bound, 11434), start_key="k1")
+        return h
+
+    def test_a_shared_engine_answers_only_to_its_own_names_or_the_key(self):
+        self.assertTrue(self.handler("192.168.1.20:11434")._allowed())
+        self.assertTrue(self.handler("[fe80::1]:11434")._allowed())
+        self.assertTrue(self.handler(socket.gethostname() + ":11434")._allowed())
+        self.assertFalse(self.handler("rebind.example.com:11434")._allowed())
+        self.assertTrue(self.handler("proxy.example.com", auth="Bearer k1")._allowed())
+        self.assertFalse(self.handler("rebind.example.com", bound="127.0.0.1")._allowed())
+
+    def test_one_other_computer_cannot_hold_every_connection(self):
+        srv = E._Server(("127.0.0.1", 0), E.Handler)
+        self.addCleanup(srv.server_close)
+        srv._conns["10.0.0.5"] = srv.PER_HOST
+        with mock.patch.object(srv, "shutdown_request") as shut, mock.patch.object(
+                E.ThreadingHTTPServer, "process_request") as go:
+            srv.process_request(object(), ("10.0.0.5", 5000))
+            srv.process_request(object(), ("127.0.0.1", 5000))
+        self.assertEqual((shut.call_count, go.call_count), (1, 1))
+
+    def test_stop_says_when_the_engine_was_not_running_and_errors_end_with_a_message(self):
+        with mock.patch.object(E, "running", return_value=None):
+            self.assertIsNone(E.stop())
+        err = io.StringIO()
+        with mock.patch.dict(E.COMMANDS, {"x": (lambda r, o: (_ for _ in ()).throw(
+                urllib.error.URLError("refused")), False)}), mock.patch.object(E.sys, "stderr", err):
+            self.assertEqual(E.main(["x"]), 1)
+        self.assertIn("refused", err.getvalue())
+
+
+class DamagedIsNotTooNew20261219(Store):
+    def runner(self, log):
+        r = types.SimpleNamespace(name="m", man={"name": "m", "model": "blobs/x"}, text_only=lambda: False)
+
+        def start():
+            raise E.EngineError("llama-server exited", 500)
+        r.start, r.failure = start, lambda: E.load_failure(log)
+        r.failure_text, r._log_end = (lambda: log), (lambda: "")
+        return r
+
+    def test_a_missing_tensor_in_a_damaged_file_asks_for_a_repair_not_a_newer_llama_cpp(self):
+        log = "llama_model_load: error loading model: missing tensor 'blk.30.attn_q.weight'"
+        with mock.patch.object(E, "_problems", return_value=[("", "1 of the 2 parts of its model file are missing")]), \
+                mock.patch.object(E, "update_for_new_model") as upd:
+            with self.assertRaises(E.EngineError) as e:
+                E.Pool._start(lambda: self.runner(log))
+        self.assertEqual(e.exception.status, 410)
+        self.assertIn("gnoc engine repair m", str(e.exception))
+        upd.assert_not_called()
+
+    def test_a_missing_tensor_in_a_whole_file_still_tries_a_newer_llama_cpp(self):
+        log = "llama_model_load: error loading model: missing tensor 'blk.0.ssm_a'"
+        with mock.patch.object(E, "_problems", return_value=[]), \
+                mock.patch.object(E, "update_for_new_model", return_value=False) as upd:
+            with self.assertRaises(E.EngineError):
+                E.Pool._start(lambda: self.runner(log))
+        upd.assert_called_once()

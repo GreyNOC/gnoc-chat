@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 
 WS_ROOT = (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-# Third-party platforms that appear in SCOPE.txt only so source code can be fetched (e.g. program-80 "Hosts
+# Third-party platforms that appear in SCOPE.txt only so source code can be fetched (e.g. program-83 "Hosts
 # needed to review them: github.com"). They are never the program's asset; no unattended caller may
 # sweep them. Moved here from scripts/auto-hunt.py (2026-10-21) so every gate shares one copy.
 THIRD_PARTY = re.compile(r"(^|\.)(github\.com|githubusercontent\.com|githubassets\.com|gitlab\.com|bitbucket\.org|"
@@ -45,7 +45,7 @@ _OOS_RE = re.compile(
 )
 _HOST_IN_LINE_RE = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?\.[a-z]{2,}", re.IGNORECASE)
 # a FILE NAME is not a host: the standard divider "# === OUT OF SCOPE (non-host asset types below; see PROGRAM.md) ==="
-# read as an inline note naming a host, and every row after it was parsed as IN scope (QAQC r2: program-62, vandelay)
+# read as an inline note naming a host, and every row after it was parsed as IN scope (QAQC r2: program-65, vandelay)
 _FILE_NAME_RE = re.compile(r"\b[\w.-]+\.(md|txt|json|ya?ml|csv|pdf|html?|png|jpe?g|log|sh|py)\b", re.IGNORECASE)
 
 
@@ -59,6 +59,47 @@ def _strip_decor(s: str) -> str:
     s = re.sub(r"^[-=\s]+", "", s)
     s = re.sub(r"^(?:[>*\[\s]|\*\*)+", "", s)   # > quote, * bullet, ** bold, [ heading ]
     return s
+
+
+# Typed asset rows (2026-12-18): these name a non-host asset and are read by parse_scope_assets() /
+# asset_in_scope(), never as a hostname. A CI/CD row like `APPLE_STORE_APP_ID com.foo.bar` used to
+# become the exact "host" "=com.foo.bar"; `SOURCE_CODE https://github.com/o/r` became "=github.com".
+# `OTHER` is deliberately NOT here: an OTHER-typed URL can legitimately be a host (gnoc_scope_import's
+# host_like() treats it as one), so it keeps the old host-token behaviour.
+_ASSET_ROW_TYPES = frozenset({
+    "BUCKET", "S3", "GCS", "AZURE_BLOB", "STORAGE", "OBJECT_STORAGE",
+    "CONTAINER", "IMAGE", "DOCKER_IMAGE", "OCI_IMAGE",
+    "REPO", "REPOSITORY", "SOURCE_CODE",
+    "APP", "APPLE_STORE_APP_ID", "GOOGLE_PLAY_APP_ID",
+    "CIDR", "ASSET",
+})
+
+
+def _iter_scope_rows(scope_file: str):
+    """(asset_type_or_empty, identifier, cleaned_line) for every row BEFORE the OOS divider.
+    The divider rule is the same one parse_scope uses; a comment/blank line is skipped."""
+    try:
+        with open(scope_file, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return
+    for raw in lines:
+        is_comment = bool(re.match(r"^\s*#", raw))
+        line = _strip_decor(raw)
+        if _OOS_RE.match(line):
+            if _names_a_host(line):
+                continue
+            break
+        if is_comment or not raw.strip():
+            continue
+        cleaned = re.sub(r"\s*#.*$", "", raw).strip()
+        if not cleaned:
+            continue
+        toks = re.split(r"\s+", cleaned)
+        if len(toks) > 1 and re.fullmatch(r"[A-Z][A-Z0-9_]*", toks[0]):
+            yield toks[0], toks[1], cleaned
+        else:
+            yield "", toks[0], cleaned
 
 
 def parse_scope(scope_file: str) -> list[str]:
@@ -95,6 +136,9 @@ def parse_scope(scope_file: str) -> list[str]:
         # correct for asset types the platforms add later.
         if len(toks) > 1 and re.fullmatch(r"[A-Z][A-Z0-9_]*", tok):
             atype, tok = tok, toks[1]
+            # Typed non-host assets are matched by asset_in_scope(), never as a hostname.
+            if atype in _ASSET_ROW_TYPES:
+                continue
             if "://" in tok or "/" in tok:      # a URL-form asset -> reduce to its host
                 tok = extract_host(tok) or tok
             # ASSET TYPE CARRIES THE SEMANTICS. Only WILDCARD authorises subdomains. A bare
@@ -197,10 +241,160 @@ def _ipv6(h: str) -> str:
     return ip.compressed if ip.version == 6 else ""
 
 
+def _assets_mod():
+    """gnoc_assets, from the same scripts/ tree (a standalone bbtools caller may not have it on sys.path)."""
+    try:
+        import gnoc_assets
+        return gnoc_assets
+    except ImportError:
+        pass
+    import os
+    import sys
+    parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if parent not in sys.path:
+        sys.path.insert(0, parent)
+    try:
+        import gnoc_assets
+        return gnoc_assets
+    except ImportError:
+        return None
+
+
+_ROW_TO_KIND = {
+    "BUCKET": "bucket", "S3": "bucket", "GCS": "bucket", "AZURE_BLOB": "bucket",
+    "STORAGE": "bucket", "OBJECT_STORAGE": "bucket",
+    "CONTAINER": "container", "IMAGE": "container", "DOCKER_IMAGE": "container", "OCI_IMAGE": "container",
+    "REPO": "repo", "REPOSITORY": "repo",
+    "APP": "app", "APPLE_STORE_APP_ID": "apple", "GOOGLE_PLAY_APP_ID": "android",
+    "CIDR": "cidr", "ASSET": "other",
+}
+
+
+def _asset_from_row(A, atype: str, ident: str):
+    """The asset a SCOPE.txt row names, or None. Typed rows are parsed by their own type; an untyped
+    or URL-typed row is parsed only if its identifier is a recognised bucket/repo/registry URL."""
+    ident = str(ident or "").strip()
+    if not ident:
+        return None
+    kind = _ROW_TO_KIND.get(atype)
+    if kind == "bucket":
+        a = A.from_any(ident, allow_bare=False)
+        if a is None and "://" not in ident and "/" not in ident:
+            a = A.parse_target("s3://" + ident, allow_bare=False)
+        return a if a and a.get("kind") == "bucket" else None
+    if kind == "container":
+        a = A.from_any(ident, allow_bare=False)
+        if a is None:
+            a = A.parse_target("docker:" + ident, allow_bare=False)
+        return a if a and a.get("kind") == "container" else None
+    if kind == "repo":
+        a = A.from_any(ident, allow_bare=False)
+        if a is None:
+            a = A.parse_target("repo:" + ident, allow_bare=False)
+        return a if a and a.get("kind") == "repo" else None
+    if kind == "app":
+        return A.parse_target("app:" + ident, allow_bare=False)
+    if kind == "apple":
+        return A.parse_target("ios:" + ident, allow_bare=False)
+    if kind == "android":
+        return A.parse_target("android:" + ident, allow_bare=False)
+    if kind == "cidr":
+        return A.parse_target("cidr:" + ident, allow_bare=False)
+    if kind == "other" or atype == "SOURCE_CODE":
+        a = A.from_any(ident, allow_bare=False)
+        if a is not None and a.get("kind") == "repo":
+            return a
+        return A.parse_target("asset:" + ident, allow_bare=False)
+    # URL / DOMAIN / WILDCARD / API / IP_ADDRESS / OTHER / no type: only a recognised asset URL counts
+    return A.from_any(ident, allow_bare=False)
+
+
+def parse_scope_assets(scope_file: str) -> list[dict]:
+    """Every non-host asset a SCOPE.txt declares before the OUT-OF-SCOPE divider, in file order.
+
+    Typed rows (`BUCKET s3://b`, `CONTAINER ghcr.io/o/a:tag`, `REPO host/o/r`, `APP id`,
+    `CIDR a.b.c.d/n`, `ASSET name`, and the platform's APPLE_STORE_APP_ID / GOOGLE_PLAY_APP_ID /
+    SOURCE_CODE) and URL rows that name a bucket/repo/registry API URL are included. A row that
+    floors as an internal/private address is left out: it can never authorise anything."""
+    A = _assets_mod()
+    if A is None:
+        return []
+    out, seen = [], set()
+    for atype, ident, _cleaned in _iter_scope_rows(scope_file):
+        try:
+            a = _asset_from_row(A, atype, ident)
+        except Exception:  # noqa: BLE001 - one malformed row never breaks the gate
+            a = None
+        if not a:
+            continue
+        if A.floor(a):
+            continue
+        key = A.key_identity(a)
+        if key and key not in seen:
+            seen.add(key)
+            out.append(a)
+    return out
+
+
+def asset_in_scope(query, scope_file: str) -> bool:
+    """True when a URL/spec/host is covered by an explicit non-host asset row (bucket, container image
+    repo, source repo, app, IP/CIDR, named asset) in scope_file. The third-party floor is intentionally
+    bypassed ONLY for an asset the scope names: one bucket row never opens another bucket."""
+    A = _assets_mod()
+    if A is None:
+        return False
+    for a in parse_scope_assets(scope_file):
+        try:
+            if A.matches(a, query):
+                return True
+        except Exception:  # noqa: BLE001 - a malformed query matches nothing
+            continue
+    return False
+
+
+def url_in_scope(url_or_host: str, scope_file: str) -> bool:
+    """The URL-aware public gate: hostname rows (host_in_scope) OR an explicit asset row."""
+    s = str(url_or_host or "").strip()
+    if not s:
+        return False
+    bare = s.strip("[]").rstrip(".").lower()
+    try:
+        ipaddress.ip_address(bare)          # a bare IPv6 literal: extract_host would cut it at the first ':'
+        h = bare
+    except ValueError:
+        # host:port, host?query and host#frag reach here too: comparing them raw matched no row, so a NOSCOPE
+        # host spelled payments.acme.test:443 passed program_allows (QAQC 2026-12-20)
+        h = extract_host(s) if any(c in s for c in ":/?#@") else bare
+    if h and host_in_scope(h, scope_file):
+        return True
+    return asset_in_scope(s, scope_file)
+
+
 def in_scope(host_or_url: str, scope_file: str) -> bool:
-    """Public entry: accepts a bare host OR a URL."""
-    h = host_or_url if ("://" not in host_or_url and "/" not in host_or_url) else extract_host(host_or_url)
-    return host_in_scope(h, scope_file)
+    """Public entry: accepts a bare host, a URL, or an asset spec."""
+    return url_in_scope(host_or_url, scope_file)
+
+
+
+def _inet_aton_part(part):
+    """One dot-separated part of an inet_aton spelling as an int, or None. Leading zeros are free (libc and curl
+    take 00000000000000000177 as octal 0177); only the significant digits are bounded, which also keeps a
+    huge string from reaching int(). The old 16-character cap made 00000000000000000177.0.0.1 a hostname."""
+    p = str(part or "").lower()
+    if p.startswith("0x"):
+        digits, base, ok = p[2:], 16, "0123456789abcdef"
+        if not digits:
+            return None
+    elif len(p) > 1 and p.startswith("0"):
+        digits, base, ok = p[1:], 8, "01234567"
+    else:
+        digits, base, ok = p, 10, "0123456789"
+    if not digits or any(c not in ok for c in digits):
+        return None
+    digits = digits.lstrip("0") or "0"
+    if len(digits) > 11:                    # more than 0xFFFFFFFF in any base: libc refuses it too
+        return None
+    return int(digits, base)
 
 
 def legacy_ipv4(host: str):
@@ -219,18 +413,8 @@ def legacy_ipv4(host: str):
         return None
     nums = []
     for part in parts:
-        if not part or len(part) > 16:
-            return None
-        try:
-            if part.lower().startswith("0x"):
-                val = int(part, 16)
-            elif len(part) > 1 and part.startswith("0"):
-                val = int(part, 8)
-            else:
-                val = int(part, 10)
-        except ValueError:
-            return None
-        if val < 0:
+        val = _inet_aton_part(part)
+        if val is None:
             return None
         nums.append(val)
     if len(nums) == 1:
@@ -255,6 +439,37 @@ def legacy_ipv4(host: str):
         return None
 
 
+def _hosts_loopback_name(h):
+    """A NAME that reaches this machine without DNS: this machine's hostname (Debian maps it to 127.0.1.1) or a
+    hosts-file name on a loopback address (ip6-localhost, ip6-loopback). curl reached gnoc code's port through
+    each of them while the guard read them as ordinary hostnames (QAQC 2026-12-20)."""
+    import socket
+    h = str(h or "").strip().rstrip(".").lower()
+    if not h:
+        return False
+    try:
+        if h == socket.gethostname().lower():
+            return True
+    except OSError:
+        pass
+    try:
+        with open("/etc/hosts", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                cols = line.split("#", 1)[0].split()
+                if len(cols) < 2:
+                    continue
+                try:
+                    ip = ipaddress.ip_address(cols[0].split("%")[0])
+                except ValueError:
+                    continue
+                base = getattr(ip, "ipv4_mapped", None) or ip
+                if (base.is_loopback or base.is_unspecified) and h in (c.lower().rstrip(".") for c in cols[1:]):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
 def internal_address_reason(host: str) -> str:
     """'internal-ip' when host is loopback/private/link-local/reserved/multicast/unspecified in ANY
     spelling (localhost names, IPv4/IPv6 literals, legacy inet_aton numeric forms), else ''."""
@@ -268,7 +483,7 @@ def internal_address_reason(host: str) -> str:
     except ValueError:
         ip = legacy_ipv4(h)
     if ip is None:
-        return ""
+        return "internal-ip" if _hosts_loopback_name(h) else ""
     mapped = getattr(ip, "ipv4_mapped", None)
     ip = mapped or ip
     if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
@@ -282,10 +497,15 @@ def _scope_paths(program: str, root: str) -> tuple[str, str]:
 
 
 def program_allows(host_or_url: str, program: str, root: str = WS_ROOT) -> tuple[bool, str]:
-    """The one gate for every UNATTENDED caller (auto-hunt, orch-bot, orch_brain, oss-bot).
-    Decision order (fail closed): no-host -> internal-ip -> noscope -> (public IP: exact row only)
-    -> third-party -> not-in-scope -> ok. NOSCOPE.txt uses the same host_in_scope semantics as the
-    scope-gate hook (T-160), and is checked before any allow path."""
+    """The one gate for every UNATTENDED caller (auto-hunt, orch-bot, orch_brain, oss-bot, http_request).
+
+    Decision order (fail closed): no-host -> internal-ip -> noscope -> (public IP: exact row or a CIDR
+    asset) -> explicit asset row (bucket / container image repo / source repo / app / named asset) ->
+    third-party -> not-in-scope -> ok. NOSCOPE.txt uses the same URL+asset semantics and is checked
+    before any allow path.
+
+    The third-party floor stays for every platform host EXCEPT an asset row that names the exact asset:
+    `BUCKET s3://mybucket` opens mybucket's S3 endpoints and nothing else on amazonaws.com."""
     host = extract_host(host_or_url or "").lower().rstrip(".")
     if not host:
         return False, "no-host"
@@ -302,11 +522,17 @@ def program_allows(host_or_url: str, program: str, root: str = WS_ROOT) -> tuple
     if ip is not None and (ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved
                            or ip.is_multicast or ip.is_unspecified):
         return False, "internal-ip"
-    if os.path.isfile(noscope_f) and host_in_scope(host, noscope_f):
+    if os.path.isfile(noscope_f) and (host_in_scope(host, noscope_f) or url_in_scope(host_or_url, noscope_f)):
         return False, "noscope"
     if ip is not None:
         rows = {e.lower().lstrip("=") for e in parse_scope(scope_f)}
-        return (True, "ok") if host in rows else (False, "not-in-scope")
+        if host in rows:
+            return True, "ok"
+        if asset_in_scope(host, scope_f):        # a CIDR asset row covers addresses in the range
+            return True, "ok"
+        return False, "not-in-scope"
+    if asset_in_scope(host_or_url, scope_f):
+        return True, "ok"
     if THIRD_PARTY.search(host):
         return False, "third-party"
     if not host_in_scope(host, scope_f):

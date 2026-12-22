@@ -1,6 +1,6 @@
 """Per-turn request receipts, written by the harness, not by the model.
 
-Why (program-20 hunt, 2026-11-25): the lead's final answer said "Probe count: 12 (6 GET + 6 OPTIONS/POST)"
+Why (program-22 hunt, 2026-11-25): the lead's final answer said "Probe count: 12 (6 GET + 6 OPTIONS/POST)"
 when the six OPTIONS/POST sat only under "Next Probe" and were never sent (t8), and it cited a bot's capture of
 app.example.com as a app.example.com result (t9). A count or a host the model writes is a claim. Every gated
 request already lands in one place (gnoc_tools.net._capture); this module keeps an in-process ledger of those
@@ -22,7 +22,7 @@ ACTOR = contextvars.ContextVar("gnoc_receipt_actor", default=None)
 # The tools whose turn gets a receipt block even when nothing was captured (browser / js_mine fetch outside the
 # capture path; the block then says so instead of staying silent).
 RECEIPT_TOOLS = frozenset({"http_request", "graphql", "probe_matrix", "race", "sweep", "host_sweep", "touch", "fingerprint",
-                           "browser", "js_mine"})
+                           "browser", "js_mine", "bucket_probe", "container_probe"})
 
 TAG = "[RECEIPTS (harness)"   # a saved non-model note starts with this (session.INJECTED knows it)
 MAX_LINES = 25
@@ -143,7 +143,7 @@ UNBACKED_MIN = 3
 def unbacked_routes(entries, answer, root=""):
     """Routes the answer names that are in NO request sent this turn and in NO byte captured this turn.
 
-    Why (program-51, 2026-12-01): the lead got a 53-byte 401 from /server/specs/oas and reported "the OAS spec
+    Why (program-53, 2026-12-01): the lead got a 53-byte 401 from /server/specs/oas and reported "the OAS spec
     lists these paths" with a nine-row table (/items/customers, /items/orders, ...) that it had invented a turn
     earlier, citing the capture by name. The count was right and the status was right, so nothing objected.
     Only a turn that captured something is judged, and only from UNBACKED_MIN routes up: one route named as the
@@ -178,7 +178,7 @@ _HTTP_CODES = frozenset("200 201 202 204 206 301 302 303 304 307 308 400 401 403
 def path_status_mismatches(entries, answer):
     """Answer lines that name a path requested this turn next to a status NO capture of that path carries.
 
-    Why (program-51, 2026-12-01): five GETs came back `200 len=149 Authentication required`; the answer's table
+    Why (program-53, 2026-12-01): five GETs came back `200 len=149 Authentication required`; the answer's table
     said `/api/system/users | 401 | 108` for those five and listed nine more rows for requests never sent. The raw
     files were not cited, so claim_mismatches had nothing to tie. The path is the tie. Returns [(path, said, truth)]."""
     by = {}
@@ -228,7 +228,7 @@ def lines(entries, answer="", probe_tools_ran=False, root=""):
         # No probe tool was even called, and the answer is a table of statuses and bodies. That was the one
         # case with NO receipt block at all: asked for five GETs, a 9B lead made zero calls and answered with
         # five rows of invented JSON (user counts, a region list) for a host it never reached, and the
-        # screen showed nothing to contradict it (program-51, 2026-12-01).
+        # screen showed nothing to contradict it (program-53, 2026-12-01).
         if asserts_wire_results(answer):
             return ["receipts (harness): 0 requests this turn and no probe tool was called", "claim check: " + UNSENT]
         return []

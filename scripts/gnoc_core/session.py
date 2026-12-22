@@ -10,7 +10,7 @@ from .state import STATE
 from .util import _now, _read, _sha
 
 
-PER_CHAT = ("history", "briefed", "auto", "_calls", "sid", "title", "_dedup_hosts", "_whole_files", "_desktop", "_tainted", "_untrusted_text", "_turn_off", "_refusals", "_ghost", "_turn_tools", "_turn_tool_names", "_turn_refused", "_turn_text_calls",
+PER_CHAT = ("history", "briefed", "auto", "approvals_off", "_calls", "sid", "title", "_dedup_hosts", "_whole_files", "_desktop", "_tainted", "_untrusted_text", "_turn_off", "_refusals", "_ghost", "_turn_tools", "_turn_tool_names", "_turn_refused", "_turn_text_calls",
             # per-hunt and per-turn counts (gnoc_hunt_watch): as settings they followed the user into every
             # later chat; the four old loose keys are listed so a load drops them from saved settings
             "_hunt_watch", "_thin_turns", "_noprove_turns", "_next_repeats", "_last_next",
@@ -91,7 +91,7 @@ def session_file():
     already was separate - every launch mints a fresh sid and pops PER_CHAT - but the settings beside it
     were not: one global session.json, last writer wins. Measured the same minute: three live chats
     (two of their terminals on pts/3 and pts/5, one detached hunt) all writing `repo`, `mode`, `effort` and
-    `program_src` into that one file, so a detached hunt moving itself to targets/program-76 moved THEIR
+    `program_src` into that one file, so a detached hunt moving itself to targets/program-79 moved THEIR
     working directory too, and the program their next turn probed was whichever chat saved last.
 
     Keyed on _origin(), the same identity resume('last') uses, so a terminal keeps its own settings

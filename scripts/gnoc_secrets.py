@@ -120,6 +120,59 @@ def gnoc_code_ports():
     return ports
 
 
+
+def _inet_aton_part(part):
+    """One dot-separated part of an inet_aton spelling as an int, or None. Leading zeros are free (libc and curl
+    take 00000000000000000177 as octal 0177); only the significant digits are bounded, which also keeps a
+    huge string from reaching int(). The old 16-character cap made 00000000000000000177.0.0.1 a hostname."""
+    p = str(part or "").lower()
+    if p.startswith("0x"):
+        digits, base, ok = p[2:], 16, "0123456789abcdef"
+        if not digits:
+            return None
+    elif len(p) > 1 and p.startswith("0"):
+        digits, base, ok = p[1:], 8, "01234567"
+    else:
+        digits, base, ok = p, 10, "0123456789"
+    if not digits or any(c not in ok for c in digits):
+        return None
+    digits = digits.lstrip("0") or "0"
+    if len(digits) > 11:                    # more than 0xFFFFFFFF in any base: libc refuses it too
+        return None
+    return int(digits, base)
+
+
+def _hosts_loopback_name(h):
+    """A NAME that reaches this machine without DNS: this machine's hostname (Debian maps it to 127.0.1.1) or a
+    hosts-file name on a loopback address (ip6-localhost, ip6-loopback). curl reached gnoc code's port through
+    each of them while the guard read them as ordinary hostnames (QAQC 2026-12-20)."""
+    import socket
+    h = str(h or "").strip().rstrip(".").lower()
+    if not h:
+        return False
+    try:
+        if h == socket.gethostname().lower():
+            return True
+    except OSError:
+        pass
+    try:
+        with open("/etc/hosts", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                cols = line.split("#", 1)[0].split()
+                if len(cols) < 2:
+                    continue
+                try:
+                    ip = ipaddress.ip_address(cols[0].split("%")[0])
+                except ValueError:
+                    continue
+                base = getattr(ip, "ipv4_mapped", None) or ip
+                if (base.is_loopback or base.is_unspecified) and h in (c.lower().rstrip(".") for c in cols[1:]):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
 def _loopback_literal(host):
     """True when `host` names this machine in ANY spelling libc accepts: localhost, ::1, IPv4-mapped
     IPv6, and the legacy inet_aton numeric forms (127.1, 0177.0.0.1, 0x7f000001, 0x7f.0.0.1,
@@ -141,22 +194,12 @@ def _loopback_literal(host):
         return False
     parts = h.split(".")
     if not (1 <= len(parts) <= 4):
-        return False
+        return _hosts_loopback_name(h)
     nums = []
     for part in parts:
-        if not part or len(part) > 16:
-            return False
-        try:
-            if part.startswith("0x"):
-                val = int(part, 16)
-            elif len(part) > 1 and part.startswith("0"):
-                val = int(part, 8)
-            else:
-                val = int(part, 10)
-        except ValueError:
-            return False
-        if val < 0:
-            return False
+        val = _inet_aton_part(part)
+        if val is None:
+            return _hosts_loopback_name(h)
         nums.append(val)
     try:
         if len(nums) == 1 and nums[0] <= 0xFFFFFFFF:

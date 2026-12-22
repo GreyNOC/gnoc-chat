@@ -2,10 +2,10 @@
 
 Regression for 2026-11-04: a scopes_raw.json with NO "platform" key was read as proof of HackerOne,
 because h1-scope.sh writes that filename. bugcrowd-scope.sh writes the same filename and omits the key,
-so program-101 and program-14 (both Bugcrowd engagements, both named in line 1 of their own SCOPE.txt)
+so program-104 and program-16 (both Bugcrowd engagements, both named in line 1 of their own SCOPE.txt)
 were routed through the HackerOne signal gate. That gate: (a) asks hackerone.com/graphql about a team
 that does not exist there, and (b) replaces gnoc_venue.check, which is the ONLY dedupe a venue with no
-API has. The fixture here is the real program-101 header shape, including its later "HackerOne" contrast.
+API has. The fixture here is the real program-104 header shape, including its later "HackerOne" contrast.
 """
 import json
 import os
@@ -43,11 +43,11 @@ class Venue(unittest.TestCase):
 
     # ---- the two live shapes that were wrong ------------------------------------------------
     def test_bugcrowd_dump_without_platform_is_not_hackerone(self):
-        """program-101's real header: Bugcrowd first, HackerOne only in a contrast sentence later."""
+        """program-104's real header: Bugcrowd first, HackerOne only in a contrast sentence later."""
         p = self.prog(
-            "program-101",
-            "# program-101 - auto-pulled from the Bugcrowd public engagement brief (zero auth)\n"
-            "# Brief page:  https://bugcrowd.com/engagements/program-101",
+            "program-104",
+            "# program-104 - auto-pulled from the Bugcrowd public engagement brief (zero auth)\n"
+            "# Brief page:  https://bugcrowd.com/engagements/program-104",
             "# Bankco Managed Bug Bounty Engagement (Bugcrowd)\n"
             "Bugcrowd mandates no platform-wide identification header (unlike HackerOne's `X-HackerOne:`).",
             raw={"scopes": [{"asset_identifier": "app.example.com",

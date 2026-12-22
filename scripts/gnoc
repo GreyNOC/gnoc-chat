@@ -31,18 +31,31 @@
   gnoc dchat ["question"] [--model <name>]   chat directly with whatever model is loaded on the linked
                             desktop (no hunt-bot system prompt - raw, for testing a model). Bare `dchat`
                             in gnoc watch opens an interactive REPL; `dchat reset` clears its history.
-  gnoc code [bugbounty|website|<path>] [--on desktop] [--model <name>] [--endpoint <url> [--goal <text>]]
+  gnoc code [bugbounty|website|<path>] [--on desktop] [--model <name>] [--endpoint|--asset <url|asset> [--goal <text>]]
                             an agentic coding session
                             (like this CLI) in the workspace or the your-site.example website repo: real
                             file read/write/edit and bash via OpenCode's default agent, backed by a
                             local model, with its normal approval prompts (never --auto). Defaults to
                             the workspace and whatever model+host the hunter role points at.
-                            --endpoint <url> is an ENDPOINT HUNT: that one endpoint becomes the scope
-                            (targets/endpoint-<host>/, exact host only) and opencode runs one hunt task
-                            against it. --goal adds the focus.
-  gnoc endpoint [status|list|add <url>|revoke <handle>]   endpoint hunts: one endpoint YOU name is the
-                            whole scope (no program intake). Inside a chat: /endpoint <url> [goal],
-                            /hunt-endpoint <url> [goal], or simply type an order that names the endpoint.
+                            --endpoint <url|asset> (alias --asset) is an ENDPOINT/ASSET HUNT: that one
+                            endpoint or asset becomes the scope and opencode runs one hunt task against it.
+                            Assets: s3://bucket[?region=r], gs://bucket, az://account/container,
+                            ghcr.io/org/app:tag (or @sha256:...), https://github.com/org/repo,
+                            app:<id>, ip:<public>, cidr:<range>, asset:<name>. --goal adds the focus.
+                            For an asset the task brief carries gnoc chat's per-kind ASSET HUNT guidance
+                            and the gnoc asset commands: bucket check|list|get|head and container
+                            inspect|ping|tags|manifest|config|layers.
+  gnoc endpoint [status|list|add <url|asset>|revoke <handle>]   endpoint and asset hunts: one endpoint or
+                            one non-host asset YOU name (s3://bucket, ghcr.io/org/app:tag, a repo URL,
+                            app:<id>, ip:<addr>, cidr:<range>, asset:<name>) is the whole scope.
+                            Inside a chat: /endpoint <target> [goal], /hunt-endpoint <target> [goal],
+                            or simply type an order that names the target.
+  gnoc asset bucket <check|list|get|head> [--program H] [--key K] [--prefix P] [--max-keys N]
+  gnoc asset container <inspect|ping|tags|manifest|config|layers> [--program H] [--show-values]
+                            the asset-hunt tools from a shell: the same bucket_probe / container_probe
+                            gnoc chat uses, with the exact asset scope enforced in code. Program from
+                            --program, else $HUNT_TARGET (gnoc code --endpoint <asset> pins it), else the
+                            workspace's one asset profile. bucket put is a write and asks at a terminal.
   gnoc redteam <url> [goal] POINT AND SHOOT: one command for a red-team run - the endpoint is the whole
                             scope, the first GET goes out at once, and the hunt loop runs with approvals
                             off (scope gate and deny lists still apply). Same as `gnoc chat --redteam
@@ -2291,11 +2304,12 @@ def do_chat(args):
       -v, --version         print the version and exit
       cat log | gnoc chat -x -p "explain this"   piped stdin is attached as context
     gnoc flags: -s-p  --repo <path|url|owner/repo>  --offline  -c/--continue  --plain  --simple
-      --endpoint <url>      ENDPOINT HUNT: the ONE endpoint you name becomes the scope itself
-                            (targets/endpoint-<host>/, that exact host only) and is pinned as this
-                            session's program, so no program intake is needed. /hunt-endpoint <url>
-                            runs the continuous loop on it, /endpoint lists and revokes them, and any
-                            line you type that orders work on an endpoint ("hunt https://host/path",
+      --endpoint <url|asset>  ENDPOINT/ASSET HUNT: the ONE endpoint or asset you name becomes the scope
+                            itself (targets/endpoint-<host>/, one exact host or bucket/image/repo/app/
+                            IP/CIDR/asset) and is pinned as this session's program, so no program intake
+                            is needed. /hunt-endpoint <target> runs the continuous loop on it, /endpoint
+                            lists and revokes them, and any line you type that orders work on a target
+                            ("hunt https://host/path", "hunt s3://bucket", "hunt ghcr.io/org/app:tag",
                             a raw request pasted out of a proxy) does the same.
     Collaborator project: launched in a folder with the partner's initial HANDOFF*.md (or kickoff /
     onboarding / SCOPE / AUTHORIZATION / ROE / SOW paperwork), that document IS the scope: gnoc chat
@@ -2329,11 +2343,12 @@ def do_chat(args):
             sys.exit(red("  endpoint: " + str(got.get("reason") or "refused")))
         os.environ["HUNT_TARGET"] = got["program"]
         if gnoc_endpoint.is_profile(got["program"], WS):
-            print(green("● ") + f"endpoint hunt scope: {got['host']}  ->  program={got['program']}")
+            kind_word = f"{got.get('asset_kind')} hunt scope" if got.get("asset_kind") else "endpoint hunt scope"
+            print(green("● ") + f"{kind_word}: {got.get('label') or got['host']}  ->  program={got['program']}")
             for ln in gnoc_endpoint.summary(got["program"], WS).splitlines()[1:]:
                 print(dim(ln))
         else:
-            print(dim(f"  {got['host']} is already in scope for {got['program']} - using it"))
+            print(dim(f"  {got.get('label') or got['host']} is already in scope for {got['program']} - using it"))
     import gnoc_agent
     if parsed["resume"] == "":  # bare -r: the picker picks, then the chat resumes it
         parsed["resume"] = _pick_session()
@@ -4108,17 +4123,21 @@ def _code_update_line(ask):
 
 def do_code(args):
     """gnoc code [bugbounty|website|<path>] [--on desktop] [--model <name>]
-                [--endpoint <url> [--goal <text>]]
+                [--endpoint|--asset <url|asset> [--goal <text>]]
     An agentic coding session in one of the two repos, like this CLI: OpenCode's default agent with
     real file read/write/edit and bash, backed by a local model, with its normal approval prompts
     before risky actions (never --auto). Defaults to the workspace and whatever model+host the hunter
     role points at; neither flag touches the hunter role itself. Ctrl-D or /exit to leave.
 
-    --endpoint <url>  ENDPOINT HUNT: the ONE endpoint you name becomes its own scope
-    (targets/endpoint-<host>/, that exact host only - see gnoc endpoint), HUNT_TARGET is pinned to it
-    for the session, and opencode runs one hunt task against it (`opencode run`, then exits).
-    --goal <text> adds the focus for that task. No program intake is needed, and nothing outside
-    that host is in scope."""
+    --endpoint <url|asset> (alias --asset)  ENDPOINT/ASSET HUNT: the ONE endpoint or non-host asset
+    you name becomes its own scope (targets/endpoint-<...>/, exact host or exact asset - see gnoc
+    endpoint). Assets: s3://bucket[?region=r], gs://bucket, az://account/container,
+    ghcr.io/org/app:tag|@sha256:..., https://github.com/org/repo, app:<id>, ip:<public>,
+    cidr:<range>, asset:<name>. HUNT_TARGET is pinned to it for the session, and opencode runs one
+    hunt task against it (`opencode run`, then exits). For an asset the task brief carries gnoc
+    chat's per-kind ASSET HUNT guidance and the `gnoc asset bucket ...` / `gnoc asset container ...`
+    commands (the same tools the chat's bucket_probe / container_probe use). --goal <text> adds the
+    focus for that task. No program intake is needed, and nothing outside that host/asset is in scope."""
     on = None
     if "--on" in args:
         i = args.index("--on")
@@ -4130,7 +4149,7 @@ def do_code(args):
         model = args[i + 1] if i + 1 < len(args) else None
         args = args[:i] + args[i + 2:]
     endpoint, goal = None, ""
-    for flag in ("--endpoint", "--hunt-endpoint"):
+    for flag in ("--endpoint", "--hunt-endpoint", "--asset"):
         if flag in args:
             i = args.index(flag)
             endpoint = args[i + 1] if i + 1 < len(args) else None
@@ -4186,24 +4205,32 @@ def do_code(args):
             return
         os.environ["HUNT_TARGET"] = got["program"]
         if gnoc_endpoint.is_profile(got["program"], WS):
-            print(green("● ") + f"endpoint hunt scope: {got['host']}  ->  program={got['program']}")
-            print(dim(f"  {got.get('seed')}  (that exact host only; nothing else in scope)"))
+            kind_word = f"{got.get('asset_kind')} hunt scope" if got.get("asset_kind") else "endpoint hunt scope"
+            print(green("● ") + f"{kind_word}: {got.get('label') or got['host']}  ->  program={got['program']}")
+            if got.get("asset_kind"):
+                print(dim(f"  exact {got.get('asset_kind')} asset only; nothing else in scope"))
+            else:
+                print(dim(f"  {got.get('seed')}  (that exact host only; nothing else in scope)"))
         else:
-            print(dim(f"  {got['host']} is already in scope for {got['program']} - using it"))
-        brief = (
-            "ENDPOINT HUNT - one operator-authorized endpoint.\n\n"
-            f"ENDPOINT: {got.get('seed')}\n"
-            f"SCOPE HANDLE: {got['program']}  (HUNT_TARGET is set to it)\n"
-            f"IN SCOPE: {got['host']} - this EXACT host. Subdomains and every other host are OUT of scope.\n\n"
-            "There is no bug bounty program behind this: no platform export, no policy page, no filing.\n"
-            "Work this one endpoint: read the workspace rules that apply to it (scripts/SPINE.md,\n"
-            "scripts/CLAUDE.md, AGENTS.md), send a baseline request, then test the parameters, authz\n"
-            "boundaries, state and replay shapes that fit it. Use the workspace's own tooling for probes\n"
-            "(scripts/gnoc_tools/http_request via `gnoc chat`, scripts/bbtools) rather than raw curl where\n"
-            "those are the rule; every request goes only to that host. Write a confirmed bug up with its\n"
-            "evidence under targets/" + str(got["program"]) + "/; do not submit anything anywhere.\n"
-            "FOCUS: " + (goal or "the endpoint's own attack surface") + "."
-        )
+            print(dim(f"  {got.get('label') or got['host']} is already in scope for {got['program']} - using it"))
+        if got.get("asset") and got.get("asset_kind"):
+            import gnoc_tools.assets as _asset_brief
+            brief = _asset_brief.code_brief(got["asset"], got["program"], goal=goal)
+        else:
+            brief = (
+                "ENDPOINT HUNT - one operator-authorized endpoint.\n\n"
+                f"ENDPOINT: {got.get('seed')}\n"
+                f"SCOPE HANDLE: {got['program']}  (HUNT_TARGET is set to it)\n"
+                f"IN SCOPE: {got['host']} - this EXACT host. Subdomains and every other host are OUT of scope.\n\n"
+                "There is no bug bounty program behind this: no platform export, no policy page, no filing.\n"
+                "Work this one endpoint: read the workspace rules that apply to it (scripts/SPINE.md,\n"
+                "scripts/CLAUDE.md, AGENTS.md), send a baseline request, then test the parameters, authz\n"
+                "boundaries, state and replay shapes that fit it. Use the workspace's own tooling for probes\n"
+                "(scripts/gnoc_tools/http_request via `gnoc chat`, scripts/bbtools) rather than raw curl where\n"
+                "those are the rule; every request goes only to that host. Write a confirmed bug up with its\n"
+                "evidence under targets/" + str(got["program"]) + "/; do not submit anything anywhere.\n"
+                "FOCUS: " + (goal or "the endpoint's own attack surface") + "."
+            )
         rc = subprocess.call([oc, "run", brief, "-m", f"{pname}/{model}", "--dir", repo], cwd=WS)
         if rc != 0:
             print(red(f"opencode exited {rc}"))
@@ -5579,7 +5606,7 @@ def menu():
 
 
 COMMANDS = ["setup", "privacy", "engine", "pair", "gateway", "split", "chair", "dash", "leads", "lab", "sandbox", "droid", "models", "chat", "collab", "graph", "mcp", "dchat", "code", "gui", "prune", "inbox", "pivot", "zip", "bundle", "orch", "ship", "mine", "dupcheck", "status", "watch", "menu", "stop", "resume", "lock", "unlock", "lane", "lanes", "kill-lane",
-            "outcomes", "reports", "needs", "handoff", "fleet", "hq", "svc", "submit", "qaqc", "endpoint", "redteam", "mission", "re", "malware", "emulate", "sample-run",
+            "outcomes", "reports", "needs", "handoff", "fleet", "hq", "svc", "submit", "qaqc", "endpoint", "asset", "approvals", "redteam", "mission", "re", "malware", "emulate", "sample-run",
             # kept in sync with main()'s dispatch table by hand (there is no single source for both) -
             # these four were real, working commands that tab-completion in watch()/chair's box
             # silently never suggested until now:
@@ -5607,7 +5634,7 @@ DEFAULT_SOAK = [
     "what changed in this repo in the last three commits? use git and summarise each",
     "search the hunt index for gatewayco and summarise in five lines what we already know",
     "run the test suite file scripts/test_gnoc_oast.py and tell me how many passed",
-    "read targets/program-33/TARGET-MODEL.md and tell me which trust boundary is weakest and why",
+    "read targets/program-35/TARGET-MODEL.md and tell me which trust boundary is weakest and why",
 ]
 
 
@@ -5878,6 +5905,8 @@ def main(argv):
         # ENDPOINT HUNT from a shell: status|list|add <url>|revoke <handle>. Inside a chat the same thing
         # is /endpoint, /hunt-endpoint or simply an order that names the endpoint.
         "endpoint": lambda: sys.exit(__import__("gnoc_endpoint")._main(args)),
+        # ASSET TOOLS from a shell: the same bucket_probe / container_probe gnoc chat uses (gnoc code)
+        "asset": lambda: sys.exit(__import__("gnoc_tools.assets", fromlist=["cli"]).cli(args, WS)),
         # POINT AND SHOOT: gnoc redteam <url> [goal] - scope, loop, approvals off, one command
         "redteam": lambda: sys.exit(do_chat(["--redteam"] + args) or 0),
         # STATIC RE: gnoc re <path> - triage a local sample; it is never executed

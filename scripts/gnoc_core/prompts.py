@@ -22,7 +22,8 @@ explicit approval of that item.
 # what actually asks, so the offer read like a per-step gate. One copy, shared by every stance (brace-free).
 APPROVALS_RULE = """HOW APPROVALS WORK: the user does NOT approve each step. Reads and quiet lookups run on their own
 (read_file, grep, list_dir, hunt_search, dedup, recon without a crawl, js_mine, host_sweep, fingerprint,
-read-only bash, and in-scope HTTP GET / HEAD / OPTIONS through http_request or probe_matrix). Only actions that
+read-only bash, in-scope HTTP GET / HEAD / OPTIONS through http_request or probe_matrix, and the read-only
+asset probes: bucket_probe action=check|list|get|head and container_probe inspect|tags|manifest|config|layers). Only actions that
 change something ask them: writes and edits, shell that is not read-only, non-GET HTTP (POST, PUT, PATCH, DELETE),
 scans, desktop control, commits / pushes / PRs, the gnoc tool's hunt controls, and MCP calls unless /auto. /auto
 approves writes, shell and non-GET HTTP for the session (commits, scans, desktop control and the gnoc tool's hunt
@@ -811,6 +812,60 @@ def workspace_text(ws, progdir):
             "tool or a bot; a file not named here may not exist on this install.")
 
 
+def _asset_block(ctx, prog, data):
+    """The asset-hunt block: a bucket / container image / source repo / app / IP / CIDR / named asset
+    the operator minted is the whole scope (one asset, no other host). Same rules as an endpoint hunt,
+    with the tool and the checks that fit the asset kind."""
+    try:
+        import gnoc_assets
+    except Exception:  # noqa: BLE001 - no asset module: the kind is still named
+        gnoc_assets = None
+    asset = data.get("asset") if isinstance(data.get("asset"), dict) else {}
+    kind = asset.get("kind") or data.get("asset_kind") or "asset"
+    label = data.get("label") or (gnoc_assets.label(asset) if gnoc_assets else "") or data.get("host") or ""
+    seed = str(data.get("seed") or "")
+    hint = gnoc_assets.hunt_hint(asset) if gnoc_assets else ""
+    rows = gnoc_assets.scope_rows(asset) if gnoc_assets else []
+    typed = [r for r in rows if r and not r.startswith(("#", "="))]
+    host_rows = [r[1:] for r in rows if r.startswith("=")]
+    lines = [
+        "",
+        f"ASSET HUNT - the {kind} below is the one THE USER named, and it is the whole scope. There is no bug",
+        "bounty program behind this engagement: no platform export, no SCOPE.txt from HackerOne/Bugcrowd,",
+        "no policy page and no filing. Do not ask for any of those; the authorization is their instruction,",
+        f"recorded verbatim in targets/{prog}/PROGRAM.md.",
+        f"Pass program={prog!r} on every tool that takes a program (it is already the active program).",
+        f"IN SCOPE: {label}  - this EXACT {kind} only. No sibling bucket/image/repo/range, no provider",
+        "console and no subdomain is in scope. A refusal from the gate is the gate working, not an obstacle",
+        "to route around: the refusal names what is in scope.",
+        f"START HERE: {seed or '(offline asset - no seed URL; work it with the tools named below)'}",
+    ]
+    if typed:
+        lines.append("SCOPE ROWS: " + "; ".join(typed[:6])
+                     + ("  (host-level: " + ", ".join(host_rows[:6]) + ")" if host_rows else ""))
+    if hint:
+        lines.append(hint)
+    lines += [
+        "Read-only checks through the asset tools (bucket_probe action=check|list|get, container_probe",
+        "action=inspect|tags|manifest|config|layers) run on their own like any in-scope GET; a write",
+        "(bucket_probe action=put) or a non-GET asks first unless /auto or /redteam is on. Never push,",
+        "delete or modify the target asset to prove a finding without approval, and never edit SCOPE.txt",
+        "(name a new asset in its own order: /endpoint <target> or hunt <target>).",
+        "FILING: nothing is submitted from here. A confirmed bug is written up for them by hand (evidence from",
+        "the captured raw files), not sent to a platform.",
+        "PAYABILITY: not applicable - an asset hunt has no bug bounty program behind it, so do not call",
+        "pay_check or build_report and do not talk about a bounty row, signal money or payability.",
+    ]
+    if (getattr(ctx, "s", None) or {}).get("redteam"):
+        lines += [
+            "POSTURE: POINT AND SHOOT (/redteam). Approvals are OFF for this session: run the read-only checks",
+            "first, then the state change you would otherwise ask about, and read the capture. The SCOPE gate,",
+            "the policy/rate path and the deny lists are still hard stops - a refusal is the gate's answer, not",
+            "something to work around.",
+        ]
+    return "\n".join(lines) + "\n"
+
+
 def _endpoint_block(ctx):
     """The endpoint-hunt block: an endpoint THE USER named is the whole scope, and there is no program behind it.
 
@@ -827,6 +882,8 @@ def _endpoint_block(ctx):
     data = gnoc_endpoint.profile(prog, WS) if prog else None
     if not data or data.get("revoked"):
         return ""
+    if isinstance(data.get("asset"), dict):
+        return _asset_block(ctx, prog, data)
     host = str(data.get("host") or "")
     seed = str(data.get("seed") or "")
     no_ids = False

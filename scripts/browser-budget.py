@@ -3,8 +3,8 @@
 browser-budget.py - keep a browser swarm from wedging the user's desktop.
 
 RECEIPT that bought this file (2026-11-08, cost: a frozen desktop and a hard reboot
-mid-filing). While the program-29 Vault report was being finished, a lane
-(targets/program-29/hunts/selforigin-20261108/spray3.py) launched browsers in a
+mid-filing). While the program-31 Vault report was being finished, a lane
+(targets/program-31/hunts/selforigin-20261108/spray3.py) launched browsers in a
 loop. Over that boot 237 Chromium instances started; three went long-lived at 4.8 GB
 / 20m55s CPU, 4.5 GB / 18m50s CPU and 2.9 GB. No OOM kill fired - the box has 30 GB.
 What died was the COMPOSITOR: kwin_wayland_drm logged "The main thread was hanging

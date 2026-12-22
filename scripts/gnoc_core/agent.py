@@ -3643,7 +3643,9 @@ class Agent:
         except Exception as e:
             INTERRUPT.set()  # a /deep side worker or straggler bot must not keep probing after the turn died
             SPIN.stop()
-            say(red(f"  model error: {type(e).__name__}: {str(e)[:160]}")
+            # 500 (what gnoc code keeps), not 160: the engine's reason comes after the model's name, and a long name
+            # left "the model engine could not load muse-glimmer-1.5-30b-uncensored-oc" with no reason (2026-12-19)
+            say(red(f"  model error: {type(e).__name__}: {str(e)[:500]}")
                 + dim(f"  (chat saved; gnoc chat /gpus to check, /model to switch; trace: {_log_error(e)})"))
             with contextlib.suppress(Exception):   # F9: a transient lead error lets an active /goal re-enter its loop
                 self.s["_lead_transient"] = bool(_transient_cloud_error(e))
@@ -3734,7 +3736,7 @@ class Agent:
         return answer
 
     def _turn_receipts(self, msgs, turn_start, start, answer):
-        """RECEIPTS (program-20 2026-11-25): after the final answer of a turn that probed, print the harness's
+        """RECEIPTS (program-22 2026-11-25): after the final answer of a turn that probed, print the harness's
         own list of the requests that went out (lead and bots, from the capture ledger), and say so when the
         answer states a different probe count. The same block is saved as a non-model note, so the next turn's
         model reads the true count instead of its own claim."""
@@ -3872,8 +3874,8 @@ class Agent:
                 prog = self.ctx.program
                 if prog != hunt_prog:
                     # pick_target(switch=true) moved the hunt to another programme mid-loop while this loop kept
-                    # carrying the OLD programme's goal text, so the directive read "[HUNT program-14 /
-                    # focus: ... program-51 ... app.example.com ...]" and the lead had to say so
+                    # carrying the OLD programme's goal text, so the directive read "[HUNT program-16 /
+                    # focus: ... program-53 ... app.example.com ...]" and the lead had to say so
                     # itself ("The directive was wrong", 2026-11-10 02:34Z). A focus written for one programme is
                     # not a focus for another: drop it, say so, and rebrief the new programme.
                     if goal:
@@ -3957,12 +3959,20 @@ class Agent:
         tool call. `resume=True` continues the budgets the last mission spent instead of starting over.
         """
         (
-            WS, dim, green, gnoc_endpoint, os, red, say, t_build_report, t_host_sweep, t_http_request,
+            SPIN, WS, dim, green, gnoc_endpoint, os, red, say, t_build_report, t_host_sweep, t_http_request,
             t_hunt_hypothesis, t_js_mine, t_set_program,
         ) = bind(
-            "WS", "dim", "green", "gnoc_endpoint", "os", "red", "say", "t_build_report", "t_host_sweep",
+            "SPIN", "WS", "dim", "green", "gnoc_endpoint", "os", "red", "say", "t_build_report", "t_host_sweep",
             "t_http_request", "t_hunt_hypothesis", "t_js_mine", "t_set_program",
         )
+
+        def _under(label, fn, *a, **k):
+            # The engine's own passes (recon, the host sweep, script mining, the attack and OPTIONS GETs, the draft)
+            # run between model turns, where nothing had started an indicator: the screen sat silent for as long as
+            # recon took and read as a stalled chat (2026-12-19). phase(): if a turn's indicator is up, it is
+            # relabelled and handed back afterwards.
+            with SPIN.phase(label, kind="tool"):
+                return fn(*a, **k)
         if program:
             for ln in t_set_program(self.ctx, program).splitlines()[:2]:
                 if not ln.startswith("Scope rows"):
@@ -3996,18 +4006,20 @@ class Agent:
             res = mission.run(
                 self.ctx, say, self.turn, prog, goal=goal, max_turns=max_turns or mission.cap(deep),
                 stop_file=stop_f, resume=resume, seed=seed, deep=deep, persistent=persistent,
-                build=lambda slug: t_build_report(self.ctx, slug=slug),
+                build=lambda slug: _under("Building the draft", t_build_report, self.ctx, slug=slug),
                 # the engine's attack pass: GETs through the same gate/rate/capture a model probe gets
-                http=lambda url, method="GET": t_http_request(self.ctx, url, program=prog, method=method),
+                http=lambda url, method="GET": _under(f"Probing {method} {str(url)[:80]}", t_http_request,
+                                                      self.ctx, url, program=prog, method=method),
                 # rule -> hypothesis in code; the ledger's own add validates and may refuse each one
                 add=lambda kw: t_hunt_hypothesis(self.ctx, action="add", **kw),
                 # the engine's own probe tools: the inventory is facts on disk, not a prompt
-                sweep=lambda hosts: t_host_sweep(self.ctx, hosts, program=prog),
-                mine=lambda url: t_js_mine(self.ctx, url, program=prog),
+                sweep=lambda hosts: _under(f"Sweeping {len(hosts or [])} host(s)", t_host_sweep, self.ctx, hosts,
+                                           program=prog),
+                mine=lambda url: _under(f"Mining scripts on {str(url)[:80]}", t_js_mine, self.ctx, url, program=prog),
                 # an endpoint hunt grows into the subdomains of its host that recon finds (adopt_subdomains),
                 # before the sweep, so the one-shot covers them too; an intaken program's scope never changes
-                recon=((lambda: __import__("gnoc_agent").TOOLS["recon"][0](
-                    self.ctx, domain=str(gnoc_endpoint.profile(prog, WS).get("host")), program=prog))
+                recon=((lambda: _under("Running recon", __import__("gnoc_agent").TOOLS["recon"][0],
+                                       self.ctx, domain=str(gnoc_endpoint.profile(prog, WS).get("host")), program=prog))
                     if gnoc_endpoint.adopts_subdomains(prog, WS) else None))
         finally:
             self.s["_hunting"] = False

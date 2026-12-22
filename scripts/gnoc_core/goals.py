@@ -118,7 +118,7 @@ def warn_goal_excluded(prog, goal):
     """THE GOAL TEXT GETS THE SAME EXCLUSION CHECK A HYPOTHESIS GETS. T-303's warning lives in
     hunt_hypothesis(add/update/list), so it only ever sees a hypothesis the agent TYPED. A goal handed in
     prose - which is how the orchestrator briefs a lane - walked straight past it: on 2026-10-28 a brief
-    aimed a program-76 lane at the registration couponCode field while PROGRAM.md:10 says "All our LOGIN
+    aimed a program-79 lane at the registration couponCode field while PROGRAM.md:10 says "All our LOGIN
     services are out of scope for the moment", and the whole run was spent before anything said so. Same
     warning, same reason it is a warning: whether an exclusion reaches the surface is the hunter's
     judgement, it just has to be made before the probes, not after.
@@ -293,12 +293,13 @@ def _goal_set(agent, arg):
             + dim("  (Ctrl-C hands control back)"))
         # SAY IT BEFORE THE SLOW PART, AND SPIN THROUGH IT. _goal_hypotheses can hold the thread for minutes;
         # printed after it, the terminal went dead silent and read as a broken chat (T-270, 2026-11-03).
-        SPIN.start("Aiming hypotheses at the goal", kind="think")
+        # push/pop: the goal tool runs this under dispatch's "Running goal", which a plain stop() switched off
+        _spin = SPIN.push("Aiming hypotheses at the goal", kind="think")
         try:
             _goal_turn_text(agent, d)
             fresh = _goal_hypotheses(agent, d)
         finally:
-            SPIN.stop()
+            SPIN.pop(_spin)
         if fresh:
             say(dim("  " + fresh[:300]))
         agent.hunt(prog, d["text"])

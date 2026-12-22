@@ -257,7 +257,7 @@ def _sandbox_fence(ctx, path, tool="this tool"):
 
 
 def _fence(ctx, path):
-    """A worker given one program read another program's hunt notes (the user's meta goal, 2026-10-22: program-87, pixelco,
+    """A worker given one program read another program's hunt notes (the user's meta goal, 2026-10-22: program-90, pixelco,
     nba and 8x8 hypotheses out of hunt-archive/) and digested them as meta findings. The lead is not fenced."""
     why = _sandbox_fence(ctx, path, "this file tool")
     if why:

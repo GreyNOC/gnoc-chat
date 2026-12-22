@@ -18,6 +18,11 @@ has to know which of the two is listening.
     gnoc engine check [--deep]        models whose files are missing or damaged (--deep: every byte vs its checksum)
     gnoc engine repair <model> | --all [--deep]
                                       erase what is left of a broken model and download it again from where it came
+    gnoc engine quantize <model> [Q8_0|Q6_K|Q5_K_M|Q4_K_M|Q3_K_M|Q2_K]
+                                      make a stored model smaller with llama-quantize (default: the best that fits
+                                      this computer). A download too big for the GPU and RAM together is made
+                                      smaller by itself (GNOC_ENGINE_AUTO_QUANT=0 turns that off). --cancel stops
+                                      the copy being made; the model stays as it was
     gnoc engine ps | unload <model> | logs [model] | restart
                                       what is loaded, free its memory, read the server's (or a model's) log
     gnoc engine context [auto | N] [--gpu NAME | --gpu all]
@@ -39,6 +44,7 @@ HTTP (the subset gnoc uses):
     GET  /api/version /api/tags /api/ps          POST /api/show /api/chat /api/generate
     POST /api/pull /api/create                   DELETE /api/delete
     GET  /api/gnoc/check                         POST /api/gnoc/repair     (broken models; erase and download again)
+    POST /api/gnoc/quantize {model, quant?, cancel?}  (make a stored model smaller, or stop making it)
     POST /api/embed /api/embeddings /v1/embeddings          (embedding models, and chat models on request)
     POST /v1/chat/completions /v1/completions    GET /v1/models      (passed straight to llama-server)
 Chat supports streaming, tools, think, format (JSON / a JSON schema), images, options (num_ctx, num_predict,
@@ -53,7 +59,9 @@ Settings (environment):
     GNOC_ENGINE_HOME         llama.cpp builds, logs, pid file (default ~/.local/share/gnoc-chat/engine)
     GNOC_LLAMA_SERVER        use this llama-server binary instead of an installed build
     GNOC_ENGINE_ARGS         extra llama-server arguments, e.g. "-ngl 99 -ctk q8_0 -ctv q8_0"
-    GNOC_ENGINE_KV           KV cache type: auto (q8_0 when the model overflows the GPU), f16, q8_0, q4_0
+    GNOC_ENGINE_KV           KV cache type: auto (q8_0 when the model and its cache overflow the GPU), f16, q8_0,
+                             q4_0
+    GNOC_ENGINE_EMBED_BATCH  the longest input an embedding takes at once, in tokens (default 4096); longer is cut
     GNOC_ENGINE_CTX          context window for every GPU: a number, or auto (default: what `gnoc engine context`
                              set for this GPU, else auto; 16384 on the CPU)
     GNOC_ENGINE_FIT_MARGIN   MiB of GPU memory auto leaves free for the desktop and other programs (default 1024)
@@ -61,19 +69,29 @@ Settings (environment):
     GNOC_ENGINE_SPEC         speculative decoding: ngram-mod (default; drafts from text already in the prompt, about
                              1.9x faster when an answer repeats code it was shown), another --spec-type, or none
     GNOC_ENGINE_KEEP_ALIVE   how long an idle model stays loaded (default 5m)
+    GNOC_ENGINE_AUTO_QUANT   0: never make a too-big model smaller by itself (default 1)
+    GNOC_ENGINE_AUTO_UPDATE  0: never fetch a newer llama.cpp for a model too new for this one (default 1)
     GNOC_ENGINE_MAX_LOADED   models kept loaded at once (default 1)
+    GNOC_ENGINE_CONN_TIMEOUT seconds a connection may send or read nothing before it is closed (default 120)
     GNOC_ENGINE_KEY          a key callers on OTHER computers must send (Authorization: Bearer ...); set it
-                             whenever GNOC_ENGINE_ADDR opens the server to a network
+                             whenever GNOC_ENGINE_ADDR opens the server to a network. Callers on this computer
+                             (127.0.0.1, ::1) never need it: every program you run here can use the engine
+    GNOC_ENGINE_MAX_CONN     connections one other computer may hold open at once (default 32)
+    GNOC_ENGINE_HOSTNAMES    more names this computer is reached by when shared (a proxy's), besides its own host
+                             name and any address: other names need the key (a web page that renamed itself
+                             to this computer's address is refused)
     GNOC_IMAGE_QUALITY       pictures: fast (default; SDXL-Lightning or LCM-LoRA, 6-8 steps) or full (25 steps)
     GNOC_IMAGE_BUILD         the stable-diffusion.cpp build: cuda (Windows), vulkan or cpu (default: what the card runs)
     HF_TOKEN                 for gated Hugging Face repos (also read from ~/.config/gnoc/secrets.env)
 """
 import collections
 import contextlib
+import errno
 import hashlib
 import hmac
 import http.client
 import io
+import ipaddress
 import json
 import os
 import platform
@@ -82,6 +100,7 @@ import shlex
 import shutil
 import signal
 import secrets
+import select
 import socket
 import socketserver
 import struct
@@ -99,12 +118,27 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.5.1"   # 1.5.1: "too big for this computer"; 1.5.0: check and repair models with deleted files
+VERSION = "1.6.0"   # 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
 HOME = os.environ.get("GNOC_ENGINE_HOME") or os.path.expanduser("~/.local/share/gnoc-chat/engine")
 MODELS = os.environ.get("GNOC_MODELS_DIR") or os.path.expanduser("~/.local/share/gnoc-chat/models")
 BLOBS = os.path.join(MODELS, "blobs")
 MANIFESTS = os.path.join(MODELS, "manifests")
 PIDFILE = os.path.join(HOME, "engine.pid")
+_PORT = None    # the port this process serves on (serve() sets it)
+
+
+def runners_dir(port=None):
+    """Where this engine's llama-servers keep their logs and pid files. An engine on another port that shares the
+    engine folder (gnoc chat's on 11434 and one started by hand on 11435) has its own: starting one ended the
+    other's loaded models as "left behind" (engine QAQC 2026-12-19)."""
+    p = port or _PORT
+    return os.path.join(HOME, "runners" if not p or p == 11434 else f"runners-{p}")
+
+
+def pidfile(port=None):
+    """The pid file of the engine on this port (engine.pid for 11434, as before; engine-<port>.pid otherwise)."""
+    p = port or _PORT or addr()[1]
+    return PIDFILE if p == 11434 else f"{PIDFILE[:-len('.pid')]}-{p}.pid"
 LOG = os.path.join(HOME, "engine.log")
 # 32k, not 16k (GreyNOC 2026-12-10, "default 32k"): at 16k a coding lead's tools and system prompt left it ~5k tokens
 # to work in. `gnoc engine context` still sets any other size.
@@ -129,7 +163,7 @@ LOAD_TIMEOUT = float(os.environ.get("GNOC_ENGINE_LOAD_TIMEOUT", "900"))
 LLAMA_REPO = "ggml-org/llama.cpp"
 UA = "gnoc-engine"
 QUANT_PREF = ["Q4_K_M", "Q4_K_S", "IQ4_XS", "Q4_0", "Q5_K_M", "Q3_K_M", "IQ3_M", "Q3_K_S", "Q6_K", "Q8_0", "Q2_K"]
-QUANT_RE = re.compile(r"((?:I?Q\d[_A-Z0-9]*)|F16|BF16|F32)(?:-\d+-of-\d+)?\.gguf$", re.I)
+QUANT_RE = re.compile(r"((?:I?Q\d[_A-Z0-9]*)|TQ\d_\d|MXFP4(?:_MOE)?|F16|BF16|F32)(?:-\d+-of-\d+)?\.gguf$", re.I)
 SPLIT_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
 # Library names gnoc's own setup and docs use, served from the publisher's GGUF repo on Hugging Face. Any other
 # bare name (llama3.1:8b) is fetched from the Ollama registry, which is a plain file server and needs no Ollama.
@@ -182,7 +216,16 @@ def _write_json(path, obj):
     tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     with open(tmp, "w") as f:
         json.dump(obj, f, indent=1)
-    os.replace(tmp, path)
+    for i in range(20):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:     # Windows: another thread has the file open this instant
+            if i == 19:
+                with contextlib.suppress(OSError):
+                    os.remove(tmp)
+                raise
+            time.sleep(0.05 * (i + 1))
 
 
 def hf_token():
@@ -205,7 +248,8 @@ _GG_FIXED = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10:
 _FILE_TYPES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 8: "Q5_0", 9: "Q5_1", 10: "Q2_K", 11: "Q3_K_S",
                12: "Q3_K_M", 13: "Q3_K_L", 14: "Q4_K_S", 15: "Q4_K_M", 16: "Q5_K_S", 17: "Q5_K_M", 18: "Q6_K",
                19: "IQ2_XXS", 20: "IQ2_XS", 21: "Q2_K_S", 22: "IQ3_XS", 23: "IQ3_XXS", 24: "IQ1_S", 25: "IQ4_NL",
-               26: "IQ3_S", 27: "IQ3_M", 28: "IQ2_S", 29: "IQ2_M", 30: "IQ4_XS", 31: "IQ1_M", 32: "BF16"}
+               26: "IQ3_S", 27: "IQ3_M", 28: "IQ2_S", 29: "IQ2_M", 30: "IQ4_XS", 31: "IQ1_M", 32: "BF16",
+               36: "TQ1_0", 37: "TQ2_0", 38: "MXFP4_MOE"}
 
 
 def gguf_meta(path, limit=4000):
@@ -452,6 +496,7 @@ class _Redirect(urllib.request.HTTPRedirectHandler):
     registries redirect weights to a CDN with a signed URL; the token is for the first host only)."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _public_only_check(newurl)     # a public address that redirects inside is refused the same
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None and urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(req.full_url).hostname:
             for h in list(new.headers):
@@ -459,6 +504,28 @@ class _Redirect(urllib.request.HTTPRedirectHandler):
                     del new.headers[h]
             new.unredirected_hdrs.pop("Authorization", None)
         return new
+
+
+_NET = threading.local()    # public_only: this thread's downloads may not reach this computer or its private network
+
+
+def _public_only_check(url):
+    """With _NET.public_only (a pull asked from another computer), refuse a URL whose host is this computer or its
+    private network: the engine would fetch, from inside, what the caller cannot reach (an admin page on the router,
+    another service on localhost)."""
+    if not getattr(_NET, "public_only", False):
+        return
+    host = urllib.parse.urlsplit(url).hostname or ""
+    try:
+        addrs = {a[4][0] for a in socket.getaddrinfo(host, None)}
+    except (OSError, UnicodeError):
+        return      # the fetch itself fails and says so
+    for a in addrs:
+        ip = ipaddress.ip_address(a.split("%")[0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified or \
+                ip.is_multicast:
+            raise EngineError(f"{host} is on this computer or its private network: a pull asked from another "
+                              "computer may only fetch from the internet", 403)
 
 
 _opener = urllib.request.build_opener(_Redirect())
@@ -475,13 +542,27 @@ def _headers(url, extra=None):
 def _open(url, extra=None, timeout=60):
     if urllib.parse.urlsplit(url).scheme not in ("https", "http"):
         raise EngineError(f"not a web address: {url}", 400)
+    _public_only_check(url)
     return _opener.open(urllib.request.Request(url, headers=_headers(url, extra)), timeout=timeout)
 
 
-def _json(url, extra=None, timeout=30):
+def _json(url, extra=None, timeout=30, pages=False):
+    """The JSON at url. pages=True: a list that the server hands out in pages (a Link header with rel="next"),
+    every page joined (a big Hugging Face repo lists its files 1000 at a time)."""
     try:
-        with _open(url, extra, timeout) as r:
-            return json.loads(r.read())
+        if not pages:
+            with _open(url, extra, timeout) as r:
+                return json.loads(r.read())
+        out = []
+        for _ in range(100):
+            with _open(url, extra, timeout) as r:
+                got = json.loads(r.read())
+                nxt = re.search(r'<([^>]+)>\s*;\s*rel="?next"?', r.headers.get("Link") or "")
+            out += got if isinstance(got, list) else []
+            if not nxt or not isinstance(got, list):
+                break
+            url = urllib.parse.urljoin(url, nxt.group(1))
+        return out
     except urllib.error.HTTPError as e:
         with e:
             host = urllib.parse.urlsplit(url).hostname
@@ -497,13 +578,11 @@ class Cancelled(EngineError):
 
 
 @contextlib.contextmanager
-def _one_download(part, label=""):
-    """Only one download writes a partial file at a time, across the server and a `pull` in a terminal: two would
-    interleave their bytes. The lock is held on an open file, so it dies with its process and a crashed pull
-    never blocks the next one. Only the holder removes the lock file, when its work is over: a refused pull that
-    removed it would let a third lock a fresh file beside the one still held."""
-    os.makedirs(os.path.dirname(part), exist_ok=True)
-    fh = open(part + ".lock", "a+b")
+def _file_lock(path, busy):
+    """Hold path + ".lock" for the length of the block, across processes (the server and a command in a terminal);
+    EngineError(busy, 409) when another holds it. Dies with its process: a crash never blocks the next one."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fh = open(path + ".lock", "a+b")
     held = False
     try:
         try:
@@ -516,14 +595,24 @@ def _one_download(part, label=""):
                 fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             held = True
         except OSError:
-            raise EngineError(f"{label or os.path.basename(part)} is already being downloaded by another pull: "
-                              "wait for it, or stop it first", 409)
+            raise EngineError(busy, 409) from None
         yield
     finally:
         if held:
             with contextlib.suppress(OSError):
-                os.remove(part + ".lock")
+                os.remove(path + ".lock")
         fh.close()
+
+
+@contextlib.contextmanager
+def _one_download(part, label=""):
+    """Only one download writes a partial file at a time, across the server and a `pull` in a terminal: two would
+    interleave their bytes. The lock is held on an open file, so it dies with its process and a crashed pull
+    never blocks the next one. Only the holder removes the lock file, when its work is over: a refused pull that
+    removed it would let a third lock a fresh file beside the one still held."""
+    with _file_lock(part, f"{label or os.path.basename(part)} is already being downloaded by another pull: wait "
+                          "for it, or stop it first"):
+        yield
 
 
 def _room_for(dest, need_bytes, label):
@@ -552,18 +641,24 @@ def fetch(url, dest, size=0, sha256=None, progress=None, label=""):
 
 
 def _fetch(url, dest, part, size, sha256, progress, label):
+    h, have = None, -1
     for attempt in range(5):
-        have = os.path.getsize(part) if os.path.exists(part) else 0
-        h = hashlib.sha256()
-        if have:
-            with open(part, "rb") as f:
-                for chunk in iter(lambda: f.read(1 << 22), b""):
-                    h.update(chunk)
+        on_disk = os.path.getsize(part) if os.path.exists(part) else 0
+        if h is None or on_disk != have:
+            # the hash of what is on disk: read once, then carried from try to try (a drop at 39 of 40 GB read the
+            # 39 GB again before every resume)
+            have, h = on_disk, hashlib.sha256()
+            if have:
+                with open(part, "rb") as f:
+                    for chunk in iter(lambda: f.read(1 << 22), b""):
+                        h.update(chunk)
         try:
             with _open(url, {"Range": f"bytes={have}-"} if have else None, timeout=120) as r:
                 if have and r.status != 206:
                     have, h = 0, hashlib.sha256()   # the server ignored the range: start again
                 total = size or (have + int(r.headers.get("Content-Length") or 0))
+                if not size and total > have:      # a plain link: its size is known only now
+                    _room_for(dest, total - have, label or os.path.basename(dest))
                 last = 0.0
                 with open(part, "ab" if have else "wb") as f:
                     while True:
@@ -577,15 +672,26 @@ def _fetch(url, dest, part, size, sha256, progress, label):
                             last = time.time()
                             progress({"status": f"pulling {label or os.path.basename(dest)}", "total": total,
                                       "completed": have})
-            if size and have < size:
-                raise OSError(f"connection closed at {have} of {size} bytes")
+            # a plain link has no size or checksum from a catalogue: the length the server announced is the check
+            # (a transfer cut off at 600 of 4096 bytes was stored as a whole model, engine QAQC 2026-12-19)
+            if total and have < total:
+                raise OSError(f"connection closed at {have} of {total} bytes")
             break
         except urllib.error.HTTPError as e:
             with e:
                 if e.code == 416 and have:      # the partial file is already everything: verify it below
                     break
+                if (e.code == 429 or e.code >= 500) and attempt < 4:
+                    # busy or briefly down (Hugging Face and its CDN both do it): wait, as asked if it says, and resume
+                    wait = e.headers.get("Retry-After") if e.headers else None
+                    time.sleep(min(60.0, float(wait)) if wait and wait.strip().isdigit() else 2 + 3 * attempt)
+                    continue
                 raise EngineError(f"download failed: HTTP {e.code} for {label or url}", 502)
-        except (urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            if getattr(e, "errno", None) == errno.ENOSPC:
+                # a full disk does not empty itself between tries: say so now (the partial file stays, to resume)
+                raise EngineError(f"the disk is full while downloading {label or os.path.basename(dest)}: free some "
+                                  f"space in {os.path.dirname(dest)} and pull again (it resumes)", 507) from None
             if attempt == 4:
                 raise EngineError(f"download failed after 5 tries: {getattr(e, 'reason', e)} "
                                   "(run the same pull again: it resumes)", 502)
@@ -616,16 +722,24 @@ def _link(src, dest):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     try:
         os.link(src, dest)
-    except OSError:
-        shutil.copyfile(src, dest + ".part")
-        os.replace(dest + ".part", dest)
+    except OSError:     # another drive (a file on D:, the store on C:): a copy
+        _room_for(dest, os.path.getsize(src), os.path.basename(src))
+        try:
+            shutil.copyfile(src, dest + ".part")
+            os.replace(dest + ".part", dest)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.remove(dest + ".part")
+            raise
 
 
 # ------------------------------------------------------------------ where a model comes from
-def hf_files(repo, helpers=None):
+def hf_files(repo, helpers=None, rev="main"):
     """[(quant, bytes, path, sha256, [every part])] for the GGUF weights in a Hugging Face repo, and its mmproj.
-    helpers, a list, gets the paths of the .gguf files left out because they are not models."""
-    tree = _json(f"https://huggingface.co/api/models/{repo}/tree/main?recursive=true")
+    helpers, a list, gets the paths of the .gguf files left out because they are not models. rev: a branch, tag
+    or commit (a /resolve/<rev>/ link names one)."""
+    tree = _json(f"https://huggingface.co/api/models/{repo}/tree/{urllib.parse.quote(rev, safe='')}?recursive=true",
+                 pages=True)
     ggufs = [f for f in tree if f.get("type") == "file" and str(f.get("path", "")).lower().endswith(".gguf")]
     oid = lambda f: (f.get("lfs") or {}).get("oid") or None   # noqa: E731
     mm = sorted((f for f in ggufs if "mmproj" in f["path"].lower()),
@@ -656,7 +770,8 @@ def parse_hf(spec):
     -> ('owner/repo', 'Q4_K_M' | None, file | None)."""
     s = re.sub(r"^(https?://)?(www\.)?(huggingface\.co|hf\.co)/", "", spec.strip())
     s = re.sub(r"^models/", "", s)
-    m = re.match(r"^([\w.-]+/[\w.-]+)/(?:resolve|blob)/[^/]+/(.+\.gguf)(?:\?.*)?$", s)
+    m = re.match(r"^([\w.-]+/[\w.-]+)/(?:resolve|blob)/[^/]+/(.+\.gguf)(?:\?.*)?$", s) or \
+        re.match(r"^([\w.-]+/[\w.-]+)/(?!(?:tree|resolve|blob)/)(.+\.gguf)$", s)   # hf.co/owner/repo/<file>.gguf
     if m:
         return m.group(1), None, urllib.parse.unquote(m.group(2))
     quant = None
@@ -668,6 +783,13 @@ def parse_hf(spec):
     if len(parts) != 2 or not all(re.fullmatch(r"[\w.-]+", p) for p in parts):
         raise EngineError(f"not a Hugging Face repo: {spec!r} (want owner/repo[:QUANT])", 400)
     return "/".join(parts), quant, None
+
+
+def hf_revision(spec):
+    """The branch, tag or commit a Hugging Face link names (/resolve/<rev>/, /blob/<rev>/, /tree/<rev>), else main."""
+    m = re.search(r"/(?:resolve|blob|tree)/([^/?#]+)", re.sub(r"^(https?://)?(www\.)?(huggingface\.co|hf\.co)/", "",
+                                                             spec.strip()))
+    return urllib.parse.unquote(m.group(1)) if m else "main"
 
 
 def fit_budget():
@@ -762,6 +884,8 @@ def too_big(name, need, totals=None):
     vram, ram = totals if totals is not None else memory_totals()
     if not ram or need + LOAD_HEADROOM <= vram + ram:
         return ""
+    if totals is None and not vram and not gpu_memory_known():
+        return ""      # a GPU whose memory nothing could read is not 0 GB: never "too big", never made smaller
     gib = 1 << 30
     return (f"{name} is {TOO_BIG_MARK}: it needs about {need / gib:.1f} GB, and this computer has "
             f"{vram / gib:.1f} GB of GPU memory and {ram / gib:.1f} GB of RAM in all. Pick a smaller model, or a "
@@ -782,26 +906,164 @@ _BUFFER = re.compile(r"(\S+) model buffer size =\s*([\d.]+) MiB")
 
 # KV CACHE WHEN A MODEL OVERFLOWS THE GPU. Weights the card cannot hold run from RAM on the CPU, and while they do the
 # GPU mostly waits on them. A q8_0 cache takes half the GPU memory of the default f16 one with a quality loss too
-# small to measure in practice, so llama.cpp's fit puts that much more of the model on the card. Used only when the
-# model file alone is larger than the card's free memory (a model that fits keeps the full-precision cache).
+# small to measure in practice, so llama.cpp's fit puts that much more of the model on the card. Used when the model
+# and its f16 cache at the smallest window it gets (32k in auto) do not both fit the card's free memory; a model
+# that fits with its cache keeps the full-precision one. Until 2026-12-19 only the model file counted: qwen3 8B (5.0
+# GB) on an RX 7700S (7.4 GB free) fitted, its 4.5 GB cache did not, and it ran 25 of 37 layers on the GPU at 19
+# tokens/s; with q8_0, 33 of 37 at 29 tokens/s (llama.cpp b13521, engine QAQC).
 # GNOC_ENGINE_KV: "auto" (default), "f16" never quantise, "q8_0"/"q4_0" always.
 KV_MODE = (os.environ.get("GNOC_ENGINE_KV", "auto") or "auto").strip().lower()
+# the longest input an embedding runner takes at once (its batch); a longer one is cut to this (Ollama's truncate)
+EMBED_BATCH = int(os.environ.get("GNOC_ENGINE_EMBED_BATCH", "4096") or 4096)
 
 
-def overflow_args(exe, size, free_vram_bytes, mode=None):
+def kv_cache_bytes(man, ctx):
+    """About how many bytes an f16 KV cache of `ctx` tokens takes for this model, read from its GGUF header; 0 when
+    it cannot be told. High rather than low where the header is not specific: layers of a hybrid model that are not
+    attention hold none, and sliding-window layers only their window."""
+    try:
+        md = gguf_meta(blob_path(man["model"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+    arch = md.get("general.architecture") or ""
+
+    def num(key, default=0):
+        v = md.get(f"{arch}.{key}")
+        return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else default
+    layers, heads = num("block_count"), num("attention.head_count")
+    kv_heads = num("attention.head_count_kv", heads)
+    width = num("embedding_length")
+    k_len = num("attention.key_length", width // heads if heads else 0)
+    v_len = num("attention.value_length", k_len)
+    if not (layers and kv_heads and k_len and ctx):
+        return 0
+    interval = num("full_attention_interval")
+    if interval > 1:                  # a hybrid: one attention layer in every `interval`, the rest hold no cache
+        layers = max(1, layers // interval)
+    per_token = kv_heads * (k_len + v_len) * 2           # f16: two bytes a value
+    window = num("attention.sliding_window")
+    if window and window < ctx:       # half its layers see only the window: the usual split is that or fewer
+        return layers // 2 * per_token * window + (layers - layers // 2) * per_token * ctx
+    return layers * per_token * ctx
+
+
+def overflow_args(exe, size, free_vram_bytes, mode=None, kv_bytes=0):
     """llama-server arguments that give an overflowing model more room on the GPU: a quantised KV cache (which
-    needs flash attention). [] when the model fits, the GPU is unknown, or this build lacks the flags."""
+    needs flash attention). [] when the model and its f16 cache of `kv_bytes` fit, the GPU is unknown, or this build
+    lacks the flags."""
     mode = (mode or KV_MODE)
     if mode in ("f16", "off", "none", "0"):
         return []
     if mode == "auto":
-        if not size or not free_vram_bytes or size <= free_vram_bytes - FIT_MARGIN * (1 << 20):
+        if not size or not free_vram_bytes or size + kv_bytes <= free_vram_bytes - FIT_MARGIN * (1 << 20):
             return []
         mode = "q8_0"
     if mode not in ("q8_0", "q4_0") or not (server_supports(exe, "-ctk") and server_supports(exe, "-ctv")):
         return []
     fa = ["-fa", "on"] if server_supports(exe, "-fa") else []
     return fa + ["-ctk", mode, "-ctv", mode]
+
+
+def mmproj_offload_args(exe, man, free_vram_bytes):
+    """['--no-mmproj-offload'] when the model and its vision projector do not both fit the GPU's free memory: the
+    projector then runs on the CPU and its room on the card goes to the model's layers. llama.cpp's fit reserves the
+    projector's memory on the GPU first: Muse-Glimmer 1.5 30B IQ2_XXS with its 3.6 GB F16 projector had 11 of its
+    53 layers on an RX 7700S (7.4 GB free), and 43 with the projector on the CPU (llama.cpp b13521, 2026-12-19),
+    all to make images faster, which a chat rarely sends. [] when both fit, the GPU is unknown, or this build lacks
+    the flag."""
+    mm_rel = man.get("mmproj")
+    if not mm_rel or not free_vram_bytes:
+        return []
+    files = man.get("files") or {}
+    mm = int(files.get(mm_rel) or 0)
+    if not mm:
+        with contextlib.suppress(OSError):
+            mm = os.path.getsize(blob_path(mm_rel))
+    weights = int(man.get("size") or 0) - mm
+    if not mm or weights <= 0 or weights + mm <= free_vram_bytes - FIT_MARGIN * (1 << 20):
+        return []
+    return ["--no-mmproj-offload"] if server_supports(exe, "--no-mmproj-offload") else []
+
+
+# llama.cpp's log line prefix: elapsed time, level, component ("0.18.922.652 E mtmd_init_from_file: ..." or
+# "0.18.922.656 E srv    load_model: ...").
+_LLAMA_PREFIX = re.compile(r"^\d+\.\d{2}\.\d{3}\.\d{3}\s+[EWIDT]\s+(?:(?:srv|cmn|ggml|main|llama)\s+)?")
+# A model newer than this llama.cpp: an architecture, tokenizer, tensor type or projector type it does not know
+# yet. llama.cpp names them in plain words; a newer build usually reads the file.
+# what only a newer llama.cpp reads; and tensors missing, which a newer one may also explain (a damaged file too)
+_NEWER_ONLY = re.compile(r"(?i)unknown model architecture|unsupported model architecture|unknown projector type|"
+                         r"unknown pre-tokenizer type|unknown tokenizer|invalid ggml type|unknown ggml type|"
+                         r"gguf version \d+ is not supported")
+_TENSOR_ONLY = re.compile(r"(?i)wrong number of tensors|missing tensor '")
+_TOO_NEW = re.compile(_NEWER_ONLY.pattern + "|" + _TENSOR_ONLY.pattern[4:])
+# The model loaded and the vision projector beside it did not: llama-server then exits, and the whole model failed
+# for the sake of images (Muse-Glimmer 1.5 30B on llama.cpp b12608: "unknown projector type: muse-glimmer-1.5",
+# 2026-12-19).
+_PROJECTOR_FAIL = re.compile(r"(?i)failed to load multimodal model|mtmd_init_from_file: error|"
+                             r"failed to load mmproj|clip_init: failed|clip_model_loader: .*(?:error|failed)")
+
+
+def load_failure(log_text):
+    """(too_new, projector) from a llama-server log that ended a load: this llama.cpp cannot read the model or its
+    projector (a newer build may), and the failure is the projector's (the model itself loaded)."""
+    t = log_text or ""
+    return bool(_TOO_NEW.search(t)), bool(_PROJECTOR_FAIL.search(t))
+
+
+_BAD_PROJECTORS: dict = {}
+
+
+def _projector_file():
+    return os.path.join(HOME, "projectors-text-only.json")
+
+
+def _projector_bad(mm_rel, tag=None):
+    """True when this llama.cpp build has already failed to load this projector: the model then loads text-only
+    straight away, without a load that fails first."""
+    tag = tag if tag is not None else (build_info().get("tag") or "")
+    if not _BAD_PROJECTORS:
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            with open(_projector_file()) as f:
+                _BAD_PROJECTORS.update({k: str(v) for k, v in json.load(f).items()})
+    return _BAD_PROJECTORS.get(str(mm_rel)) == tag
+
+
+def _mark_projector_bad(mm_rel, tag=None):
+    tag = tag if tag is not None else (build_info().get("tag") or "")
+    _projector_bad(mm_rel, tag)    # read what is saved first
+    _BAD_PROJECTORS[str(mm_rel)] = tag
+    with contextlib.suppress(OSError):
+        _write_json(_projector_file(), _BAD_PROJECTORS)
+
+
+_UPDATE_LOCK = threading.Lock()
+_UPDATE_TRIED: dict = {}     # llama.cpp tag -> when a model too new for it last asked for a newer one
+UPDATE_RETRY_SECS = 6 * 3600
+
+
+def update_for_new_model(name, say=print):
+    """Install the newest llama.cpp because `name` is newer than the build in use. True when a newer build was
+    installed (load again), False when there is none, the update failed, it was tried for this build in the last
+    hours, or the engine runs a llama-server it did not install itself (GNOC_LLAMA_SERVER, one on PATH).
+    GNOC_ENGINE_AUTO_UPDATE=0 turns it off."""
+    if os.environ.get("GNOC_ENGINE_AUTO_UPDATE", "1") == "0" or os.environ.get("GNOC_LLAMA_SERVER"):
+        return False
+    with _UPDATE_LOCK:
+        tag = str(build_info().get("tag") or "")
+        if not tag or time.time() - _UPDATE_TRIED.get(tag, 0) < UPDATE_RETRY_SECS:
+            return False
+        _UPDATE_TRIED[tag] = time.time()
+        say(f"gnoc-engine: {name} is newer than llama.cpp {tag}: fetching the newest llama.cpp to load it")
+        try:
+            res = update()
+        except Exception as e:  # noqa: BLE001 - offline, or GitHub refused: the load's own error is said instead
+            say(f"gnoc-engine: llama.cpp update failed: {type(e).__name__}: {e}")
+            return False
+        if res.get("changed"):
+            say(f"gnoc-engine: llama.cpp {res.get('was') or '?'} -> {res.get('tag')}; loading {name} again")
+            return True
+        say(f"gnoc-engine: llama.cpp {tag} is already the newest build")
+        return False
 
 
 def placement(log_text):
@@ -882,7 +1144,12 @@ def _fetch_blob(url, size, sha, progress, label, key=None):
         fetch(url, final, size, sha, progress, label)
         return _rel(sha), sha
     sha = fetch(url, tmp, size, sha, progress, label)
-    os.replace(tmp, blob_path(_rel(sha)))
+    final = blob_path(_rel(sha))
+    try:
+        os.replace(tmp, final)
+    except FileNotFoundError:   # a second pull of the same file moved it a moment ago
+        if not os.path.exists(final):
+            raise
     return _rel(sha), sha
 
 
@@ -921,15 +1188,16 @@ def _choose_hf_row(repo, rows, quant, want_file, progress):
 
 def _pull_hf(spec, progress):
     repo, quant, want_file = parse_hf(spec)
+    rev = hf_revision(spec)
     helpers = []
-    rows, mm = hf_files(repo, helpers)
+    rows, mm = hf_files(repo, helpers, rev)
     if not rows and helpers:
         raise EngineError(not_a_model(helper_kind_by_name(want_file or quant or helpers[0]) or
                                       helper_kind_by_name(helpers[0]), want_file or quant or helpers[0]), 422)
     if not rows:
         raise EngineError(f"{repo} has no .gguf files (search Hugging Face for a GGUF build of it)", 404)
     (_q, _size, path, sha, parts), quant = _choose_hf_row(repo, rows, quant, want_file, progress)
-    base = f"https://huggingface.co/{repo}/resolve/main/"
+    base = f"https://huggingface.co/{repo}/resolve/{urllib.parse.quote(rev, safe='')}/"
     kind = remote_kind(base + urllib.parse.quote(parts[0][0]))
     if kind != "model":     # named like a model, but its header says otherwise: nothing is downloaded
         raise EngineError(not_a_model(kind, path, sorted(k for k, r in _by_quant(rows).items() if r[2] != path)), 422)
@@ -941,6 +1209,10 @@ def _pull_hf(spec, progress):
         # a split GGUF: llama.cpp finds the other parts by their file names, so the set keeps them, in one directory
         sha = sha or name_key
         d = os.path.join(BLOBS, f"sha256-{sha}.d")
+        # room for the whole set first: one part at a time, a 5 x 50 GB set failed on its fourth part
+        _room_for(os.path.join(d, "x"), sum(size - (os.path.getsize(os.path.join(d, os.path.basename(part)))
+                                                    if os.path.exists(os.path.join(d, os.path.basename(part))) else 0)
+                                            for part, size, _s in parts), os.path.basename(path))
         for part, size, part_sha in parts:
             fetch(base + urllib.parse.quote(part), os.path.join(d, os.path.basename(part)), size, part_sha, progress,
                   os.path.basename(part))
@@ -951,7 +1223,13 @@ def _pull_hf(spec, progress):
         mm_path, mm_size, mm_sha = mm
         mm_rel, _ = _fetch_blob(base + urllib.parse.quote(mm_path), mm_size, mm_sha, progress,
                                 os.path.basename(mm_path), key="mm-" + (mm_sha or "x")[:24])
-    return Pulled(f"hf.co/{repo}:{quant}" if quant else f"hf.co/{repo}/{path}", rel, mm_rel, {}, sha)
+    # the source is what `repair` and a second pull take again (parse_hf reads hf.co/owner/repo/<file> back now);
+    # a file from another branch or tag is kept as its link, which names the revision
+    if rev != "main":
+        src = f"{base}{urllib.parse.quote(path)}"
+    else:
+        src = f"hf.co/{repo}:{quant}" if quant else f"hf.co/{repo}/{path}"
+    return Pulled(src, rel, mm_rel, {}, sha)
 
 
 def _refuse_helper(rel, label):
@@ -1030,11 +1308,39 @@ def _pull_registry(name, progress):
     return Pulled(n, rels["model"], rels.get("projector"), params, _layer_sha(layers["model"]))
 
 
+def _pull_split_url(url, progress):
+    """A split GGUF from a plain link: every part, named as llama.cpp looks for them, in one directory of the store
+    (only part 1 was fetched, and stored under its checksum where llama.cpp could not find the rest)."""
+    u = urllib.parse.urlsplit(url)
+    m = SPLIT_RE.search(u.path)
+    stem, total = u.path[:m.start()], int(m.group(2))
+    key = hashlib.sha256((u.netloc + stem).encode()).hexdigest()
+    d = os.path.join(BLOBS, f"sha256-{key}.d")
+    names = [f"{os.path.basename(stem)}-{i:05d}-of-{total:05d}.gguf" for i in range(1, total + 1)]
+    for i, n in enumerate(names, 1):
+        part_url = urllib.parse.urlunsplit(u._replace(path=f"{stem}-{i:05d}-of-{total:05d}.gguf"))
+        fetch(part_url, os.path.join(d, n), 0, None, progress, n)
+    first = os.path.join(d, names[0])
+    try:
+        gguf_meta(first, limit=1)
+    except (ValueError, OSError):
+        shutil.rmtree(d, ignore_errors=True)
+        raise
+    return Pulled(url, os.path.join("blobs", f"sha256-{key}.d", names[0]), None, {}, key)
+
+
 def _pull_url(url, progress):
+    if SPLIT_RE.search(urllib.parse.urlsplit(url).path):
+        return _pull_split_url(url, progress)
     label = os.path.basename(urllib.parse.urlsplit(url).path) or "model.gguf"
     tmp = os.path.join(BLOBS, "incoming-" + hashlib.sha256(url.encode()).hexdigest()[:24])
     sha = fetch(url, tmp, 0, None, progress, label)
-    gguf_meta(tmp, limit=1)        # refuse a page or an archive before it is filed as a model
+    try:
+        gguf_meta(tmp, limit=1)    # refuse a page or an archive before it is filed as a model
+    except (ValueError, OSError):
+        with contextlib.suppress(OSError):
+            os.remove(tmp)         # a retry of the URL must download again, not reuse the bad file
+        raise
     os.replace(tmp, blob_path(_rel(sha)))
     return Pulled(url, _rel(sha), None, {}, sha)
 
@@ -1051,10 +1357,15 @@ def _pull_file(path, progress):
     if split:
         sha = hashlib.sha256(path.encode()).hexdigest()
         d = os.path.join(BLOBS, f"sha256-{sha}.d")
-        stem = base[:split.start()]
-        for f in os.listdir(folder):
-            if f.startswith(stem + "-") and SPLIT_RE.search(f):
-                _link(os.path.join(folder, f), os.path.join(d, f))
+        stem, total = base[:split.start()], int(split.group(2))
+        want = [f"{stem}-{i:05d}-of-{total:05d}.gguf" for i in range(1, total + 1)]
+        gone = [f for f in want if not os.path.isfile(os.path.join(folder, f))]
+        if gone:     # linked as it was, the set loaded with a "missing tensor" error and repair linked it again
+            raise EngineError(f"{base} is one part of {total}, and {len(gone)} of them are not in {folder} "
+                              f"({', '.join(gone[:3])}{' ...' if len(gone) > 3 else ''}): put every part there first",
+                              400)
+        for f in want:
+            _link(os.path.join(folder, f), os.path.join(d, f))
         return Pulled(path, os.path.join("blobs", f"sha256-{sha}.d", base), None, {}, sha)
     sha = _sha(path)
     _link(path, blob_path(_rel(sha)))
@@ -1090,7 +1401,18 @@ def _pull_source(src, progress, local_ok):
     if canon(src) in LIBRARY:       # stored under the name asked for, fetched from the publisher's repo
         return _pull_hf(LIBRARY[canon(src)], progress)._replace(source=canon(src))
     if re.fullmatch(r"[\w.-]+/[\w.-]+(:[\w.-]+)?", src) and not get(src):
-        return _pull_hf(src, progress)
+        try:
+            return _pull_hf(src, progress)
+        except EngineError as e:
+            # owner/name:tag is also how the Ollama registry names community models (huihui_ai/...): Hugging Face
+            # has no such repo, so the registry is asked before the pull fails
+            if e.status != 404 or "answered 404" not in str(e):
+                raise
+            try:
+                return _pull_registry(src, progress)
+            except EngineError:
+                raise EngineError(f"{src} is neither a Hugging Face repo nor a model in the Ollama registry", 404) \
+                    from None
     return _pull_registry(src, progress)
 
 
@@ -1101,18 +1423,30 @@ def pull(source, name=None, params=None, progress=None, local_ok=True):
     if not src:
         raise EngineError("pull needs a model", 400)
     os.makedirs(BLOBS, exist_ok=True)
+    _NET.public_only = not local_ok
     try:
         got = _pull_source(src, progress, local_ok)
     except ValueError as e:
         raise EngineError(str(e), 400)
+    finally:
+        _NET.public_only = False
     _refuse_helper(got.model, got.source)
     if progress:
         progress({"status": "writing manifest"})
-    man = _save(name or _default_name(got.source), got.model, got.mmproj, dict(got.params, **(params or {})),
-                got.source, got.digest)
+    if not name:
+        # two links ending in model.gguf both became "model", the second replacing the first and orphaning its file
+        name, n = _default_name(got.source), 1
+        stem, _c, tag = name.rpartition(":") if ":" in name.rsplit("/", 1)[-1] else (name, "", "")
+        while (get(name) or {}).get("source") not in (None, got.source) and n < 100:
+            n += 1
+            name = f"{stem}-{n}" + (f":{tag}" if tag else "")     # qwen3-2:8b, not qwen3:8b-2
+        if n > 1 and progress:
+            progress({"status": f"note: another model is already called {_default_name(got.source)}; this one is "
+                                f"{name}"})
+    man = _save(name, got.model, got.mmproj, dict(got.params, **(params or {})), got.source, got.digest)
     if not man["info"].get("has_template") and progress:
         progress({"status": "note: this file carries no chat template, so llama.cpp will use ChatML"})
-    return man
+    return _auto_quant_after_pull(man, progress)
 
 
 def _ollama_manifests():
@@ -1376,8 +1710,426 @@ def repair(name, progress=None, local_ok=True, deep=False):
     left = health(need(man["name"]))
     if left:
         raise EngineError(f"{shown(man['name'])} was downloaded again but still cannot load: {left}", 500)
+    if (man.get("quantized") or {}).get("to"):
+        # it was made smaller here once: the download is the big original again, so make the same copy again
+        quantize(man["name"], man["quantized"]["to"], progress)
     return {"name": shown(man["name"]), "repaired": True, "why": why, "source": src, "erased": erased,
             "repointed": [shown(m["name"]) for m in users if m["name"] != man["name"]]}
+
+
+# ------------------------------------------------------------------ making a model smaller
+# A GGUF bigger than this computer's GPU memory and RAM together can never load (too_big). Rather than refuse it,
+# the engine makes a smaller copy that fits with llama-quantize, which ships in every llama.cpp build it installs
+# (Linux, macOS and the Windows CUDA and Vulkan zips). It runs on its own after a download that turns out too big,
+# in the background when a too-big model already in the store is asked for, and on demand (gnoc engine quantize).
+# Quantising an already-quantised file again costs more quality than quantising its F16 original, so a repo's own
+# smaller file is always the first choice (pick_quant); this is for when there is none. Only the k-quants are
+# targets: IQ1/IQ2 need an importance matrix the engine does not have. GNOC_ENGINE_AUTO_QUANT=0 turns it off.
+AUTO_QUANT = os.environ.get("GNOC_ENGINE_AUTO_QUANT", "1") != "0"
+# what the engine makes, best first, with bits per weight as llama.cpp's k-quants come out on current models
+QUANT_TARGETS = (("Q8_0", 8.5), ("Q6_K", 6.6), ("Q5_K_M", 5.7), ("Q4_K_M", 4.9), ("Q3_K_M", 4.0), ("Q2_K", 3.4))
+QUANT_GOOD_FLOOR = "Q3_K_M"   # below this, quality drops fast: Q2_K only when nothing better fits at all
+_SOURCE_BPW = {"F32": 32, "F16": 16, "BF16": 16, "Q8_0": 8.5, "Q6_K": 6.56, "Q5_1": 6.0, "Q5_K_M": 5.69,
+               "Q5_K_S": 5.54, "Q5_0": 5.5, "Q4_1": 5.0, "Q4_K_M": 4.85, "Q4_K_S": 4.58, "Q4_0": 4.55, "IQ4_NL": 4.5,
+               "Q3_K_L": 4.27, "IQ4_XS": 4.25, "Q3_K_M": 3.91, "IQ3_M": 3.66, "Q3_K_S": 3.5, "IQ3_S": 3.44,
+               "IQ3_XS": 3.3, "IQ3_XXS": 3.06, "Q2_K": 2.96, "IQ2_M": 2.7, "Q2_K_S": 2.6, "IQ2_S": 2.5,
+               "IQ2_XS": 2.31, "IQ2_XXS": 2.06, "IQ1_M": 1.75, "IQ1_S": 1.56, "MXFP4_MOE": 4.25, "MXFP4": 4.25,
+               "TQ2_0": 2.06, "TQ1_0": 1.69}
+_QUANT_LINE = re.compile(r"\[\s*(\d+)\s*/\s*(\d+)\s*\]")
+QUANT_JOBS: dict = {}
+_QUANT_LOCK = threading.Lock()
+_QUANT_BUSY: set = set()         # model files being quantised in this process
+_QUANT_CANCEL: set = set()       # ... of which a cancel was asked for
+_QUANT_PROCS: dict = {}          # model file -> its running llama-quantize
+_QUANT_QUEUE = collections.OrderedDict()   # canon name -> (target, est): waiting for the running job
+QUANT_RETRY_S = 600              # a failed background job is tried again when the model is asked for after this
+
+
+def quantizer_path():
+    """llama-quantize beside the llama-server in use, else one on PATH. None when there is none."""
+    exe = server_path()
+    if exe:
+        q = os.path.join(os.path.dirname(exe), _exe("llama-quantize"))
+        if os.path.isfile(q):
+            return q
+    return shutil.which(_exe("llama-quantize"))
+
+
+def _weights_bytes(man):
+    """Bytes of the model's own weights (the manifest's size less its vision projector)."""
+    files = man.get("files") or {}
+    if files.get(man.get("model")):
+        return int(files[man["model"]])
+    return int(man.get("size") or 0) - int(files.get(man.get("mmproj")) or 0)
+
+
+def _source_bpw(man):
+    """Bits per weight of the stored file: from its quantisation, else from its size label (28B), else None."""
+    info = man.get("info") or {}
+    q = str(info.get("quantization_level") or "").upper()
+    if q in _SOURCE_BPW:
+        return _SOURCE_BPW[q]
+    m = re.fullmatch(r"(?i)\s*(?:(\d+)x)?([\d.]+)\s*([KMBT])\s*(?:-A[\d.]+[KMBT])?\s*",
+                     str(info.get("parameter_size") or ""))
+    if m:     # 8x7B: eight experts of 7B (shared layers make it a little less; high bits per weight err safe)
+        n = float(m.group(2)) * {"K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}[m.group(3).upper()] * int(m.group(1) or 1)
+        if n:
+            return _weights_bytes(man) * 8 / n
+    return None
+
+
+def quant_estimate(man, target):
+    """Bytes the weights come to at `target`, or 0 when the stored file's bits per weight are unknown."""
+    bpw = _source_bpw(man)
+    want = dict(QUANT_TARGETS).get(target)
+    return int(_weights_bytes(man) * want / bpw) if bpw and want else 0
+
+
+def plan_quant(man, totals=None):
+    """(target, estimated bytes of the whole model at it, '') for the best quantisation that fits this computer:
+    the best one that sits mostly on the GPU (down to Q3_K_M), else the best one that runs at all, split between
+    the GPU and RAM. (None, 0, why) when nothing smaller fits or the file cannot be sized."""
+    vram, ram = totals if totals is not None else memory_totals()
+    well, at_all, _what = budget_for(gpu()[0] if totals is None else "", vram, ram)
+    weights = _weights_bytes(man)
+    extra = int(man.get("size") or 0) - weights          # the vision projector rides along at its own size
+    if not _source_bpw(man):
+        return None, 0, (f"the size of {shown(man['name'])}'s weights per parameter is not known, so the engine "
+                         "cannot tell which quantisation fits: name one (gnoc engine quantize <model> Q4_K_M)")
+    room = (vram + ram - LOAD_HEADROOM) if ram else float("inf")
+    rows = [(q, quant_estimate(man, q) + extra) for q, _b in QUANT_TARGETS]
+    rows = [(q, n) for q, n in rows if n and n - extra < weights * 0.9]    # only a real saving
+    good = [q for q, _b in QUANT_TARGETS][:[q for q, _b in QUANT_TARGETS].index(QUANT_GOOD_FLOOR) + 1]
+    for limit, allowed in ((well, good), (at_all, None), (room, None)):
+        pick = next(((q, n) for q, n in rows if n <= min(limit, room) and (allowed is None or q in allowed)), None)
+        if pick:
+            return pick[0], pick[1], ""
+    smallest = rows[-1] if rows else None
+    return None, 0, (f"even {smallest[0]} (about {smallest[1] / 1e9:.1f} GB) is more than this computer holds"
+                     if smallest else "no smaller quantisation would save room")
+
+
+def _drop_unused(rels):
+    """Remove these store files (or split-model folders) when no manifest uses them any more. Only inside blobs/."""
+    left = {x["model"] for x in models()} | {x["mmproj"] for x in models() if x.get("mmproj")}
+    freed = 0
+    for rel in rels:
+        if not rel or rel in left:
+            continue
+        top = os.path.join(BLOBS, os.path.relpath(blob_path(rel), BLOBS).split(os.sep)[0])
+        if not os.path.realpath(top).startswith(os.path.realpath(BLOBS) + os.sep):
+            continue
+        size = 0
+        with contextlib.suppress(OSError):
+            size = _set_size(blob_path(rel)) if os.path.isfile(blob_path(rel)) else 0
+        if os.path.isdir(top):
+            shutil.rmtree(top, ignore_errors=True)
+        else:
+            with contextlib.suppress(OSError):
+                os.remove(top)
+        if not os.path.exists(top):   # Windows keeps a file a process still has open: then it was not freed
+            freed += size
+    return freed
+
+
+def _quantize_file(man, target, est, say):
+    """Run llama-quantize on a stored model's weights -> the path of a checked .part file in blobs/ (the caller
+    keeps or removes it). Raises EngineError when it fails."""
+    exe = quantizer_path()
+    label = shown(man["name"])
+    src_q = str((man.get("info") or {}).get("quantization_level") or "").upper()
+    os.makedirs(BLOBS, exist_ok=True)
+    tmp = os.path.join(BLOBS, f"quant-{secrets.token_hex(6)}.gguf.part")
+    _room_for(tmp, est or _weights_bytes(man), f"a {target} copy of {label}")
+    cmd = [exe] + (["--allow-requantize"] if src_q not in ("F32", "F16", "BF16") else []) + \
+        [blob_path(man["model"]), tmp, target, str(max(1, os.cpu_count() or 1))]
+    status = f"making {label} smaller: {src_q or 'its file'} -> {target}" + (
+        f" (about {est / 1e9:.1f} GB)" if est else "")
+    say({"status": status})
+    env = dict(os.environ)
+    env["LD_LIBRARY_PATH"] = os.pathsep.join(_lib_dirs(exe) + ([env["LD_LIBRARY_PATH"]]
+                                                               if env.get("LD_LIBRARY_PATH") else []))
+    tail = collections.deque(maxlen=12)
+    p = None
+    try:
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             env=env, text=True, errors="replace", bufsize=1)
+        _QUANT_PROCS[man["model"]] = p
+        for line in p.stdout:
+            line = line.rstrip()
+            if line:
+                tail.append(line)
+            m = _QUANT_LINE.search(line)
+            if m and int(m.group(2)):
+                # in bytes of the copy being made, as every pull display reads total/completed: tensor i of n
+                size = est or _weights_bytes(man)
+                say({"status": status, "total": size, "completed": size * int(m.group(1)) // int(m.group(2))})
+        rc = p.wait()
+        if man["model"] in _QUANT_CANCEL:
+            raise Cancelled(f"making {label} smaller was cancelled; it stays as it was", 499)
+        if rc != 0 or not os.path.isfile(tmp):
+            bad = [ln for ln in tail if re.search(r"(?i)error|failed|cannot|unable|invalid|unknown", ln)]
+            raise EngineError(f"llama-quantize could not make {label} {target}: "
+                              + (" | ".join((bad or list(tail))[-3:])[:400] or f"exit {rc}"), 500)
+        say({"status": f"checking the {target} copy"})
+        kind = gguf_kind(gguf_meta(tmp, limit=64))
+        if kind != "model":
+            raise EngineError(f"llama-quantize wrote a {kind}, not a model", 500)
+        return tmp
+    except BaseException:
+        if p is not None and p.poll() is None:   # the caller went away (a Stop): llama-quantize stops with it
+            p.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                p.wait(10)
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+    finally:
+        if p is not None and _QUANT_PROCS.get(man["model"]) is p:
+            _QUANT_PROCS.pop(man["model"], None)
+
+
+def stop_quantizers():
+    """End every llama-quantize this process started (the engine is stopping): a daemon thread's own cleanup never
+    runs at exit, and the copy went on writing a multi-GB .part nothing would ever use (engine QAQC 2026-12-19)."""
+    for p in list(_QUANT_PROCS.values()):
+        with contextlib.suppress(OSError):
+            p.kill()
+    _QUANT_PROCS.clear()
+
+
+def sweep_quant_parts(age=900):
+    """Remove the half-made copies a killed engine left in blobs/ (quant-*.part untouched for `age` seconds: one
+    being written now is touched every moment)."""
+    with contextlib.suppress(OSError):
+        for f in os.listdir(BLOBS):
+            path = os.path.join(BLOBS, f)
+            if f.startswith("quant-") and f.endswith(".part") and time.time() - os.path.getmtime(path) > age:
+                with contextlib.suppress(OSError):
+                    os.remove(path)
+
+
+def cancel_quantize(name):
+    """Stop making `name` smaller (running, or waiting in the queue). True when there was something to stop."""
+    man = need(name)
+    key = canon(man["name"])
+    with _QUANT_LOCK:
+        queued = _QUANT_QUEUE.pop(key, None) is not None
+        p = _QUANT_PROCS.get(man["model"])
+        if p is not None:
+            _QUANT_CANCEL.add(man["model"])
+    if p is not None:
+        with contextlib.suppress(OSError):
+            p.kill()
+    return queued or p is not None
+
+
+def quantize(name, target=None, progress=None):
+    """_quantize, once at a time for a model file: a second request for the same one (a chat asking for it while
+    the copy after its download is being made, or `quantize` in a terminal) is refused with 409 instead of running
+    a second llama-quantize on it beside the first."""
+    man = need(name)
+    key = man["model"]
+    with _QUANT_LOCK:
+        if key in _QUANT_BUSY:
+            raise EngineError(f"{shown(man['name'])} is already being made smaller: wait for it, or stop it with  "
+                              f"{PROG} quantize {shown(man['name'])} --cancel", 409)
+        _QUANT_BUSY.add(key)
+        _QUANT_CANCEL.discard(key)
+    try:
+        with _file_lock(os.path.join(BLOBS, "quant-" + hashlib.sha256(key.encode()).hexdigest()[:16]),
+                        f"{shown(man['name'])} is already being made smaller by another {PROG}"):
+            return _quantize(name, target, progress)
+    finally:
+        with _QUANT_LOCK:
+            _QUANT_BUSY.discard(key)
+            _QUANT_CANCEL.discard(key)
+
+
+def _quantize(name, target=None, progress=None):
+    """Replace a stored model's weights with a smaller quantisation made by llama-quantize: `target` (Q4_K_M...),
+    or the best one that fits this computer (plan_quant). Without a target, a copy that still does not fit (an
+    estimate off: a small model keeps its large embedding tables at high precision, and Q6_K of a 135M Q8_0 came
+    out 23% over) is thrown away and the next smaller one is made FROM THE SAME FILE: the model is quantised once,
+    never a copy of a copy. Every name that used the same file (an alias) moves to the new one, and the old file
+    is removed once nothing uses it. Returns the new manifest."""
+    say = progress or (lambda row: None)
+    man = need(name)
+    label = shown(man["name"])
+    if not quantizer_path():
+        raise EngineError(f"this llama.cpp build has no llama-quantize to make {label} smaller: "
+                          f"{PROG} update (or {PROG} install) fetches one that has", 501)
+    src_q = str((man.get("info") or {}).get("quantization_level") or "").upper()
+    extra = int(man.get("size") or 0) - _weights_bytes(man)
+    names = [q for q, _b in QUANT_TARGETS]
+    if target:
+        target = str(target).strip().upper()
+        if target not in names:
+            raise EngineError(f"{target} is not one the engine makes; pick one of " + ", ".join(names), 400)
+        tries = [target]
+    else:
+        target, _est, why = plan_quant(man)
+        if not target:
+            raise EngineError(f"{label} cannot be made small enough for this computer: {why}", 507)
+        tries = names[names.index(target):]
+    if tries == [src_q]:
+        raise EngineError(f"{label} is already {src_q}", 400)
+    tries = [q for q in tries if q != src_q]
+    tmp = None
+    for i, q in enumerate(tries):
+        tmp = _quantize_file(man, q, quant_estimate(man, q) + extra, say)
+        got = os.path.getsize(tmp) + extra
+        if len(tries) == 1 or not too_big(label, got):
+            target = q
+            break
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        tmp = None
+        if man["model"] in _QUANT_CANCEL:
+            raise Cancelled(f"making {label} smaller was cancelled; it stays as it was", 499)
+        if i + 1 < len(tries):
+            say({"status": f"{q} came to {got / 1e9:.2f} GB, still {TOO_BIG_MARK}: making {tries[i + 1]} from the "
+                           "original instead"})
+    if not tmp:    # the original stays as it was
+        raise EngineError(f"{label} cannot be made small enough for this computer: even {tries[-1]} is "
+                          f"{TOO_BIG_MARK}", 507)
+    try:
+        sha = _sha(tmp)
+        rel = _rel(sha)
+        os.replace(tmp, blob_path(rel))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+    old = man["model"]
+    users = [m for m in models() if m.get("model") == old] or [man]
+    done = {"from": src_q, "to": target, "was_bytes": _weights_bytes(man), "at": _now().isoformat()}
+    for m in users:
+        with contextlib.suppress(Exception):
+            POOL.unload(m["name"])   # a loaded runner holds the old file open, and Windows will not remove it
+        body = _save(m["name"], rel, m.get("mmproj"), m.get("params") or {}, m.get("source") or "", sha)
+        body["quantized"] = dict(done)
+        if (m.get("quantized") or {}).get("from"):
+            body["quantized"]["from"] = m["quantized"]["from"]    # the original download's, through a second pass
+        _write_json(_mpath(m["name"]), body)
+    freed = _drop_unused([old])
+    new = need(name)
+    say({"status": f"{label} is now {target}: {new['size'] / 1e9:.1f} GB"
+         + (f" (the {done['was_bytes'] / 1e9:.1f} GB {src_q or 'original'} file was removed)" if freed else "")})
+    return new
+
+
+def quant_job(name):
+    """The background quantisation of this model, if one ran in this engine: {target, est, done, total, error,
+    finished}."""
+    return QUANT_JOBS.get(canon(name))
+
+
+def quantize_in_background(name, target, est):
+    """Start making a smaller copy of `name` in a thread (one at a time: it is heavy on the CPU and the disk).
+    Returns its job; while another model's runs, it waits in a queue and starts when that one ends (it waited for
+    nobody before, though the message said it would), and the job returned says {"queued": True}."""
+    key = canon(name)
+    with _QUANT_LOCK:
+        running = [j for j in QUANT_JOBS.values() if not j.get("finished")]
+        if running:
+            if QUANT_JOBS.get(key) in running:
+                return QUANT_JOBS[key]
+            _QUANT_QUEUE.setdefault(key, (target, est))
+            return {"name": shown(key), "target": target, "est": est, "queued": True,
+                    "position": list(_QUANT_QUEUE).index(key) + 1}
+        _QUANT_QUEUE.pop(key, None)
+        job = QUANT_JOBS[key] = {"name": shown(key), "target": target, "est": est, "done": 0, "total": 0,
+                                 "error": "", "finished": 0.0, "started": time.time()}
+
+    def row(r):
+        if r.get("total"):
+            job["done"], job["total"] = int(r.get("completed") or 0), int(r["total"])
+
+    def run():
+        try:
+            # no fixed target: the plan's pick first, and a copy still too big is followed by the next smaller one,
+            # made from the original (a fixed target kept a copy whatever its size, and deleted the download)
+            got = quantize(key, None, row)
+            job["target"] = str((got.get("quantized") or {}).get("to") or target)
+            print(f"gnoc-engine: {shown(key)} is now {job['target']}", flush=True)
+        except Exception as e:  # noqa: BLE001 - kept for the next request to say
+            job["error"] = str(e)[:300]
+            print(f"gnoc-engine: making {shown(key)} smaller failed: {e}", flush=True)
+        finally:
+            job["finished"] = time.time()
+            _start_next_quant()
+    threading.Thread(target=run, daemon=True, name=f"gnoc-quantize-{key[-40:]}").start()
+    return job
+
+
+def _start_next_quant():
+    """Start the first background copy waiting in the queue, if any."""
+    with _QUANT_LOCK:
+        nxt = next(iter(_QUANT_QUEUE.items()), None)
+    if nxt:
+        quantize_in_background(nxt[0], *nxt[1])
+
+
+def auto_quant_note(man):
+    """What the refusal of a too-big model adds: that a smaller copy is being made (and starting it), how far it
+    is, or why it failed. '' when the engine will not make one (GNOC_ENGINE_AUTO_QUANT=0, no llama-quantize,
+    nothing smaller fits)."""
+    if not AUTO_QUANT or not quantizer_path():
+        return ""
+    job = quant_job(man["name"])
+    if job and not job.get("finished"):
+        pct = f", {100 * job['done'] // job['total']}% done" if job.get("total") else ""
+        return f" gnoc's engine is making a smaller copy that fits ({job['target']}{pct}); it answers once that is done."
+    if job and job.get("error"):
+        if time.time() - job["finished"] < QUANT_RETRY_S:
+            return f" Making a smaller copy failed: {job['error']}"
+        QUANT_JOBS.pop(canon(man["name"]), None)     # a while ago (a full disk since emptied): try again
+    target, est, _why = plan_quant(man)
+    if not target:
+        return ""
+    if (quantize_in_background(man["name"], target, est) or {}).get("queued"):
+        return (f" gnoc's engine makes a smaller copy of it ({target}, about {est / 1e9:.1f} GB) once the one it is "
+                "making now is done.")
+    return (f" gnoc's engine is now making a smaller copy that fits ({target}, about {est / 1e9:.1f} GB); it answers "
+            "once that is done, in a few minutes.")
+
+
+def _auto_quant_after_pull(man, progress):
+    """After a download: a model too big for this computer is made smaller straight away (the progress shows
+    it). A failure keeps the download and says why."""
+    say = progress or (lambda row: None)
+    if not AUTO_QUANT or not too_big(shown(man["name"]), int(man.get("size") or 0)) or not quantizer_path():
+        return man
+    target, est, why = plan_quant(man)
+    if not target:
+        say({"status": f"note: {shown(man['name'])} is {TOO_BIG_MARK}, and {why}"})
+        return man
+    say({"status": f"{shown(man['name'])} ({man['size'] / 1e9:.1f} GB) is {TOO_BIG_MARK}: making a {target} "
+                   f"copy (about {est / 1e9:.1f} GB) that fits"})
+    # a job like a background one: /api/ps lists it, and a chat asking for the model meanwhile is told how far it
+    # is (it started a second copy, which the first one's lock refused, and said "failed")
+    key = canon(man["name"])
+    job = {"name": shown(key), "target": target, "est": est, "done": 0, "total": 0, "error": "", "finished": 0.0,
+           "started": time.time()}
+    with _QUANT_LOCK:
+        QUANT_JOBS[key] = job
+
+    def row(r):
+        if r.get("total"):
+            job["done"], job["total"] = int(r.get("completed") or 0), int(r["total"])
+        say(r)
+    try:
+        got = quantize(man["name"], None, row)   # the plan again, with a smaller one if the copy is too big
+        job["target"] = str((got.get("quantized") or {}).get("to") or target)
+        return got
+    except (EngineError, OSError, ValueError) as e:    # llama-quantize would not start, or wrote no GGUF
+        job["error"] = str(e)[:300]
+        say({"status": f"note: could not make it smaller: {e}"})
+        return man
+    finally:
+        job["finished"] = time.time()
+        _start_next_quant()
 
 
 # ------------------------------------------------------------------ the llama.cpp build
@@ -1426,6 +2178,14 @@ def gpu():
                     best = max(best, int(f.read()))
     except OSError:
         pass
+    if not best and sys.platform != "darwin":
+        # no nvidia-smi and no amdgpu files: a Windows PC with an AMD or Intel card, Linux with Intel Arc. The kind
+        # stays '' (the build choices keep their own rules); the memory comes from llama.cpp's own device list
+        exe = server_path()
+        if exe not in _GPU_LISTED:
+            _GPU_LISTED[exe] = gpu_devices(exe)
+        best = sum(d[2] for d in _GPU_LISTED[exe] or []) << 20
+        return "", best
     return ("amd" if best else ""), best
 
 
@@ -1447,7 +2207,67 @@ def free_vram_mib():
                     used = int(f.read())
                 if best is None or tot > best[0]:
                     best = (tot, (tot - used) >> 20)
-    return best[1] if best else None
+    if best:
+        return best[1]
+    if sys.platform == "darwin":
+        return None
+    devs = gpu_devices()
+    return sum(d[3] for d in devs) if devs else None
+
+
+# GPU MEMORY FROM LLAMA.CPP ITSELF. nvidia-smi and amdgpu's sysfs files cover NVIDIA cards and AMD cards on Linux.
+# Everywhere else (a Windows PC with an AMD or Intel card, Linux with Intel Arc) the GPU read as 0 GB, so a model
+# bigger than the RAM alone was "too big for this computer" though the GPU and RAM together held it, and 1.6.0 made
+# a smaller copy of it and deleted the download (engine QAQC 2026-12-19). `llama-server --list-devices` names every
+# device with its memory on every OS and backend. A GPU built into the processor is left out: its "memory" is the
+# system RAM again (a Radeon 680M lists 16 GB, half this laptop's RAM), and llama.cpp loads on a discrete card when
+# there is one.
+_DEV_LINE = re.compile(r"(?m)^\s*(\w+): (.+?) \((\d+) MiB, (\d+) MiB free\)\s*$")
+_IGPU_RE = re.compile(r"(?i)llvmpipe|\bRadeon(?:\(TM\))? Graphics|\bRadeon(?:\(TM\))? \d{3,4}[MS]\b|\bVega \d+ Graphics"
+                      r"|\b(?:UHD|HD)(?:\(TM\))? Graphics|\bIris\b|\bIntel\(R\) Graphics"
+                      r"|\bArc\(TM\) Graphics|\bArc Graphics|\bApple\b")
+_GPU_LISTED: dict = {}
+
+
+def integrated_gpu(name):
+    """True for a GPU built into the processor (it shares the system RAM), or llvmpipe (the CPU)."""
+    return bool(_IGPU_RE.search(name or ""))
+
+
+def gpu_devices(exe=None):
+    """[(id, name, total MiB, free MiB)] of the discrete GPUs llama.cpp loads on (only those GNOC_ENGINE_ARGS
+    --device names, when it names any). [] when there is none; None when it cannot be told (no llama.cpp yet, or
+    the build cannot list its devices)."""
+    args = shlex.split(os.environ.get("GNOC_ENGINE_ARGS", ""))
+    want = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--device", "-dev")), "")
+    if want.lower() == "none" or soft_gpu_marked():
+        return []
+    exe = exe or server_path()
+    if not exe:
+        return None
+    try:
+        p = subprocess.run([exe, "--list-devices"], capture_output=True, text=True, errors="replace", timeout=30,
+                           env=_server_env(exe), stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    rows = [(i, n, int(t), int(f)) for i, n, t, f in _DEV_LINE.findall(p.stdout + "\n" + p.stderr)]
+    if p.returncode != 0 and not rows:
+        return None
+    if want:
+        names = {w.strip() for w in want.split(",")}
+        rows = [r for r in rows if r[0] in names]
+    return [r for r in rows if not integrated_gpu(r[1])]
+
+
+def gpu_memory_known():
+    """False when this computer may have a GPU whose memory nothing could read: then no model is called too big
+    for it, and none is made smaller (llama.cpp's own fit tries it instead)."""
+    if sys.platform == "darwin" or gpu()[1]:
+        return True
+    exe = server_path()
+    if exe not in _GPU_LISTED:
+        _GPU_LISTED[exe] = gpu_devices(exe)
+    return _GPU_LISTED[exe] is not None
 
 
 _HELP = {}
@@ -1608,15 +2428,55 @@ def pick_variant():
     if os.name == "nt":
         if not arm and gpu()[0] == "nvidia":
             # native Windows with an NVIDIA card: the CUDA build, faster than Vulkan on the same card (GreyNOC
-            # 2026-11-25, an RTX 5060 Ti); its runtime DLLs are unpacked beside llama-server.exe
+            # 2026-11-25, an RTX 5060 Ti); its runtime DLLs are unpacked beside llama-server.exe. CUDA 13 needs a
+            # Turing (RTX 20) or newer card and driver 580: an older card or driver takes CUDA 12.4, or Vulkan
+            cc, drv = _nvidia_caps()
+            if cc is not None and (cc < 7.5 or (drv or 0) < 580):
+                return "win-cuda-12.4-x64" if cc >= 5.0 and (drv or 0) >= 551 else "win-vulkan-x64"
             return WIN_CUDA_VARIANT
         return "win-vulkan-arm64" if arm else "win-vulkan-x64"
+    if arm and gpu()[0] == "nvidia":
+        return "ubuntu-cuda-13.5-arm64"   # DGX Spark, Grace: Vulkan left the card idle on an arm64 NVIDIA machine
     if not arm and gpu()[0] == "nvidia":
         # an NVIDIA card on Linux or WSL: llama.cpp's CUDA build (and its runtime, fetched beside it). Under WSL the
         # Vulkan build found no Vulkan driver for the card and ran on llvmpipe, a software rasteriser on the CPU:
         # "hello" stalled past a minute with the GPU at 1% (GreyNOC 2026-11-23, an RTX 5060 under WSL).
         return CUDA_VARIANT
     return "ubuntu-vulkan-arm64" if arm else "ubuntu-vulkan-x64"
+
+
+def _nvidia_caps():
+    """(compute capability, driver major version) of the first NVIDIA card; (None, None) when nvidia-smi cannot say."""
+    with contextlib.suppress(Exception):
+        out = subprocess.run(["nvidia-smi", "--query-gpu=compute_cap,driver_version", "--format=csv,noheader"],
+                             capture_output=True, text=True, timeout=5).stdout.strip().splitlines()[0]
+        cc, drv = [x.strip() for x in out.split(",")[:2]]
+        return float(cc), int(drv.split(".")[0])
+    return None, None
+
+
+def _variant_alias(v):
+    """The release build a short --variant names on this computer (cpu, vulkan, cuda, rocm or hip, sycl); a full
+    build name passes through. `cpu` and `rocm` became ubuntu-cpu-x64 and win-rocm-x64, names no release has."""
+    import platform
+    arm = platform.machine().lower() in ("arm64", "aarch64")
+    a = "arm64" if arm else "x64"
+    win = os.name == "nt"
+    short = (v or "").strip().lower()
+    if short == "cpu":
+        return "macos-arm64" if sys.platform == "darwin" else (f"win-cpu-{a}" if win else f"ubuntu-{a}")
+    if short == "vulkan":
+        return f"win-vulkan-{a}" if win else f"ubuntu-vulkan-{a}"
+    if short == "cuda":
+        return (WIN_CUDA_VARIANT if not arm else "win-cuda-13.5-arm64") if win else \
+            ("ubuntu-cuda-13.5-arm64" if arm else CUDA_VARIANT)
+    if short in ("rocm", "hip"):
+        return "win-rocm-10.0-x64" if win else "rocm"   # Linux has no ROCm build: the error lists what there is
+    if short == "sycl":
+        return "win-sycl-x64" if win else "ubuntu-sycl-fp16-x64"
+    if re.match(r"^(ubuntu|win|macos|linux|android)", short):
+        return short
+    return ("win-" if win else "ubuntu-") + short + ("-x64" if not short.endswith("64") else "")
 
 
 CUDA_VARIANT = "ubuntu-cuda-12.8-x64"   # 12.8 runs every card from Maxwell to Blackwell (RTX 50) on current drivers
@@ -1655,7 +2515,7 @@ def _lib_dirs(exe):
 def software_vulkan():
     """True when the newest runner log shows Vulkan running on llvmpipe (a CPU software driver), so the model is
     on the CPU at its slowest whatever the GPU column says."""
-    d = os.path.join(HOME, "runners")
+    d = runners_dir()
     try:
         logs = sorted((os.path.join(d, f) for f in os.listdir(d) if f.endswith(".log")), key=os.path.getmtime)
     except OSError:
@@ -1713,24 +2573,36 @@ def _unpack(arc, dest, label):
 
 def install(variant=None, tag=None, progress=None):
     """Download a llama.cpp release build into GNOC_ENGINE_HOME and make it the one the engine runs."""
-    variant = variant or pick_variant()
-    if not re.match(r"^(ubuntu|win|macos|linux)", variant):
-        variant = ("win-" if os.name == "nt" else "ubuntu-") + variant + ("-x64" if not variant.endswith("64") else "")
+    variant = _variant_alias(variant) if variant else pick_variant()
+    root = os.path.join(HOME, "llama.cpp")
+    if tag:     # a build of that tag already here (the one before an update): use it again, nothing downloaded
+        have = _built(os.path.join(root, f"{tag}-{variant}"))
+        if have and _runs(have):
+            _write_json(os.path.join(HOME, "current.json"), dict(_current_record(have, tag, variant),
+                                                                 previous=_previous_record()))
+            return {"server": have, "tag": tag, "variant": variant}
     rels = _releases(tag)
     rel, asset = _find_build(rels, variant)
     if not asset:
         have = sorted({re.sub(r"^llama-[^-]+-bin-|\.(tar\.gz|zip)$", "", a["name"]) for r in rels
                        for a in r.get("assets") or [] if a["name"].startswith("llama-") and "-bin-" in a["name"]})
+        if variant == "macos-x64":
+            raise EngineError("llama.cpp no longer publishes a build for Intel Macs. Install one with Homebrew "
+                              "(brew install llama.cpp): the engine runs the llama-server on PATH.", 404)
         raise EngineError(f"no llama.cpp build named {variant!r}; there are: {', '.join(have) or 'none'}", 404)
     tag = rel["tag_name"]
-    dest = os.path.join(HOME, "llama.cpp", f"{tag}-{variant}")
-    arc = os.path.join(HOME, "llama.cpp", asset["name"])
+    dest = os.path.join(root, f"{tag}-{variant}")
+    # unpacked beside, run once, and only then put in place: a build that cannot start (a missing library, a newer
+    # glibc) never replaces one that works, and a build in use (Windows keeps its files open) is not deleted
+    new = os.path.join(root, f".{tag}-{variant}.new")
+    arc = os.path.join(root, asset["name"])
     sha = (asset.get("digest") or "").partition("sha256:")[2] or None
     fetch(asset["browser_download_url"], arc, asset.get("size") or 0, sha, progress, asset["name"])
-    _unpack(arc, dest, asset["name"])
+    _unpack(arc, new, asset["name"])
     os.remove(arc)
-    exe = next((os.path.join(d, f) for d, _s, fs in os.walk(dest) for f in fs if f == _exe()), None)
+    exe = _built(new)
     if not exe:
+        shutil.rmtree(new, ignore_errors=True)
         raise EngineError(f"{asset['name']} has no {_exe()} in it", 502)
     os.chmod(exe, 0o755)
     if "cuda" in variant:
@@ -1739,21 +2611,65 @@ def install(variant=None, tag=None, progress=None):
         rt = next((a for a in rel.get("assets") or [] if want.match(a.get("name") or "")), None)
         if not rt:
             raise EngineError(f"llama.cpp {tag} has no CUDA runtime archive for {variant}", 404)
-        rt_arc = os.path.join(HOME, "llama.cpp", rt["name"])
+        rt_arc = os.path.join(root, rt["name"])
         fetch(rt["browser_download_url"], rt_arc, rt.get("size") or 0,
               (rt.get("digest") or "").partition("sha256:")[2] or None, progress, rt["name"])
-        _unpack(rt_arc, os.path.join(dest, "cudart"), rt["name"])
+        _unpack(rt_arc, os.path.join(new, "cudart"), rt["name"])
         os.remove(rt_arc)
         if variant.startswith("win-"):
             # Windows loads a DLL from the exe's own folder or PATH, never from LD_LIBRARY_PATH: put the runtime
             # (cudart64_13.dll, cublas64_13.dll, cublasLt64_13.dll) beside llama-server.exe
-            for d, _s, fs in os.walk(os.path.join(dest, "cudart")):
+            for d, _s, fs in os.walk(os.path.join(new, "cudart")):
                 for f in fs:
                     if f.lower().endswith(".dll"):
                         os.replace(os.path.join(d, f), os.path.join(os.path.dirname(exe), f))
-    _write_json(os.path.join(HOME, "current.json"), {"server": exe, "tag": tag, "variant": variant,
-                                                     "installed_at": _now().isoformat()})
+    why = _runs(exe, why=True)
+    if why:
+        shutil.rmtree(new, ignore_errors=True)
+        raise EngineError(f"llama.cpp {tag} ({variant}) does not start on this computer ({why}); the build in use "
+                          "stays", 502)
+    if os.path.isdir(dest):
+        with contextlib.suppress(OSError):
+            shutil.rmtree(dest)
+    if os.path.isdir(dest):          # in use (Windows): the new one goes beside it
+        dest = f"{dest}-{secrets.token_hex(3)}"
+    os.replace(new, dest)
+    exe = _built(dest)
+    _write_json(os.path.join(HOME, "current.json"), dict(_current_record(exe, tag, variant),
+                                                         previous=_previous_record()))
     return {"server": exe, "tag": tag, "variant": variant}
+
+
+def _built(d):
+    """The llama-server under directory d, or None."""
+    return next((os.path.join(x, f) for x, _s, fs in os.walk(d) for f in fs if f == _exe()), None) \
+        if os.path.isdir(d) else None
+
+
+def _runs(exe, why=False):
+    """Whether this llama-server starts at all (--version answers). why=True: '' when it does, else the reason."""
+    try:
+        p = subprocess.run([exe, "--version"], capture_output=True, text=True, errors="replace", timeout=60,
+                           env=_server_env(exe), stdin=subprocess.DEVNULL)
+        bad = "" if p.returncode == 0 else ((p.stderr or p.stdout).strip().splitlines() or [f"exit {p.returncode}"])[-1]
+    except (OSError, subprocess.SubprocessError) as e:
+        bad = f"{type(e).__name__}: {e}"
+    return bad[:200] if why else not bad
+
+
+def _current_record(exe, tag, variant):
+    return {"server": exe, "tag": tag, "variant": variant, "installed_at": _now().isoformat()}
+
+
+def _previous_record():
+    """The build in use before this install (kept on disk: `install --tag <it>` goes back to it with no download)."""
+    cur = build_info()
+    return {k: cur[k] for k in ("server", "tag", "variant") if cur.get(k)} if cur.get("server") else {}
+
+
+def _build_tag_number(tag):
+    m = re.fullmatch(r"b(\d+)", str(tag or "").strip())
+    return int(m.group(1)) if m else None
 
 
 def update(progress=None):
@@ -1765,14 +2681,28 @@ def update(progress=None):
     if not rel:
         raise EngineError(f"no llama.cpp build for {variant} in the newest releases", 404)
     newest = rel["tag_name"]
-    if newest == cur.get("tag") and server_path():
-        return {"tag": newest, "was": newest, "changed": False}
-    install(variant, newest, progress)
+    current = str(cur.get("tag") or "")
+    if server_path():
+        if newest == current:
+            return {"tag": newest, "was": newest, "changed": False}
+        have, want = _build_tag_number(current), _build_tag_number(newest)
+        if have is not None and want is not None and want <= have:
+            # an install --tag newer than the latest release list: never downgrade it
+            return {"tag": current, "was": current, "changed": False}
+    got = install(variant, newest, progress)
     root = os.path.join(HOME, "llama.cpp")
+    # the new build and the one before it stay (going back is `install --tag <old>`, no download); older ones go
+    keep = {_top(root, got["server"]), _top(root, cur.get("server") or "")}
     for d in os.listdir(root):
-        if d != f"{newest}-{variant}" and os.path.isdir(os.path.join(root, d)):
+        if d not in keep and os.path.isdir(os.path.join(root, d)):
             shutil.rmtree(os.path.join(root, d), ignore_errors=True)   # a build still running keeps its files open
     return {"tag": newest, "was": cur.get("tag") or "", "changed": True}
+
+
+def _top(root, path):
+    """The directory right under root that holds path ('' when path is not under root)."""
+    rel = os.path.relpath(os.path.abspath(path or "/"), os.path.abspath(root)) if path else ".."
+    return "" if rel.startswith("..") else rel.split(os.sep)[0]
 
 
 # ------------------------------------------------------------------ images
@@ -2055,14 +2985,24 @@ def _free_gpu(need_mib=None, wait=10.0):
     free = free_vram_mib()
     if need_mib and free is not None and free >= need_mib:
         return free, False
+    if free is None and need_mib:
+        # how much is free cannot be read (an AMD card without sysfs): unload only when what is loaded and the
+        # picture clearly do not fit together on the card; unknown, the chat models stay (each reload of a big one
+        # costs more than the picture would)
+        total = gpu()[1] >> 20
+        loaded = sum(r.size_vram() for r in POOL.ps()) >> 20
+        if not total or loaded + need_mib <= total:
+            return None, False
     stopped = False
     with contextlib.suppress(Exception):
         with POOL.cv:
             for k, r in list(POOL.runners.items()):
                 if r.active == 0:
-                    POOL.runners.pop(k).stop()
+                    POOL._retire(POOL.runners.pop(k))
                     stopped = True
             POOL.cv.notify_all()
+    if stopped:
+        POOL.settle()
     if stopped and need_mib and free is not None:
         # the driver gives memory back a moment after the process exits
         until = time.monotonic() + wait
@@ -2247,12 +3187,13 @@ class Runner:
         self.name, self.man, self.ctx, self.embed = man["name"], man, ctx, embed
         self.auto = auto   # the window is llama.cpp's fit to the GPU (-c 0); self.ctx is learned once it loads
         self.digest = man.get("digest")
+        self.hw = _hw(man)
         self.port = _free_port()
         self.active = 0
         self.used = time.time()
         self.expires = time.time() + 300
         self.loaded_in = 0.0
-        self.log = os.path.join(HOME, "runners", re.sub(r"[^\w.-]+", "_", self.name)[-80:] + ".log")
+        self.log = os.path.join(runners_dir(), re.sub(r"[^\w.-]+", "_", self.name)[-80:] + ".log")
         self.proc = None
 
     def _command(self, exe):
@@ -2263,13 +3204,20 @@ class Runner:
                *win, "-np", "1", "--no-webui", "--offline", "--jinja", "-lv", "4",
                # prompt batch 512, as Ollama runs it: 2048 was ~2-4% slower on long prompts on an RX 7700S (Vulkan),
                # and 1024/2048 micro-batches slower still (engine QAQC against Ollama, 2026-11-23)
-               "-b", os.environ.get("GNOC_ENGINE_BATCH", "512")]
-        if self.man.get("mmproj"):
-            cmd += ["--mmproj", blob_path(self.man["mmproj"])]
-        if not getattr(self, "embed", False) and not getattr(self, "cpu_only", False):
-            free = free_vram_mib()
-            cmd += overflow_args(exe, int(self.man.get("size") or 0),
-                                 (free << 20) if free is not None else gpu()[1])
+               *self._batch_args()]
+        free = free_vram_mib() if not getattr(self, "cpu_only", False) else None
+        free_b = (free << 20) if free is not None else gpu()[1]
+        if self.man.get("mmproj") and not self.text_only():
+            cmd += ["--mmproj", blob_path(self.man["mmproj"])] + mmproj_offload_args(exe, self.man, free_b)
+        if not getattr(self, "cpu_only", False):
+            # the cache at the smallest window this runner gets: auto never goes under AUTO_MIN (or the model's own).
+            # A runner for vectors too: qwen3:8b asked for them projected 10.2 GB with its f16 cache on 7.4 GB free
+            # and ran partly on the CPU (live check 2026-12-19); a q8_0 cache changes vectors by a rounding error
+            trained = int((self.man.get("info") or {}).get("context_length") or 0)
+            ctx = AUTO_MIN if getattr(self, "auto", False) else self.ctx
+            ctx = min(ctx, trained) if trained else ctx
+            cmd += overflow_args(exe, int(self.man.get("size") or 0), free_b,
+                                 kv_bytes=kv_cache_bytes(self.man, ctx) if free_b else 0)
         if SPEC.lower() not in ("", "none", "off", "0") and not getattr(self, "embed", False) \
                 and server_supports(exe, "--spec-type") and server_supports(exe, SPEC):
             cmd += ["--spec-type", SPEC]
@@ -2282,7 +3230,20 @@ class Runner:
             # far faster than "offloading" to it (GreyNOC 2026-11-23: "the models are automatically using cpu instead
             # of gpu on user computers")
             cmd += ["--device", "none"]
+        for k, v in sorted(getattr(self, "hw", {}).items()):
+            if k == "num_gpu" and getattr(self, "cpu_only", False):
+                continue
+            cmd += [_HW_OPT[k], str(v)]
         return cmd + shlex.split(os.environ.get("GNOC_ENGINE_ARGS", ""))
+
+    def _batch_args(self):
+        """-b for a chat runner. An embedding runner takes each input in ONE batch, so its batch (and micro-batch)
+        is the longest input it accepts: with 512, a 400-word chunk from a document search failed with "input (1490
+        tokens) is too large to process" (engine QAQC 2026-12-19)."""
+        if not getattr(self, "embed", False):
+            return ["-b", os.environ.get("GNOC_ENGINE_BATCH", "512")]
+        self.batch = max(512, min(int(self.ctx or EMBED_BATCH), EMBED_BATCH))
+        return ["-b", str(self.batch), "-ub", str(self.batch)]
 
     def _healthy(self):
         with contextlib.suppress(OSError, http.client.HTTPException):
@@ -2314,7 +3275,13 @@ class Runner:
                 json.dump({"pid": self.proc.pid, "port": self.port}, pf)
         while True:
             if self.proc.poll() is not None:
-                raise EngineError(f"llama-server exited while loading {self.name}: {self.log_tail()}"
+                if re.search(r"(?i)couldn't bind|address already in use|failed to bind", self._log_end()) and \
+                        not getattr(self, "_port_retry", False):
+                    # the free port found a moment before was taken in between (another runner, another program)
+                    self._port_retry = True
+                    self.port = _free_port()
+                    return self.start()
+                raise EngineError(f"llama-server exited while loading {self.name}: {self.failure_text()}"
                                   + self._format_hint(), 500)
             if self._healthy():
                 break
@@ -2369,11 +3336,43 @@ class Runner:
                         "<owner/repo>)")
         return ""
 
+    def text_only(self):
+        """True when this runner loads the model without its vision projector: the projector failed to load with
+        this llama.cpp build (see Pool._start), here or on an earlier load."""
+        return bool(getattr(self, "no_mmproj", False)) or (
+            bool(self.man.get("mmproj")) and _projector_bad(self.man.get("mmproj")))
+
+    def failure(self):
+        """Why llama-server stopped while loading, from its log: (too_new, projector), see load_failure()."""
+        return load_failure(self._log_head() + "\n" + self._log_end())
+
+    def _log_end(self):
+        try:
+            with open(self.log, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - 20000))
+                return f.read().decode("utf-8", "replace")
+        except OSError:
+            return ""
+
+    def failure_text(self):
+        """The log's own reason for the failed load, short enough to survive a cut to one line: the error lines
+        without llama.cpp's timestamp prefixes, the model's file paths shortened. gnoc chat printed 160 characters
+        of the old text, and its 'E mtmd...' prefixes and blob paths pushed the reason ('unknown projector type:
+        muse-glimmer-1.5') out of the window (2026-12-19)."""
+        tail = self.log_tail()
+        for rel, word in ((self.man.get("model"), "the model file"), (self.man.get("mmproj"), "its vision file")):
+            if rel:
+                tail = tail.replace(f"'{blob_path(rel)}'", word).replace(blob_path(rel), word)
+        return tail
+
     def log_tail(self, n=3):
         try:
             with open(self.log, errors="replace") as f:
-                lines = [ln.strip() for ln in f.read()[-4000:].splitlines() if ln.strip()]
-            bad = [ln for ln in lines if re.search(r"(?i)error|failed|unable|cannot|invalid", ln)]
+                lines = [_LLAMA_PREFIX.sub("", ln).strip() for ln in f.read()[-4000:].splitlines() if ln.strip()]
+            bad = [ln for ln in lines if re.search(r"(?i)error|failed|unable|cannot|invalid|unknown", ln)]
+            # the first error is the cause; "exiting due to model loading error" after it only repeats that it failed
+            bad = [ln for ln in bad if not re.search(r"(?i)exiting due to model loading error", ln)] or bad
             return " | ".join((bad or lines)[-n:])[:500]
         except OSError:
             return ""
@@ -2453,9 +3452,15 @@ class Runner:
     def alive(self):
         return self.proc is not None and self.proc.poll() is None
 
+    def halt(self):
+        """Ask llama-server to exit, without waiting for it (stop() waits)."""
+        if self.proc and self.proc.poll() is None:
+            with contextlib.suppress(OSError):
+                self.proc.terminate()
+
     def stop(self):
         if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+            self.halt()
             try:
                 self.proc.wait(8)
             except subprocess.TimeoutExpired:
@@ -2472,7 +3477,7 @@ def stop_orphans():
     """End llama-servers a previous engine left behind (it was killed, or the machine slept through its exit): a
     forgotten runner keeps its model in GPU memory. Only a process that still answers as llama-server on the
     port its pid file names is touched."""
-    d = os.path.join(HOME, "runners")
+    d = runners_dir()
     try:
         files = [f for f in os.listdir(d) if f.endswith(".pid")]
     except OSError:
@@ -2510,27 +3515,54 @@ class Pool:
         self.cv = threading.Condition()
         self.runners = {}
         self.loading = set()
+        self.stopping = set()   # runners told to exit, not gone yet (their GPU memory is not free until they are)
+        self.queue = collections.deque()   # requests waiting to load a model, first come first
         self.closed = False
+
+    def _retire(self, r):
+        """Unload r. Called with the lock held: it is only told to exit here, and waited for in a thread. Waiting
+        under the lock (up to 13 s for a big model) held every other request, an answer's end included."""
+        r.halt()
+        self.stopping.add(r)
+
+        def wait():
+            try:
+                r.stop()
+            finally:
+                with self.cv:
+                    self.stopping.discard(r)
+                    self.cv.notify_all()
+        threading.Thread(target=wait, daemon=True, name=f"stop-{r.name}").start()
+
+    def settle(self, timeout=20.0):
+        """Wait (without the lock held) until the runners being unloaded have exited and given their memory back."""
+        with self.cv:
+            self.cv.wait_for(lambda: not self.stopping, timeout=timeout)
 
     @staticmethod
     def _serves(r, man, want, embed):
         """True when loaded runner r can answer this request as it is: the same build of the model, at least the
         window asked for (a bigger one serves a smaller request: reloading to shrink it only threw away the prompt
         cache), and vectors if vectors are wanted."""
-        return not ((want and want > r.ctx) or r.digest != man.get("digest") or (embed and not r.embed))
+        return not ((want and want > r.ctx) or r.digest != man.get("digest") or (embed and not r.embed)
+                    or getattr(r, "hw", {}) != _hw(man))
 
     def _make_room(self):
         """Unload idle models, least recently used first, until one more may load. True when there is room.
         Call with the lock held."""
         idle = sorted((x for x in self.runners.values() if x.active == 0), key=lambda x: x.used)
         while len(self.runners) + len(self.loading) >= MAX_LOADED and idle:
-            self.runners.pop(idle.pop(0).name).stop()
+            self._retire(self.runners.pop(idle.pop(0).name))
         return len(self.runners) + len(self.loading) < MAX_LOADED
 
-    def take(self, name, ctx=None, keep_alive=None, embed=False):
+    def take(self, name, ctx=None, keep_alive=None, embed=False, hw=None):
         """The runner for this model, loaded if need be; the caller must give() it back. ctx: the window the
-        request asks for (never more than the model was trained with)."""
+        request asks for (never more than the model was trained with). hw: the request's num_gpu / num_thread.
+        Requests that must load wait their turn in order: with every slot busy, the one that came last could take
+        the room the first was waiting for, again and again."""
         man = need(name)
+        if hw:
+            man = dict(man, params=dict(man.get("params") or {}, **hw))
         key = man["name"]
         embed = embed or is_embedder(man)
         trained = (man.get("info") or {}).get("context_length") or 0
@@ -2538,40 +3570,52 @@ class Pool:
         if want and trained:
             want = min(want, trained)
         deadline = time.time() + LOAD_TIMEOUT
+        ticket = object()
         with self.cv:
-            while True:
-                if self.closed:
-                    raise EngineError("the engine is shutting down", 503)
-                r = self.runners.get(key)
-                if r and not r.alive():
-                    self.runners.pop(key, None)
-                    r = None
-                if r and self._serves(r, man, want, embed) and r.active == 0 and \
-                        time.time() - getattr(r, "gpu_checked", 0) > 20:
-                    # loaded with layers on the CPU because another program held the GPU (an Ollama beside gnoc's
-                    # engine): once that memory is free again, reload it on the GPU before this request, not
-                    # keep answering at CPU speed for as long as he chats (engine QAQC 2026-11-23)
-                    r.gpu_checked = time.time()
-                    _need = r.gpu_short()
-                    _free = free_vram_mib() if _need else None
-                    if _need and _free is not None and _free + (r.size_vram() >> 20) >= _need + 256:
-                        print(f"gnoc-engine: {key}: GPU memory is free again; reloading it on the GPU", flush=True)
-                        self.runners.pop(key).stop()
+            try:
+                while True:
+                    if self.closed:
+                        raise EngineError("the engine is shutting down", 503)
+                    r = self.runners.get(key)
+                    if r and not r.alive():
+                        self.runners.pop(key, None)
                         r = None
-                if r and self._serves(r, man, want, embed):
-                    r.active += 1
-                    r.used = time.time()
-                    return r
-                if key not in self.loading:     # else another request is loading it: wait for that one
-                    if r and r.active == 0:     # loaded, but not as this request needs it: reload
-                        self.runners.pop(key).stop()
-                        r = None
-                    if not r and self._make_room():
-                        break
-                if not self.cv.wait(timeout=max(0.1, min(5, deadline - time.time()))) and time.time() > deadline:
-                    raise EngineError(f"timed out waiting for room to load {key}", 503)
+                    if r and self._serves(r, man, want, embed) and r.active == 0 and \
+                            time.time() - getattr(r, "gpu_checked", 0) > 20:
+                        # loaded with layers on the CPU because another program held the GPU (an Ollama beside gnoc's
+                        # engine): once that memory is free again, reload it on the GPU before this request, not
+                        # keep answering at CPU speed for as long as he chats (engine QAQC 2026-11-23)
+                        r.gpu_checked = time.time()
+                        _need = r.gpu_short()
+                        _free = free_vram_mib() if _need else None
+                        if _need and _free is not None and _free + (r.size_vram() >> 20) >= _need + 256:
+                            print(f"gnoc-engine: {key}: GPU memory is free again; reloading it on the GPU", flush=True)
+                            self._retire(self.runners.pop(key))
+                            r = None
+                    if r and self._serves(r, man, want, embed):
+                        r.active += 1
+                        r.used = time.time()
+                        return r
+                    if key not in self.loading:     # else another request is loading it: wait for that one
+                        if ticket not in self.queue:
+                            self.queue.append(ticket)
+                        if r and r.active == 0:     # loaded, but not as this request needs it: reload
+                            self._retire(self.runners.pop(key))
+                            r = None
+                        if not r and self.queue[0] is ticket and self._make_room():
+                            break
+                    elif ticket in self.queue:
+                        self.queue.remove(ticket)
+                        self.cv.notify_all()
+                    if not self.cv.wait(timeout=max(0.1, min(5, deadline - time.time()))) and time.time() > deadline:
+                        raise EngineError(f"timed out waiting for room to load {key}", 503)
+            finally:
+                if ticket in self.queue:
+                    self.queue.remove(ticket)
+                    self.cv.notify_all()
             self.loading.add(key)
         try:
+            self.settle()    # a model unloaded to make room has to be gone before the GPU is measured for this one
             r = self._load(man, want, trained, embed)
         except BaseException:
             with self.cv:
@@ -2582,6 +3626,7 @@ class Pool:
             self.loading.discard(key)
             r.active = 1
             r.expires = time.time() + max(keep_alive_secs(keep_alive), 1)
+            r.first_take = True         # the request that loaded it reports the load time; the next ones 0
             self.runners[key] = r
             self.cv.notify_all()
         return r
@@ -2604,9 +3649,15 @@ class Pool:
                               + f" Remove it with: gnoc engine rm {shown(man['name'])}", 422)
         free = free_vram_mib()
         # "never fits" before "does not fit now": closing programs cannot help the first
-        why = too_big(shown(man["name"]), int(man.get("size") or 0)) or \
-            memory_refusal(shown(man["name"]), int(man.get("size") or 0),
-                           (free << 20) if free is not None else gpu()[1], avail_ram_bytes())
+        never = too_big(shown(man["name"]), int(man.get("size") or 0))
+        if never:   # a smaller copy that fits is made in the background, and answers from then on
+            note = auto_quant_note(man)
+            if note:    # "pick a smaller quantisation" is what the engine is doing: said once, short enough to show
+                never = never.split(" Pick a smaller model")[0]
+            raise EngineError(never + note, 507)
+        vram_now = (free << 20) if free is not None else gpu()[1]
+        why = memory_refusal(shown(man["name"]), int(man.get("size") or 0), vram_now, avail_ram_bytes()) \
+            if vram_now or gpu_memory_known() else ""
         if why:
             raise EngineError(why, 507)
         fixed = int((man.get("params") or {}).get("num_ctx") or 0)
@@ -2614,15 +3665,53 @@ class Pool:
         if not fixed and isinstance(choice, int):
             fixed = choice
         if fixed:
-            return Runner(man, cap(max(fixed, want)), embed).start()
+            return Pool._start(lambda: Runner(man, cap(max(fixed, want)), embed))
         if embed or not can_fit_ctx():
-            return Runner(man, cap(max(DEFAULT_CTX, want)), embed).start()
-        r = Runner(man, cap(max(AUTO_MIN, want)), embed, auto=True).start()
+            return Pool._start(lambda: Runner(man, cap(max(DEFAULT_CTX, want)), embed))
+        r = Pool._start(lambda: Runner(man, cap(max(AUTO_MIN, want)), embed, auto=True))
         if want and r.ctx < want:
             # the request needs more than the GPU holds: give it that window, as Ollama would (layers go to the CPU)
             r.stop()
-            r = Runner(man, cap(want), embed).start()
+            r = Pool._start(lambda: Runner(man, cap(want), embed))
         return r
+
+    @staticmethod
+    def _start(make):
+        """make().start(), and when that load fails for a reason a second try can fix: a model newer than this
+        llama.cpp loads again on the newest build (fetched once), and a model whose vision projector this build
+        cannot read loads without it, text only. The 2026-12-19 report: Muse-Glimmer 1.5 30B, a model llama.cpp
+        b12608 runs, failed every message because its projector type was newer than the build."""
+        r = make()
+        try:
+            return r.start()
+        except EngineError as e:
+            err, (too_new, proj) = e, r.failure()
+        why = (r.failure_text() + "\n" + r._log_end()) if too_new else ""
+        if too_new and _TENSOR_ONLY.search(why) and not _NEWER_ONLY.search(why):
+            # tensors missing: a newer llama.cpp may expect ones this file lacks, but a part of the file that is
+            # missing or cut short says the same, and fetching a llama.cpp for it fixed nothing (engine QAQC
+            # 2026-12-19). A damaged file is said as such, with how to fetch it again.
+            broke = _problems(r.man, deep=False)
+            if broke:
+                raise EngineError(f"{shown(r.name)}: {BROKEN_MARK} ({broke[0][1]}). Erase what is left and download "
+                                  f"it again: gnoc engine repair {shown(r.name)}", 410)
+        if too_new and update_for_new_model(shown(r.name)):
+            r = make()
+            try:
+                return r.start()
+            except EngineError as e:
+                err, (too_new, proj) = e, r.failure()
+        if proj and r.man.get("mmproj") and not r.text_only():
+            # remembered for this build only when it cannot read the projector at all; any other failure (out of
+            # memory as it loaded, a driver error) loads text only this once and tries the projector next load
+            if re.search(r"(?i)unknown projector type|unsupported projector", r.failure_text() + r._log_end()):
+                _mark_projector_bad(r.man["mmproj"])
+            print(f"gnoc-engine: {shown(r.name)}: llama.cpp {build_info().get('tag') or ''} cannot load its vision "
+                  f"projector ({r.failure_text()[:200]}); loading it text only", flush=True)
+            r = make()
+            r.no_mmproj = True
+            return r.start()
+        raise err
 
     def give(self, r, keep_alive=None):
         with self.cv:
@@ -2630,8 +3719,12 @@ class Pool:
             r.used = time.time()
             secs = keep_alive_secs(keep_alive)
             r.expires = float("inf") if secs < 0 else time.time() + secs
+            # an unload asked for while this request ran: its "expires = 0" was overwritten just above, and the model
+            # held the GPU for keep_alive more (engine QAQC 2026-12-19)
+            if getattr(r, "unload_pending", False):
+                secs, r.expires = 0, 0
             if secs == 0 and r.active == 0 and self.runners.get(r.name) is r:
-                self.runners.pop(r.name).stop()
+                self._retire(self.runners.pop(r.name))
             self.cv.notify_all()
 
     def unload(self, name):
@@ -2639,25 +3732,30 @@ class Pool:
         with self.cv:
             r = self.runners.get(key)
             if r and r.active == 0:
-                self.runners.pop(key).stop()
+                self._retire(self.runners.pop(key))
             elif r:
                 r.expires = 0   # in use: goes as soon as the request holding it ends
+                r.unload_pending = True
             self.cv.notify_all()
 
     def reap(self):
         with self.cv:
             for k, r in list(self.runners.items()):
                 if not r.alive() or (r.active == 0 and time.time() >= r.expires):
-                    self.runners.pop(k).stop()
+                    self._retire(self.runners.pop(k))
             self.cv.notify_all()
 
     def close(self):
         with self.cv:
             self.closed = True
-            for r in self.runners.values():
-                r.stop()
+            gone = list(self.runners.values())
             self.runners.clear()
             self.cv.notify_all()
+        for r in gone:
+            r.halt()
+        for r in gone:
+            r.stop()
+        self.settle(10)
 
     def ps(self):
         with self.cv:
@@ -2670,7 +3768,21 @@ POOL = Pool()
 # ------------------------------------------------------------------ Ollama <-> llama-server
 _OPT = {"temperature": "temperature", "top_p": "top_p", "top_k": "top_k", "min_p": "min_p", "seed": "seed",
         "stop": "stop", "repeat_penalty": "repeat_penalty", "presence_penalty": "presence_penalty",
-        "frequency_penalty": "frequency_penalty", "repeat_last_n": "repeat_last_n"}
+        "frequency_penalty": "frequency_penalty", "repeat_last_n": "repeat_last_n", "typical_p": "typical_p",
+        "mirostat": "mirostat", "mirostat_tau": "mirostat_tau", "mirostat_eta": "mirostat_eta",
+        "num_keep": "n_keep"}
+# options that change how llama-server is started, not one answer: a request asking for others loads it again
+_HW_OPT = {"num_gpu": "-ngl", "num_thread": "-t"}
+
+
+def _hw(man):
+    """{option: value} for the start-up options (num_gpu, num_thread) a model's parameters set; -1 is "let it choose"."""
+    out = {}
+    for k in _HW_OPT:
+        v = (man.get("params") or {}).get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+            out[k] = int(v)
+    return out
 
 
 # "think": false on a model whose chat template has no enable_thinking switch but always opens <think> (the
@@ -2726,6 +3838,10 @@ def to_openai(body, man):
                               "function": {"name": fn.get("name") or "",
                                            "arguments": args if isinstance(args, str) else json.dumps(args or {})}})
             out["tool_calls"] = calls
+        if role == "assistant" and m.get("thinking"):
+            # the model's own reasoning, given back as llama-server takes it: gpt-oss needs it beside its tool
+            # calls, and a template that keeps the last turn's thinking gets it (it was dropped)
+            out["reasoning_content"] = str(m["thinking"])
         if role == "tool":
             out["tool_call_id"] = m.get("tool_call_id") or _last_call_id(msgs)
             if not isinstance(content, str):
@@ -2744,6 +3860,11 @@ def to_openai(body, man):
         req["max_tokens"] = int(n)
     if body.get("tools"):
         req["tools"] = body["tools"]
+    if body.get("logprobs"):
+        req["logprobs"] = True
+        top = body.get("top_logprobs")
+        if isinstance(top, int) and not isinstance(top, bool) and top > 0:
+            req["top_logprobs"] = min(top, 20)
     fmt = body.get("format")
     if fmt == "json":
         req["response_format"] = {"type": "json_object"}
@@ -2792,6 +3913,16 @@ def _dropped(r, e):
 
 def chat_stream(r, body, man):
     """Yield Ollama /api/chat chunks (dicts) for one request against runner r."""
+    images = any(isinstance(m, dict) and m.get("images") for m in body.get("messages") or [])
+    if images and getattr(r, "text_only", lambda: False)():
+        raise EngineError(f"{shown(r.name)} runs text only here: llama.cpp {build_info().get('tag') or ''} cannot "
+                          "load the part of it that reads images (its vision projector is newer than this build). "
+                          "Send the message without the image, or run  gnoc engine update  once a newer llama.cpp "
+                          "is out.", 400)
+    if images and isinstance(man, dict) and man.get("model") and not man.get("mmproj"):
+        # llama-server's own answer was a raw 500 ("image input is not supported - hint: ... mmproj")
+        raise EngineError(f"{shown(man['name'])} does not read images: it has no vision part. Send the message "
+                          "without the image, or pick a model that reads images (one with vision).", 400)
     req = to_openai(body, man)
     think = body.get("think")
     pre = think_prefill(body, man)   # a prefilled closed think block comes back at the start of the content: cut it
@@ -2805,9 +3936,12 @@ def chat_stream(r, body, man):
             raise _upstream_error(resp.status, resp.read())
         calls, usage, timings, finish = {}, {}, {}, "stop"
 
-        def chunk(**msg):
-            return {"model": shown(man["name"]), "created_at": _now().isoformat(),
-                    "message": dict({"role": "assistant", "content": ""}, **msg), "done": False}
+        def chunk(lp=None, **msg):
+            out = {"model": shown(man["name"]), "created_at": _now().isoformat(),
+                   "message": dict({"role": "assistant", "content": ""}, **msg), "done": False}
+            if lp:
+                out["logprobs"] = lp
+            return out
 
         for raw in resp:
             line = raw.strip()
@@ -2828,6 +3962,8 @@ def chat_stream(r, body, man):
             timings = d.get("timings") or timings
             for ch in d.get("choices") or []:
                 delta = ch.get("delta") or {}
+                lp = [{k: t.get(k) for k in ("token", "logprob", "bytes", "top_logprobs") if k in t}
+                      for t in ((ch.get("logprobs") or {}).get("content") or []) if isinstance(t, dict)]
                 if ch.get("finish_reason"):
                     finish = ch["finish_reason"]
                 if delta.get("reasoning_content") and think is not False:
@@ -2841,8 +3977,8 @@ def chat_stream(r, body, man):
                         text = ""            # still a piece of the prefill
                     else:
                         text, held = held[0], None
-                if text:
-                    yield chunk(content=text)
+                if text or lp:
+                    yield chunk(lp, content=text or "")
                 for tc in delta.get("tool_calls") or []:
                     slot = calls.setdefault(tc.get("index", len(calls)), {"id": "", "name": "", "args": ""})
                     fn = tc.get("function") or {}
@@ -2862,7 +3998,7 @@ def chat_stream(r, body, man):
         yield {"model": shown(man["name"]), "created_at": _now().isoformat(),
                "message": {"role": "assistant", "content": ""}, "done": True,
                "done_reason": "length" if finish == "length" else "stop",
-               "total_duration": int((time.time() - t0) * 1e9), "load_duration": int(r.loaded_in * 1e9),
+               "total_duration": int((time.time() - t0) * 1e9), "load_duration": int(_load_secs(r) * 1e9),
                "prompt_eval_count": int(usage.get("prompt_tokens") or timings.get("prompt_n") or 0),
                "prompt_eval_duration": ns(timings.get("prompt_ms")),
                "eval_count": int(usage.get("completion_tokens") or timings.get("predicted_n") or 0),
@@ -2878,48 +4014,278 @@ def chat_stream(r, body, man):
 
 def collect(chunks):
     """A stream of chat chunks folded into the one object a stream:false caller gets."""
-    content, thinking, calls, last = [], [], [], {}
+    content, thinking, calls, lps, last = [], [], [], [], {}
     for ch in chunks:
         m = ch.get("message") or {}
         content.append(m.get("content") or "")
         thinking.append(m.get("thinking") or "")
         calls += m.get("tool_calls") or []
+        lps += ch.get("logprobs") or []
         last = ch
     msg = {"role": "assistant", "content": "".join(content)}
     if "".join(thinking):
         msg["thinking"] = "".join(thinking)
     if calls:
         msg["tool_calls"] = calls
-    return dict(last, message=msg)
+    out = dict(last, message=msg)
+    if lps:
+        out["logprobs"] = lps
+    return out
 
 
-def embed(r, texts, man):
-    """Vectors for texts from runner r (llama-server's /v1/embeddings). Returns (vectors, prompt tokens)."""
-    c = r.conn(timeout=600)
+_REQ = threading.local()     # per request (each runs on its own thread): what Handler._runner learned
+
+
+def _load_secs(r):
+    """Seconds this request spent loading the model: the runner's load time for the request that loaded it, 0 for
+    every later one (each answer said the first load's time, as if it had loaded the model itself)."""
+    return getattr(_REQ, "load_s", getattr(r, "loaded_in", 0.0))
+
+
+def _completion_chunks(resp, man, think_state):
+    """llama-server /completion or /infill stream -> (text, thinking, tokens, final row) per event."""
+    for raw in resp:
+        line = raw.strip()
+        if not line.startswith(b"data:"):
+            if line.startswith(b"{") and b'"error"' in line:
+                raise _upstream_error(500, line)
+            continue
+        data = line[5:].strip()
+        if data == b"[DONE]":
+            return
+        try:
+            d = json.loads(data)
+        except ValueError:
+            continue
+        if d.get("error"):
+            raise _upstream_error(500, data)
+        yield d
+        if d.get("stop"):
+            return
+
+
+class _ThinkSplit:
+    """Text from a raw completion split into thinking and answer at <think>...</think>, as the chat path gets it
+    from llama-server: only when the model thinks and the caller did not say think: false."""
+
+    def __init__(self, on, inside=False):
+        self.on, self.inside, self.buf, self.started = on, inside, "", inside
+
+    def feed(self, text):
+        """-> (thinking, content) to send now."""
+        if not self.on:
+            return "", text
+        self.buf += text
+        think = out = ""
+        while self.buf:
+            if not self.started:
+                lead = self.buf.lstrip()
+                if "<think>".startswith(lead) and len(lead) < 7:
+                    return think, out        # might still become <think>
+                if lead.startswith("<think>"):
+                    self.inside, self.buf = True, lead[7:]
+                self.started = True
+                continue
+            if self.inside:
+                i = self.buf.find("</think>")
+                if i < 0:
+                    keep = next((k for k in range(min(7, len(self.buf)), 0, -1)
+                                 if "</think>".startswith(self.buf[-k:])), 0)
+                    think += self.buf[:len(self.buf) - keep]
+                    self.buf = self.buf[len(self.buf) - keep:]
+                    return think, out
+                think += self.buf[:i]
+                self.buf, self.inside = self.buf[i + 8:].lstrip("\n"), False
+                continue
+            out += self.buf
+            self.buf = ""
+        return think, out
+
+    def end(self):
+        rest, self.buf = self.buf, ""
+        return (rest, "") if self.inside else ("", rest)
+
+
+def completion_stream(r, body, man):
+    """/api/generate with raw (the prompt as it is, no template), suffix (fill in the middle: llama-server's /infill)
+    or context (the tokens an earlier answer returned, the new prompt after them): llama-server's own completion
+    endpoints. Yields chat chunks like chat_stream (Handler.h_generate shapes them); the last carries `context`,
+    the prompt's and answer's tokens, which the next call can send back to go on from here."""
+    if body.get("images"):
+        raise EngineError("raw, suffix and context do not take images here: send the image without them", 400)
+    opts = dict(man.get("params") or {}, **(body.get("options") or {}))
+    req = {"stream": True, "cache_prompt": True, "return_tokens": True}
+    for k, v in opts.items():
+        if k in _OPT and v is not None:
+            req[_OPT[k]] = v
+    n = opts.get("num_predict")
+    if isinstance(n, (int, float)) and n > 0:
+        req["n_predict"] = int(n)
+    fmt = body.get("format")
+    if fmt == "json":
+        req["json_schema"] = {"type": "object"}
+    elif isinstance(fmt, dict) and fmt:
+        req["json_schema"] = fmt
+    prompt = str(body.get("prompt") or "")
+    ctx = [int(t) for t in body.get("context") or [] if isinstance(t, int) and not isinstance(t, bool)]
+    inside = False
+    if body.get("suffix") not in (None, ""):
+        path = "/infill"
+        req.update(input_prefix=prompt, input_suffix=str(body["suffix"]), prompt="")
+        prompt_tokens = []
+    else:
+        path = "/completion"
+        if not body.get("raw"):
+            # the chat template around the new prompt (and the system message), after the earlier context
+            msgs = ([{"role": "system", "content": body["system"]}] if body.get("system") else []) + \
+                [{"role": "user", "content": prompt}]
+            oa = to_openai(dict(body, messages=msgs), man)
+            prompt = str(_runner_json(r, "/apply-template", {k: oa[k] for k in ("messages", "chat_template_kwargs")
+                                                             if k in oa}, timeout=60).get("prompt") or "")
+            bos = str(_runner_props(r).get("bos_token") or "")
+            if ctx and bos and prompt.startswith(bos):
+                prompt = prompt[len(bos):]      # the context already starts with it
+            inside = prompt.rstrip().endswith("<think>")
+        req["prompt"] = (ctx + [prompt]) if ctx else prompt
+        prompt_tokens = ctx + [t for t in _tokens(r, prompt, add_special=not ctx)]
+    caps = (man.get("info") or {}).get("capabilities") or []
+    split = _ThinkSplit("thinking" in caps and not body.get("raw") and body.get("think") is not False, inside)
+    t0 = time.time()
+    c = r.conn(timeout=float(os.environ.get("GNOC_ENGINE_READ_TIMEOUT", "1800")))
+    out_tokens, last = [], {}
+
+    def chunk(thinking="", content=""):
+        m = {"role": "assistant", "content": content}
+        if thinking:
+            m["thinking"] = thinking
+        return {"model": shown(man["name"]), "created_at": _now().isoformat(), "message": m, "done": False}
     try:
-        c.request("POST", "/v1/embeddings", json.dumps({"input": texts}).encode(),
-                  {"Content-Type": "application/json"})
+        c.request("POST", path, json.dumps(req).encode(), {"Content-Type": "application/json"})
+        resp = c.getresponse()
+        if resp.status != 200:
+            raise _upstream_error(resp.status, resp.read())
+        for d in _completion_chunks(resp, man, split):
+            out_tokens += [t for t in d.get("tokens") or [] if isinstance(t, int)]
+            th, text = split.feed(str(d.get("content") or ""))
+            if th or text:
+                yield chunk(th, text)
+            last = d
+        th, text = split.end()
+        if th or text:
+            yield chunk(th, text)
+    except _UPSTREAM_LOST as e:
+        raise _dropped(r, e)
+    finally:
+        c.close()
+    tim = last.get("timings") or {}
+    ns = lambda ms: int(float(ms or 0) * 1e6)   # noqa: E731
+    yield {"model": shown(man["name"]), "created_at": _now().isoformat(),
+           "message": {"role": "assistant", "content": ""}, "done": True,
+           "done_reason": "length" if last.get("stop_type") == "limit" else "stop",
+           "total_duration": int((time.time() - t0) * 1e9), "load_duration": int(_load_secs(r) * 1e9),
+           "prompt_eval_count": int(last.get("tokens_evaluated") or tim.get("prompt_n") or 0),
+           "prompt_eval_duration": ns(tim.get("prompt_ms")),
+           "eval_count": int(last.get("tokens_predicted") or tim.get("predicted_n") or 0),
+           "eval_duration": ns(tim.get("predicted_ms")), "context_length": int(getattr(r, "ctx", 0) or 0),
+           "context": (prompt_tokens + out_tokens) if path == "/completion" else []}
+
+
+def _tokens(r, text, add_special=True):
+    """text as the model's token ids (special tokens such as <|im_start|> read as one token each)."""
+    got = _runner_json(r, "/tokenize", {"content": text, "add_special": add_special, "parse_special": True},
+                       timeout=60).get("tokens") or []
+    return [t if isinstance(t, int) else int((t or {}).get("id", 0)) for t in got]
+
+
+def _runner_props(r):
+    """llama-server's /props for runner r, read once."""
+    if not hasattr(r, "_props"):
+        c = r.conn(timeout=10)
+        try:
+            c.request("GET", "/props")
+            r._props = json.loads(c.getresponse().read() or b"{}")
+        except (OSError, ValueError, http.client.HTTPException):
+            r._props = {}
+        finally:
+            c.close()
+    return r._props if isinstance(r._props, dict) else {}
+
+
+def generate_context(r, body, man, thinking, content):
+    """The `context` an /api/generate answer returns (Ollama's): the templated prompt and the answer as token ids,
+    for a caller that sends it back to go on. None when it cannot be made (the answer itself is never held up)."""
+    try:
+        oa = to_openai(body, man)
+        text = str(_runner_json(r, "/apply-template", {k: oa[k] for k in ("messages", "chat_template_kwargs")
+                                                       if k in oa}, timeout=30).get("prompt") or "")
+        if thinking:
+            text += ("" if text.rstrip().endswith("<think>") else "<think>\n") + thinking + "\n</think>\n\n"
+        return _tokens(r, text + content)
+    except (EngineError, ValueError, KeyError, TypeError, OSError, http.client.HTTPException):
+        return None
+
+
+def _runner_json(r, path, body, timeout=600):
+    """POST body to runner r's llama-server; its JSON answer, or its error raised as Ollama would relay it."""
+    c = r.conn(timeout=timeout)
+    try:
+        c.request("POST", path, json.dumps(body).encode(), {"Content-Type": "application/json"})
         resp = c.getresponse()
         raw = resp.read()
         if resp.status != 200:
             raise _upstream_error(resp.status, raw)
-        d = json.loads(raw)
-        rows = sorted(d.get("data") or [], key=lambda x: x.get("index", 0))
-        return [x.get("embedding") or [] for x in rows], int((d.get("usage") or {}).get("prompt_tokens") or 0)
+        return json.loads(raw)
     except _UPSTREAM_LOST as e:
         raise _dropped(r, e)
     finally:
         c.close()
 
 
+def _cut_to(r, texts, limit):
+    """texts with each one longer than `limit` tokens cut to its first `limit` (Ollama's truncate)."""
+    out = []
+    for t in texts:
+        toks = _runner_json(r, "/tokenize", {"content": t}).get("tokens") or []
+        out.append(t if len(toks) <= limit else str(_runner_json(r, "/detokenize", {"tokens": toks[:limit]})
+                                                     .get("content") or ""))
+    return out
+
+
+def embed(r, texts, man, truncate=True):
+    """Vectors for texts from runner r (llama-server's /v1/embeddings). Returns (vectors, prompt tokens). An input
+    longer than the runner takes at once is cut to fit, as Ollama does, unless truncate is False."""
+    try:
+        d = _runner_json(r, "/v1/embeddings", {"input": texts})
+    except EngineError as e:
+        if "too large to process" not in str(e) and "exceeds the available context size" not in str(e):
+            raise
+        limit = max(16, int(getattr(r, "batch", 0) or 512) - 8)    # room for the tokens llama.cpp adds itself
+        if not truncate:
+            raise EngineError(f"an input is longer than {shown(man['name'])} embeds at once ({limit} tokens): send it "
+                              "in smaller pieces, or without truncate:false to have it cut to fit", 400) from None
+        d = _runner_json(r, "/v1/embeddings", {"input": _cut_to(r, texts, limit)})
+    rows = sorted(d.get("data") or [], key=lambda x: x.get("index", 0))
+    return [x.get("embedding") or [] for x in rows], int((d.get("usage") or {}).get("prompt_tokens") or 0)
+
+
 def show(name):
     man = need(name)
     info = man.get("info") or {}
     params = man.get("params") or {}
-    lines = [f"FROM {blob_path(man['model'])}"] + [f"PARAMETER {k} {v}" for k, v in params.items()
-                                                    if not isinstance(v, (list, dict))]
-    return {"modelfile": "\n".join(lines) + "\n", "parameters": "\n".join(f"{k} {v}" for k, v in params.items()),
-            "template": "", "details": _details(man), "capabilities": info.get("capabilities") or ["completion"],
+    flat = [(k, x) for k, v in params.items() for x in (v if isinstance(v, list) else [v])
+            if not isinstance(x, (list, dict))]      # stop: ["a", "b"] is two lines, as Ollama writes it
+    width = max((len(k) for k, _x in flat), default=0)
+    lines = [f"FROM {blob_path(man['model'])}"] + [f"PARAMETER {k} {json.dumps(x) if isinstance(x, str) else x}"
+                                                    for k, x in flat]
+    caps = list(info.get("capabilities") or ["completion"])
+    if "vision" in caps and man.get("mmproj") and _projector_bad(man["mmproj"], build_info().get("tag") or ""):
+        caps.remove("vision")      # it loads text only with this llama.cpp: a picker must not offer images
+    tpl = ""
+    with contextlib.suppress(OSError, ValueError, struct.error):
+        tpl = str(gguf_meta(blob_path(man["model"])).get("tokenizer.chat_template") or "")
+    return {"modelfile": "\n".join(lines) + "\n",
+            "parameters": "\n".join(f"{k:<{width}} {json.dumps(x) if isinstance(x, str) else x}" for k, x in flat),
+            "template": tpl, "details": _details(man), "capabilities": caps,
             "model_info": {"general.architecture": info.get("family"), "general.name": info.get("name"),
                            f"{info.get('family')}.context_length": info.get("context_length")},
             "modified_at": man.get("modified_at"), "source": man.get("source")}
@@ -2979,6 +4345,9 @@ def ps():
                     "digest": r.man.get("digest") or "", "details": _details(r.man),
                     "expires_at": exp.isoformat(), "size_vram": r.size_vram(), "context_length": r.ctx,
                     "context_auto": bool(getattr(r, "auto", False)), "runner": "llamacpp"})
+        if r.man.get("mmproj") and r.text_only():
+            out[-1]["vision_note"] = (f"text only: llama.cpp {build_info().get('tag') or ''} cannot load its vision "
+                                      "projector, so it cannot read images (gnoc engine update)")
         k = gpu()[0] if r.on_cpu() else ""
         if k:   # a card exists and the model is not on it (no card at all: nothing to fix, nothing said)
             cuda = "cuda" in str((build_info() or {}).get("variant") or "")
@@ -2995,7 +4364,11 @@ def ps():
             out[-1]["gpu_note"] = ("partly or wholly on the CPU (slow): the GPU was full when it loaded"
                                    + (": " + gpu_holders() if gpu_holders() else "")
                                    + ". It moves back to the GPU by itself once that memory is free.")
-    return {"models": out}
+    jobs = [dict(j, percent=(100 * j["done"] // j["total"]) if j.get("total") else 0)
+            for j in QUANT_JOBS.values() if not j.get("finished")]
+    jobs += [{"name": shown(k), "target": t, "est": e, "queued": True, "percent": 0}
+             for k, (t, e) in list(_QUANT_QUEUE.items())]
+    return {"models": out, "quantizing": jobs} if jobs else {"models": out}
 
 
 def repair_json_args(text):
@@ -3011,10 +4384,23 @@ def repair_json_args(text):
     except ValueError:
         pass
     if s.startswith("{"):
-        quotes = len(re.findall(r'(?<!\\)"', s))
-        fixed = s + ('"' if quotes % 2 else "")
-        fixed += "}" * max(0, fixed.count("{") - fixed.count("}"))
-        for cand in (fixed, fixed.rstrip(",") + ("}" if not fixed.endswith("}") else "")):
+        # walk it once: inside a string or not, and which brackets are still open, in order ({"a": [1, {"b": 2 ...)
+        stack, in_str, esc = [], False, False
+        for ch in s:
+            if in_str:
+                esc, in_str = (not esc and ch == "\\"), in_str and not (ch == '"' and not esc)
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch in "{[":
+                stack.append("}" if ch == "{" else "]")
+            elif ch in "}]" and stack:
+                stack.pop()
+        fixed = s + ('"' if in_str else "")
+        fixed = re.sub(r",\s*$", "", fixed)
+        closed = fixed + "".join(reversed(stack))
+        no_trailing = re.sub(r",(\s*[}\]])", r"\1", closed)     # {"a": 1,} and [1, 2,]
+        for cand in (closed, no_trailing, re.sub(r',\s*"[^"]*"\s*:?\s*$', "", fixed) + "".join(reversed(stack))):
             try:
                 v = json.loads(cand)
                 if isinstance(v, dict):
@@ -3028,7 +4414,8 @@ def version():
     # "models": the folder this server reads and downloads into. A window that lets the person choose that folder
     # (gnoc code's Settings > Model) compares it with their choice: an engine started earlier, at sign-in or from a
     # terminal, kept fetching models into its old folder while the window said they went to the new one (2026-12-11).
-    return {"version": f"gnoc-engine {VERSION}", "engine": "gnoc", "llama_cpp": build_info().get("tag") or "",
+    # "version" plain, as Ollama's: clients compare it as a semver ("gnoc-engine 1.5.1" read as no version at all)
+    return {"version": VERSION, "engine": "gnoc", "name": f"gnoc-engine {VERSION}", "llama_cpp": build_info().get("tag") or "",
             "release": _release_version(), "standalone": standalone(), "variant": build_info().get("variant") or "",
             "images": True, "image_model": pick_image_model(), "image_ready": image_ready(),
             "models": os.path.abspath(MODELS)}
@@ -3059,6 +4446,22 @@ def machine():
 _LOCAL_NAMES = {"127.0.0.1", "localhost", "::1", "[::1]"}
 
 
+_OWN_NAMES: set = set()
+
+
+def _own_names():
+    """This computer's names, lower case: its host name, the name with .local (mDNS) and its full name."""
+    if not _OWN_NAMES:
+        with contextlib.suppress(OSError):
+            n = socket.gethostname().lower()
+            _OWN_NAMES.update({n, n.split(".")[0], n.split(".")[0] + ".local", n + ".local"})
+            fq = socket.getfqdn().lower()
+            if fq:
+                _OWN_NAMES.add(fq)
+        _OWN_NAMES.update(x.lower() for x in os.environ.get("GNOC_ENGINE_HOSTNAMES", "").replace(",", " ").split())
+    return _OWN_NAMES
+
+
 def _is_local(ip):
     """True for a caller on this computer itself."""
     return ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
@@ -3067,6 +4470,9 @@ def _is_local(ip):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "gnoc-engine/" + VERSION
+    # a connection that sends nothing (or reads nothing) for this long is closed: 300 half-sent requests held 300
+    # threads open for good (engine QAQC 2026-12-19). Waiting on a model is not counted: no read or write is pending.
+    timeout = float(os.environ.get("GNOC_ENGINE_CONN_TIMEOUT", "120") or 120)
 
     def log_message(self, fmt, *args):   # noqa: D401 - one line per request in the engine log
         sys.stderr.write(f"{time.strftime('%H:%M:%S')} {self.address_string()} {fmt % args}\n")
@@ -3076,7 +4482,9 @@ class Handler(BaseHTTPRequestHandler):
     def _keyed(self):
         """With GNOC_ENGINE_KEY set, a caller on another computer must send it. Callers on this computer need
         none, so gnoc itself and local tools keep working unchanged."""
-        key = engine_key()
+        # the key it started with stays required: share.json deleted under a shared engine (`share off` whose stop
+        # did not land) let every computer on the network in with no key (engine QAQC 2026-12-19)
+        key = engine_key() or getattr(self.server, "start_key", "")
         if not key or _is_local(self.client_address[0]):
             return True
         sent = self.headers.get("Authorization") or ""
@@ -3086,17 +4494,74 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin and urllib.parse.urlsplit(origin).hostname not in _LOCAL_NAMES:
             return False
-        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
+        raw = (self.headers.get("Host") or "").strip()
+        host = raw[1:raw.index("]")] if raw.startswith("[") and "]" in raw else raw.rsplit(":", 1)[0] \
+            if raw.count(":") == 1 else raw
         bound = self.server.server_address[0]
         if bound in ("127.0.0.1", "::1", "localhost"):
             return host in ("127.0.0.1", "localhost", "::1", "")
-        return True
+        # shared on the network: an address, localhost, or this computer's own name. Any other name is a page that
+        # pointed its own domain at this computer (DNS rebinding) to read the engine through a visitor's browser;
+        # a caller that sends the key is let through whatever name it used (a reverse proxy, a tunnel)
+        if not host or host.lower() in ("localhost",) or host.lower() in _own_names():
+            return True
+        with contextlib.suppress(ValueError):
+            ipaddress.ip_address(host.split("%")[0])
+            return True
+        key = engine_key() or getattr(self.server, "start_key", "")
+        sent = self.headers.get("Authorization") or ""
+        return bool(key) and sent.startswith("Bearer ") and hmac.compare_digest(sent[7:].strip().encode(),
+                                                                                key.encode())
 
-    def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+    def _length(self):
+        """The request body's length: 400 for one that is not a number or below 0 (read(-1) waited for the caller to
+        hang up), 413 over 256 MiB."""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise EngineError("Content-Length is not a number", 400) from None
+        if n < 0:
+            raise EngineError("Content-Length is below 0", 400)
         if n > 256 << 20:
             raise EngineError("request too large", 413)
-        raw = self.rfile.read(n) if n else b""
+        return n
+
+    def _raw_body(self):
+        """The request body's bytes: by Content-Length, or chunk by chunk (Transfer-Encoding: chunked, which some
+        HTTP clients send for a streamed upload: it was read as no body at all)."""
+        if "chunked" not in (self.headers.get("Transfer-Encoding") or "").lower():
+            n = self._length()
+            return self.rfile.read(n) if n else b""
+        out, total = [], 0
+        while True:
+            line = self.rfile.readline(1024)
+            try:
+                n = int(line.split(b";")[0].strip(), 16)
+            except ValueError:
+                self.close_connection = True
+                raise EngineError("the chunked request body is malformed", 400) from None
+            if n == 0:
+                while self.rfile.readline(1024).strip():     # trailers, up to the blank line
+                    pass
+                return b"".join(out)
+            total += n
+            if total > 256 << 20:
+                self.close_connection = True
+                raise EngineError("request too large", 413)
+            out.append(self.rfile.read(n))
+            self.rfile.readline(8)                           # the CRLF after the chunk
+
+    def _gone(self):
+        """True when the caller has hung up (its end of the connection is closed). A caller that sent its next
+        request already has bytes waiting, so it is not taken as gone."""
+        try:
+            ready, _w, _x = select.select([self.connection], [], [], 0)
+            return bool(ready) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
+
+    def _body(self):
+        raw = self._raw_body()
         if not raw.strip():
             return {}
         try:
@@ -3147,6 +4612,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not self._allowed():
                 raise EngineError("forbidden", 403)
+            if method in ("POST", "DELETE") and self.headers.get("Origin") and \
+                    (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+                # a page on any localhost port could POST text/plain (no CORS preflight) to pull, update or quantize;
+                # a browser sends JSON only after a preflight, which this server does not grant (QAQC 2026-12-19)
+                raise EngineError("a request from a web page must be application/json", 403)
             if not self._keyed():
                 raise EngineError("this server needs its key: send Authorization: Bearer <GNOC_ENGINE_KEY>", 401)
             fn = ROUTES.get((method, path))
@@ -3160,6 +4630,7 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
         except Exception as e:  # noqa: BLE001 - one bad request must not take the server down
+            self.close_connection = True   # as above: what is left of the request is never read as the next one
             with contextlib.suppress(OSError):
                 self._send({"error": f"{type(e).__name__}: {e}"}, 500)
 
@@ -3183,6 +4654,9 @@ class Handler(BaseHTTPRequestHandler):
         asks for it). From another computer only when this engine has a key; then the key was already checked."""
         if not _is_local(self.client_address[0]) and not engine_key():
             raise EngineError("updating this engine from another computer needs its key: gnoc-engine share on", 403)
+        if not _privacy_allows_updates():
+            raise EngineError("updates are off on this computer (gnoc privacy, or GNOC_OFFLINE / "
+                              "GNOC_NO_UPDATE_CHECK): turn them on to update the engine", 403)
         if not standalone():
             self._send(_update_whole_app())
             return
@@ -3217,7 +4691,11 @@ class Handler(BaseHTTPRequestHandler):
         """The loaded model for this request: taken with the request's window and keep_alive, given back when the
         answer is complete (or the caller is gone)."""
         ka = body.get("keep_alive")
-        r = POOL.take(name, (body.get("options") or {}).get("num_ctx"), ka, embed=embed)
+        opts = body.get("options")
+        num_ctx = opts.get("num_ctx") if isinstance(opts, dict) else None
+        hw = _hw({"params": opts}) if isinstance(opts, dict) else {}
+        r = POOL.take(name, num_ctx, ka, embed=embed, hw=hw)
+        _REQ.load_s = r.loaded_in if r.__dict__.pop("first_take", False) else 0.0
         try:
             yield r
         finally:
@@ -3226,9 +4704,27 @@ class Handler(BaseHTTPRequestHandler):
     def _answer(self, body, chunks, shape=lambda ch: ch):
         """Send chat chunks as the caller asked: one object for stream:false, else a line per chunk."""
         if body.get("stream") is False:
-            self._send(shape(collect(chunks)))
+            self._send(shape(collect(self._watched(chunks))))
         else:
             self._stream(shape(ch) for ch in chunks)
+
+    def _watched(self, chunks):
+        """chunks, stopped when the caller hangs up: an unstreamed answer has nothing to write until it is done, so
+        a caller that gave up was never noticed and the model kept the GPU busy to the end of an answer nobody
+        would read (engine QAQC 2026-12-19)."""
+        last = time.monotonic()
+        try:
+            for ch in chunks:
+                if time.monotonic() - last > 0.5:
+                    last = time.monotonic()
+                    if self._gone():
+                        self.close_connection = True
+                        raise Cancelled("the caller went away", 499)
+                yield ch
+        finally:
+            close = getattr(chunks, "close", None)
+            if close:
+                close()
 
     @staticmethod
     def _refuse_embedder(man, instead, verb):
@@ -3270,8 +4766,9 @@ class Handler(BaseHTTPRequestHandler):
             raise EngineError("input must be a string or a list of strings", 400)
         t0 = time.time()
         with self._runner(body, name, embed=True) as r:
-            vecs, n = embed(r, texts, man)
-        return vecs, n, time.time() - t0, r.loaded_in, man
+            vecs, n = embed(r, texts, man, truncate=body.get("truncate") is not False)
+            load = _load_secs(r)
+        return vecs, n, time.time() - t0, load, man
 
     def h_embed(self):
         b = self._body()
@@ -3306,8 +4803,25 @@ class Handler(BaseHTTPRequestHandler):
             if m.get("thinking"):
                 ch["thinking"] = m["thinking"]
             return ch
+
+        def with_context(r, chunks):
+            # Ollama's `context`: the prompt and the answer as tokens, for a caller that sends it back to go on
+            content, thinking = [], []
+            for ch in chunks:
+                m = ch.get("message") or {}
+                content.append(m.get("content") or "")
+                thinking.append(m.get("thinking") or "")
+                if ch.get("done") and not body.get("images"):
+                    got = generate_context(r, dict(body, messages=msgs), man, "".join(thinking), "".join(content))
+                    if got is not None:
+                        ch["context"] = got
+                yield ch
+        own = body.get("raw") or body.get("suffix") not in (None, "") or body.get("context")
         with self._runner(body, name) as r:
-            self._answer(body, chat_stream(r, dict(body, messages=msgs), man), as_generate)
+            if own:     # raw, fill in the middle, or going on from a context: llama-server's completion endpoints
+                self._answer(body, completion_stream(r, body, man), as_generate)
+            else:
+                self._answer(body, with_context(r, chat_stream(r, dict(body, messages=msgs), man)), as_generate)
 
     def h_show(self):
         b = self._body()
@@ -3346,7 +4860,12 @@ class Handler(BaseHTTPRequestHandler):
         if body.get("stream") is False:
             last = {}
             for it in items():
-                last = it
+                if it.get("status") == "success" and last:
+                    # keep the last row's payload (result, image, counts): folding the terminal success row
+                    # over it used to drop a repair result or the picture from a stream:false call
+                    last = dict(last, status="success")
+                else:
+                    last = it
             status = last.pop("_status", 200) if "error" in last else 200
             return self._send(last, status)
         try:
@@ -3400,24 +4919,43 @@ class Handler(BaseHTTPRequestHandler):
             prog({"status": "repaired" if res["repaired"] else "whole", "result": res})
         self._progress_stream(b, work)
 
+    def h_gnoc_quantize(self):
+        """POST /api/gnoc/quantize {model, quant?, stream?}: make a stored model smaller with llama-quantize
+        (quantize()). The progress rows, then one row {"status": "success", "result": {name, size, quant}}."""
+        b = self._body()
+        name = b.get("model") or b.get("name") or ""
+        if not name:
+            raise EngineError("quantize needs a model", 400)
+        if b.get("cancel"):     # {"cancel": true}: stop the copy being made (or waiting), the model stays as it was
+            self._send({"status": "cancelled" if cancel_quantize(name) else "nothing to cancel"})
+            return
+
+        def work(prog):
+            man = quantize(name, b.get("quant") or None, prog)
+            prog({"status": "quantized", "result": {"name": shown(man["name"]), "size": man.get("size") or 0,
+                                                    "quant": (man.get("quantized") or {}).get("to") or ""}})
+        self._progress_stream(b, work)
+
     def h_v1_models(self):
         self._send({"object": "list", "data": [{"id": shown(m["name"]), "object": "model", "owned_by": "gnoc",
                                                  "created": 0} for m in models()]})
 
     def h_v1(self):
         """The OpenAI-compatible endpoints go to llama-server as they are, once the model they name is loaded."""
-        n = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(n) if n else b"{}"
+        raw = self._raw_body() or b"{}"
         try:
-            name = json.loads(raw).get("model") or ""
+            body = json.loads(raw)
+            if not isinstance(body, dict):
+                raise AttributeError("not an object")
+            name = body.get("model") or ""
         except (ValueError, AttributeError):
             raise EngineError("invalid JSON body", 400)
         man = need(name)
-        path = urllib.parse.urlsplit(self.path).path
+        path = urllib.parse.urlsplit(self.path).path.rstrip("/") or "/"
         vectors = path.endswith("/embeddings")
         if is_embedder(man) and not vectors:
             self._refuse_embedder(man, "", "chat")
-        with self._runner({}, name, embed=vectors) as r:
+        with self._runner(body, name, embed=vectors) as r:
             c = r.conn(timeout=1800)
             try:
                 try:
@@ -3429,12 +4967,39 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", resp.getheader("Content-Type") or "application/json")
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
-                while True:
-                    data = resp.read1(65536)
-                    if not data:
-                        break
-                    self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
-                    self.wfile.flush()
+                # llama-server names the model by its file (blobs/sha256-...): the caller gets the name it asked for
+                def fix(b):
+                    return (b.replace(json.dumps(blob_path(man["model"]))[1:-1].encode(), shown(man["name"]).encode())
+                            .replace(b'"model":"' + os.path.basename(blob_path(man["model"])).encode() + b'"',
+                                     b'"model":"' + shown(man["name"]).encode() + b'"'))
+                events = (resp.getheader("Content-Type") or "").startswith("text/event")
+                tail = b""
+                try:
+                    while True:
+                        data = resp.read1(65536) if events else resp.read()
+                        if not data:
+                            break
+                        if events:     # whole lines only, so a name is never split between two reads
+                            data, tail = tail + data, b""
+                            cut = data.rfind(b"\n") + 1
+                            data, tail = data[:cut], data[cut:]
+                            if not data:
+                                continue
+                        data = fix(data)
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+                        self.wfile.flush()
+                    if tail:
+                        data = fix(tail)
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+                except _UPSTREAM_LOST:
+                    # llama-server went away in the middle: the chunks end (with an error event for a stream), so
+                    # the caller sees a finished response rather than a connection that hangs
+                    if events:
+                        err = json.dumps({"error": {"message": f"llama-server stopped answering for {shown(r.name)}",
+                                                    "type": "server_error"}}).encode()
+                        data = b"data: " + err + b"\n\n"
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+                    self.close_connection = True
                 self.wfile.write(b"0\r\n\r\n")
             finally:
                 c.close()
@@ -3446,6 +5011,7 @@ ROUTES = {("GET", "/"): Handler.h_root,
           ("POST", "/api/gnoc/image"): Handler.h_gnoc_image,
           ("GET", "/api/gnoc/check"): Handler.h_gnoc_check,
           ("POST", "/api/gnoc/repair"): Handler.h_gnoc_repair,
+          ("POST", "/api/gnoc/quantize"): Handler.h_gnoc_quantize,
           ("GET", "/api/tags"): lambda h: h._send(tags(
               "all=1" in (urllib.parse.urlsplit(h.path).query or "").split("&"))),
           ("GET", "/api/machine"): lambda h: h._send(machine()),
@@ -3466,12 +5032,45 @@ ROUTES = {("GET", "/"): Handler.h_root,
 
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # SO_REUSEADDR on Windows lets a second program bind the same port and take requests meant for the engine:
+    # there it is SO_EXCLUSIVEADDRUSE instead (engine QAQC 2026-12-19)
+    allow_reuse_address = os.name != "nt"
     request_queue_size = 64
+    # connections open at once from one other computer: each holds a thread, and a shared engine's network could
+    # open thousands (callers on this computer are not counted)
+    PER_HOST = int(os.environ.get("GNOC_ENGINE_MAX_CONN", "32") or 32)
+
+    def __init__(self, *a, **kw):
+        self._conns = collections.Counter()
+        self._conns_lock = threading.Lock()
+        super().__init__(*a, **kw)
+
+    def process_request(self, request, client_address):
+        ip = client_address[0]
+        if not _is_local(ip):
+            with self._conns_lock:
+                if self._conns[ip] >= self.PER_HOST:
+                    self.shutdown_request(request)   # too many open from there: this one is closed at once
+                    return
+                self._conns[ip] += 1
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            ip = client_address[0]
+            if not _is_local(ip):
+                with self._conns_lock:
+                    self._conns[ip] -= 1
+                    if self._conns[ip] <= 0:
+                        del self._conns[ip]
 
     def server_bind(self):
         # HTTPServer.server_bind asks reverse DNS for its own address (socket.getfqdn) before it listens: where the
         # resolver does not answer for 127.0.0.1 (the macOS CI runner, ~30 s) the port stayed shut that long
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = str(self.server_address[0]), self.server_address[1]
 
@@ -3481,8 +5080,13 @@ def serve(host=None, port=None):
     host, port = host or h, port or p
     os.makedirs(HOME, exist_ok=True)
     srv = _Server((host, port), Handler)
+    _restart_on_windows.server = srv
+    global _PORT
+    _PORT = srv.server_address[1]
+    srv.start_key = engine_key()
     stop_orphans()
-    with open(PIDFILE, "w") as f:
+    sweep_quant_parts()
+    with open(pidfile(), "w") as f:
         json.dump({"pid": os.getpid(), "addr": f"{host}:{port}"}, f)
 
     def reaper():
@@ -3508,10 +5112,14 @@ def serve(host=None, port=None):
     try:
         srv.serve_forever()
     finally:
+        stop_quantizers()
         POOL.close()
         srv.server_close()
-        with contextlib.suppress(OSError):
-            os.remove(PIDFILE)
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            with open(pidfile()) as f:
+                mine = int(json.load(f)["pid"]) == os.getpid()
+            if mine:        # another engine started since owns the file now
+                os.remove(pidfile())
 
 
 # ------------------------------------------------------------------ talking to a server (the engine or an Ollama)
@@ -3524,8 +5132,17 @@ def api(host, path, body=None, method=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(f"http://{host}{path}", data, _client_headers(),
                                  method=method or ("POST" if data is not None else "GET"))
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode() or "{}")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode() or "{}")
+    except urllib.error.HTTPError as e:
+        with e:
+            raw = e.read().decode(errors="replace")
+        raise EngineError(_error_text(raw)[:400] or f"HTTP {e.code}", e.code)
+    except (urllib.error.URLError, OSError) as e:
+        raise EngineError(f"the model server at {host} did not answer: {getattr(e, 'reason', e)}", 502)
+    except ValueError as e:
+        raise EngineError(f"the model server at {host} sent an unreadable answer: {e}", 502)
 
 
 def who(host, timeout=2):
@@ -3645,26 +5262,20 @@ def remote_check(host, timeout=3):
 
 
 def remote_delete(host, name):
-    try:
-        api(host, "/api/delete", {"model": name}, method="DELETE", timeout=180)
-    except urllib.error.HTTPError as e:
-        with e:
-            raise EngineError(e.read().decode(errors="replace")[:300] or f"HTTP {e.code}", e.code)
-    except (urllib.error.URLError, OSError) as e:
-        raise EngineError(f"the model server at {host} did not answer: {getattr(e, 'reason', e)}", 502)
+    api(host, "/api/delete", {"model": name}, method="DELETE", timeout=180)   # api() says what went wrong
 
 
 # ------------------------------------------------------------------ running it in the background
 def running():
     """{'pid', 'addr'} of the background engine when it is alive, else None."""
     try:
-        with open(PIDFILE) as f:
+        with open(pidfile()) as f:
             d = json.load(f)
         int(d["pid"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
     # asked over HTTP, not with a signal: os.kill(pid, 0) ENDS the process on Windows, and a pid can be reused
-    return d if who(str(d.get("addr") or ""), 1) == "gnoc" else None
+    return d if who(_dial(d.get("addr")), 1) == "gnoc" else None
 
 
 def _console_python():
@@ -3716,18 +5327,21 @@ def start(wait=15):
 
 
 def stop():
+    """End the background engine. True when it stopped, None when it was not running, False when it is still
+    answering 10 s later (it said "stopped" then too)."""
     d = running()
     if not d:
-        return False
-    if os.name == "nt":   # no SIGTERM handler there: end the server and the llama-server under it
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(d["pid"]))], capture_output=True)
-    else:
-        os.kill(int(d["pid"]), signal.SIGTERM)
+        return None
+    with contextlib.suppress(OSError):    # a pid file another engine's start replaced: the check below says
+        if os.name == "nt":   # no SIGTERM handler there: end the server and the llama-server under it
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(d["pid"]))], capture_output=True)
+        else:
+            os.kill(int(d["pid"]), signal.SIGTERM)
     for _ in range(100):
         if not running():
-            break
+            return True
         time.sleep(0.1)
-    return True
+    return False
 
 
 def enabled():
@@ -3864,8 +5478,15 @@ def _status():
     return 0
 
 
+def _dial(a):
+    """host:port to connect to for an engine listening at `a`: 0.0.0.0 and :: are every address, and Windows
+    cannot connect to them (stop, share off and run silently did nothing there)."""
+    host, _, port = str(a or "").rpartition(":")
+    return f"{'127.0.0.1' if host.strip('[]') in ('0.0.0.0', '::', '') else host}:{port}"
+
+
 def _at():
-    return "%s:%d" % addr()
+    return _dial("%s:%d" % addr())
 
 
 def _cmd_help(rest, opt):
@@ -3894,7 +5515,13 @@ def _cmd_start(rest, opt):
 
 def _cmd_stop(rest, opt):
     enable(False)
-    print("engine stopped" if stop() else "the engine was not running")
+    got = stop()
+    if got is False:
+        print(f"the engine is still answering on {_at()}: stop it there (or end process {running().get('pid')})"
+              if running() else "the engine did not stop in time", file=sys.stderr)
+        return 1
+    print("engine stopped" if got else "the engine was not running")
+    return 0
 
 
 def _cmd_restart(rest, opt):
@@ -3928,6 +5555,11 @@ def _cmd_ps(rest, opt):
         print(f"  {m['name']:<60} ctx {m.get('context_length')}  {_where(m)}  until {str(m.get('expires_at'))[11:19]}")
         if m.get("gpu_note"):
             print(f"    {m['gpu_note']}")
+        if m.get("vision_note"):
+            print(f"    {m['vision_note']}")
+    for j in api(_at(), "/api/ps", timeout=5).get("quantizing") or []:
+        print(f"  making {j.get('name')} smaller: {j.get('target')}, " + (
+            "waiting for the one before it" if j.get("queued") else f"{j.get('percent', 0)}% done"))
     if not rows:
         print("  nothing is loaded")
 
@@ -3990,7 +5622,7 @@ def _cmd_unload(rest, opt):
 
 def _cmd_logs(rest, opt):
     n = int(opt("-n", "40"))
-    path = LOG if not rest else os.path.join(HOME, "runners", re.sub(r"[^\w.-]+", "_", canon(rest[0]))[-80:] + ".log")
+    path = LOG if not rest else os.path.join(runners_dir(addr()[1]), re.sub(r"[^\w.-]+", "_", canon(rest[0]))[-80:] + ".log")
     try:
         with open(path, errors="replace") as f:
             print("".join(f.readlines()[-n:]), end="")
@@ -4024,8 +5656,18 @@ def _cmd_files(rest, opt):
 
 def _cmd_pull(rest, opt):
     name, ctx = opt("--as"), opt("--ctx")
+    if not rest:
+        print(_say("usage: gnoc engine pull <source> [--as NAME] [--ctx N]"))
+        return 2
+    params = None
+    if ctx:
+        try:
+            params = {"num_ctx": int(ctx)}
+        except (TypeError, ValueError):
+            print(_say("--ctx needs a number of tokens (for example 32768)"), file=sys.stderr)
+            return 2
     state = {}
-    m = pull(rest[0], name, {"num_ctx": int(ctx)} if ctx else None, lambda r: _bar(r, state))
+    m = pull(rest[0], name, params, lambda r: _bar(r, state))
     if sys.stdout.isatty():
         sys.stdout.write("\r\x1b[2K")
     info = m["info"]
@@ -4084,6 +5726,41 @@ def _cmd_check(rest, opt):
         return 1
     print(f"all {len(have)} models are whole" + ("" if deep else
           _say("  (gnoc engine check --deep also reads every byte against its checksum: slow for big models)")))
+    return 0
+
+
+def _cmd_quantize(rest, opt):
+    """gnoc engine quantize <model> [Q4_K_M]: make a stored model smaller. With no quantisation, the best one
+    that fits this computer."""
+    cancel = "--cancel" in rest
+    rest = [r for r in rest if r != "--cancel"]
+    name = rest[0]
+    target = rest[1] if len(rest) > 1 else None
+    if cancel:
+        if who(_at(), 1) != "gnoc":
+            print("the engine is not running: nothing is being made smaller")
+            return 1
+        print(f"  {api(_at(), '/api/gnoc/quantize', {'model': name, 'cancel': True}).get('status')}")
+        return 0
+    state = {}
+    try:
+        if who(_at(), 1) == "gnoc":    # the running server lets go of the model first
+            out = {}
+
+            def row(r):
+                if isinstance(r.get("result"), dict):
+                    out.update(r["result"])
+                _bar(r, state)
+            _streamed(_at(), "/api/gnoc/quantize", {"model": name, "quant": target, "stream": True}, show=False,
+                      on_row=row)
+            size, quant = out.get("size") or 0, out.get("quant") or target or ""
+        else:
+            man = quantize(name, target, lambda r: _bar(r, state))
+            size, quant = man.get("size") or 0, (man.get("quantized") or {}).get("to") or ""
+    finally:
+        if sys.stdout.isatty():
+            sys.stdout.write("\r\x1b[2K")
+    print(f"{shown(canon(name))} is now {quant}: {size / 1e9:.1f} GB")
     return 0
 
 
@@ -4338,6 +6015,7 @@ def self_update(apply=True, llama=False):
 
 
 _APP_UPDATE = {"running": False}
+_APP_UPDATE_LOCK = threading.Lock()
 
 
 def _update_whole_app():
@@ -4353,9 +6031,10 @@ def _update_whole_app():
         import gnoc_update as U
     except Exception as e:  # noqa: BLE001
         return {"updating": False, "note": f"no updater beside this engine ({e.__class__.__name__}): gnoc update there"}
-    if _APP_UPDATE["running"]:
-        return {"updating": True, "note": "an update is already installing there"}
-    _APP_UPDATE["running"] = True
+    with _APP_UPDATE_LOCK:     # two requests at once both saw "not running" and both installed
+        if _APP_UPDATE["running"]:
+            return {"updating": True, "note": "an update is already installing there"}
+        _APP_UPDATE["running"] = True
 
     def job():
         try:
@@ -4381,8 +6060,32 @@ def _restart_soon(delay=2.0, path=None):
         time.sleep(delay)
         with contextlib.suppress(Exception):
             POOL.close()
-        os.execv(sys.executable, [sys.executable, os.path.abspath(path or __file__), "serve"])
+        new = [sys.executable, os.path.abspath(path or __file__), "serve"]
+        if os.name != "nt":
+            os.execv(sys.executable, new)
+        # Windows has no exec: os.execv starts a new process and ends this one AT ONCE, while it still holds the
+        # port, so the new engine could not listen and nothing answered. Here the port is let go first, the new
+        # engine started, and if it does not answer, the old file is started again (the update rolls back).
+        h, p = addr()
+        _restart_on_windows(new, [sys.executable, os.path.abspath(__file__), "serve"], _dial(f"{h}:{p}"))
     threading.Thread(target=go, daemon=True).start()
+
+
+def _restart_on_windows(new, old, at):
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    srv = getattr(_restart_on_windows, "server", None)
+    if srv is not None:
+        with contextlib.suppress(Exception):
+            srv.server_close()      # the port is free for the new engine
+    for cmd in (new, old) if new != old else (new,):
+        with contextlib.suppress(OSError):
+            subprocess.Popen(cmd, creationflags=flags, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, close_fds=True)
+            for _ in range(60):
+                time.sleep(0.5)
+                if who(at, 1) == "gnoc":
+                    os._exit(0)
+    os._exit(1)
 
 
 def _privacy_allows_updates():
@@ -4485,9 +6188,10 @@ def _cmd_image(rest, opt):
     prompt = " ".join(x for i, x in enumerate(rest or []) if not x.startswith("-") and (i == 0 or rest[i - 1] not in valued))
     out = opt("-o") or opt("--output") or os.path.join(os.getcwd(), "gnoc-image-%d.png" % int(time.time()))
     w = h = None
-    if opt("--size") and "x" in opt("--size"):
-        w, h = opt("--size").lower().split("x", 1)
-    model, quality = opt("--model"), opt("--quality")   # opt() takes the flag out: read each once
+    size = opt("--size")                                  # opt() takes the flag out: read each once
+    if size and "x" in size.lower():
+        w, h = size.lower().split("x", 1)
+    model, quality = opt("--model"), opt("--quality")
     body = {"prompt": prompt, "model": model, "width": w, "height": h, "quality": quality, "stream": True}
     import base64
     if running():
@@ -4548,7 +6252,8 @@ COMMANDS = {"help": (_cmd_help, False), "-h": (_cmd_help, False), "--help": (_cm
             "logs": (_cmd_logs, False), "search": (_cmd_search, True), "files": (_cmd_files, True),
             "share": (_cmd_share, False), "self-update": (_cmd_self_update, False),
             "image": (_cmd_image, True), "image-install": (_cmd_image_install, False),
-            "context": (_cmd_context, False), "check": (_cmd_check, False), "repair": (_cmd_repair, True)}
+            "context": (_cmd_context, False), "check": (_cmd_check, False), "repair": (_cmd_repair, True),
+            "quantize": (_cmd_quantize, True)}
 
 
 def main(a=None):
@@ -4573,6 +6278,15 @@ def main(a=None):
     except EngineError as e:
         print(f"{PROG}: {_say(str(e))}", file=sys.stderr)
         return 1
+    except urllib.error.HTTPError as e:
+        print(f"{PROG}: the engine answered {e.code}: {e.reason}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError) as e:
+        print(f"{PROG}: {getattr(e, 'reason', None) or e}", file=sys.stderr)
+        return 1
+    except ValueError as e:     # a number that is not one (-n x), an unreadable answer
+        print(f"{PROG}: {e}", file=sys.stderr)
+        return 2
     except KeyboardInterrupt:
         print("\ninterrupted (a pull resumes where it stopped)", file=sys.stderr)
         return 130

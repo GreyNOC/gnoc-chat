@@ -422,6 +422,42 @@ def _mask_quotes(cmd):
 _FLAG_TOOLS = {"find", "sort", "rg", "git", "sed", "awk", "gawk", "mawk", "uniq", "date", "diff", "xxd", "jq"}
 
 
+_GNOC_BUCKET_READ = ("check", "list", "get", "head")
+_GNOC_CONTAINER_READ = ("inspect", "ping", "tags", "manifest", "config", "layers")
+
+
+def _gnoc_args_readonly(args):
+    """True for a `gnoc <args>` call that only READS: the status readers, plus the endpoint, asset and
+    approvals commands. Read-only gnoc commands stay allowed in a tainted turn (like git/mcp reads);
+    gnoc asset bucket put, gnoc endpoint add/revoke and gnoc approvals approve/deny do NOT match."""
+    w = [str(x) for x in args]
+    if not w:
+        return False
+    # Help only where gnoc honours it: the first word (`gnoc help`, `gnoc -h`) or the whole call being
+    # `gnoc <cmd> help`. A help token anywhere else is DATA to the subcommand: `gnoc endpoint add <url> help`
+    # minted a scope and `gnoc approvals approve <id> help` self-approved with no prompt (QAQC 2026-12-20).
+    if w[0] in ("-h", "--help", "help") or (len(w) == 2 and w[1] in ("-h", "--help", "help")):
+        return True
+    if [x for x in w if not x.startswith("-")] in (
+            ["engine", "ps"], ["engine", "status"], ["engine", "version"], ["gpus"], ["ps"], ["status"],
+            ["version"], ["models"], ["engine", "list"], ["list"]):
+        return True
+    cmd = w[0].lower()
+    sub = w[1].lower() if len(w) > 1 else ""
+    act = w[2].lower() if len(w) > 2 else ""
+    if cmd == "asset":
+        if sub == "brief":
+            return True
+        if sub == "bucket" and act in _GNOC_BUCKET_READ:
+            return True
+        return sub == "container" and act in _GNOC_CONTAINER_READ
+    if cmd == "approvals":
+        return sub in ("", "list", "ls", "show", "get")
+    if cmd == "endpoint":
+        return sub in ("", "status", "list")
+    return False
+
+
 def _bash_readonly(cmd):
     """True only for a command that cannot change anything: every segment's first word is a read-only tool
     and no segment carries a write-shaped flag. Used to skip the approval prompt (and the taint gate), so a
@@ -516,10 +552,12 @@ def _bash_readonly(cmd):
             if not _host_ro(w, "".join(x[1:] for x in w[1:] if re.fullmatch(r"-[A-Za-z]+", x))):
                 return False
             continue
-        if w[0] in ("gnoc", "gnoc-engine") and [x for x in w[1:] if not x.startswith("-")] in (
+        if w[0] == "gnoc-engine" and [x for x in w[1:] if not x.startswith("-")] in (
                 ["engine", "ps"], ["engine", "status"], ["engine", "version"], ["gpus"], ["ps"], ["status"],
                 ["version"], ["models"], ["engine", "list"], ["list"]):
             continue   # gnoc's own status reads: "is my model on the GPU" held `gnoc engine ps` for approval (batch 15)
+        if w[0] == "gnoc" and _gnoc_args_readonly(w[1:]):
+            continue   # gnoc status reads + the endpoint / asset / approvals read commands (new features)
         if len(w) == 2 and w[0] in _VERSION_TOOLS and w[1] in ("--version", "-V", "version"):
             continue   # `python3 --version`, `node --version`: asked for approval 4 times in one SWE drive batch
             # (2026-11-20). Known tools by NAME only (never a path like ./x), and the version flag alone.
@@ -677,7 +715,7 @@ def _bash_target_probe(cmd, program):
     http_request / probe_matrix / sweep: those add the programme's identification header, honour its rate, save
     the raw exchange beside a signature, consult the dedup and the route walls, and count toward the floor. A
     raw `curl` carries none of that: plain curl's TLS fingerprint fakes 403/429 negatives (T-153), nothing is
-    captured, and nothing is counted. Measured 2026-11-10 00:38Z on program-59: the lead's first three probes were
+    captured, and nothing is counted. Measured 2026-11-10 00:38Z on program-62: the lead's first three probes were
     bash curl (no X-HackerOne-Research header, deepwiki 429 x2 read as a wall, app.example.com fetched with no
     capture) and it stayed on bash until the 60-call cap. Loopback and out-of-scope hosts are not this gate's
     business (the scope gate owns the latter), and a command with no HTTP client (grep, cat, python parsing) is
@@ -692,7 +730,7 @@ def _bash_target_probe(cmd, program):
         return None
     try:
         # the same parser the http_request gate uses, so the exact rows AND the wildcard zones count
-        # (gnoc_hunt.scope_hosts returns URL rows only: 50 of program-51's 234 usable rows, measured 2026-11-10)
+        # (gnoc_hunt.scope_hosts returns URL rows only: 50 of program-53's 234 usable rows, measured 2026-11-10)
         from bbtools import lib_scope
         hosts = [h.lower() for h in lib_scope.exact_hosts(program, WS)]
         wild = [a.lower() for a in lib_scope.wildcard_apexes(program, WS)]

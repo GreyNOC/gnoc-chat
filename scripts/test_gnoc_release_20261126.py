@@ -142,6 +142,24 @@ class EveryReleaseIsANewVersion20261202(unittest.TestCase):
                 self.assertEqual(sorted(self.R.released_versions()), ["2026.12.02.1", "2026.12.02.3"])
                 self.assertEqual(self.R.next_version("2026.12.02"), "2026.12.02.4")
 
+    def test_a_missing_dist_still_bumps_from_the_release_trees_version(self):
+        # 2026-12-19: a failed package() deleted dist/, so the next build saw only the published 2026.12.18
+        # and reused 2026.12.18.1 instead of bumping to .2. The tree's VERSION is the last version built and
+        # must count even when dist/ is missing.
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            rel, site = os.path.join(tmp, "rel"), os.path.join(tmp, "site")
+            os.makedirs(rel)
+            os.makedirs(site)
+            with open(os.path.join(rel, "VERSION"), "w") as fh:
+                fh.write("2026.12.18.1\n")
+            with open(os.path.join(site, "manifest.json"), "w") as fh:
+                json.dump({"version": "2026.12.18"}, fh)
+            with mock.patch.object(self.R, "REL", rel), mock.patch.object(self.R, "SITE_DL", site):
+                self.assertEqual(sorted(self.R.released_versions()), ["2026.12.18", "2026.12.18.1"])
+                self.assertEqual(self.R.next_version("2026.12.18"), "2026.12.18.2")
+
     def test_build_and_all_take_the_next_version(self):
         import inspect
         src = inspect.getsource(self.R.main)

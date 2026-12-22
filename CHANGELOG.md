@@ -5,6 +5,197 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### A full QA/QC before release: scope and approval gates tightened
+
+- **A help word is no longer a free pass.** `gnoc endpoint add <url> help`, `gnoc endpoint revoke <h> help` and
+  `gnoc approvals approve <id> help` ran without asking, because a `help` or `-h` anywhere in a `gnoc` command made
+  it count as read-only. Help is read-only now only where gnoc treats it as help: `gnoc help`, `gnoc -h`, or
+  `gnoc <command> help` on its own.
+- **A `..` in a bucket, repo or image URL cannot reach a different one.** With only `s3://acme-public` in scope,
+  `.../acme-public/../other-bucket/...` passed the gate and fetched `other-bucket` (the HTTP client collapses the
+  `..`). The same worked for GitHub repos and container images. A path with a dot segment (plain, encoded, or with
+  an encoded slash) is no longer an asset, so the third-party floor refuses it.
+- **NOSCOPE holds for `host:port` and `host?query`.** An excluded host written with a port or a query string
+  passed the gate.
+- **Every loopback spelling counts as loopback.** An IPv4 part with many leading zeros
+  (`00000000000000000177.0.0.1`, which curl reaches as 127.0.0.1), this computer's own hostname, and hosts-file
+  names such as `ip6-localhost` got past the internal-address floor and the guard on gnoc code's own API.
+  Spellings only Python accepts (`1_0.0.0.1`, `+1.0.0.1`) are no longer taken as addresses.
+- **`/approvals off` reaches delegated helpers too**, so a long run with prompts off is not held up by a
+  helper's question. `/auto` stays with the lead.
+- **The test suite no longer moves your workspace.** One test sent `/workspace zz!!bad` and saved it as the
+  workspace for the next start, so running the tests pointed the installed gnoc at a junk folder.
+- **The working indicator stays up for the whole turn** (2026.12.19.3): a step shown inside it (reviewing,
+  planning, aiming a goal) handed it back instead of stopping it, mission passes run under it, and a background
+  message no longer erases the prompt and what you typed.
+- Release builder: a pinned version whose packaging failed can be retried under the same number, and a leftover
+  `dist.old/` is never packed into a release. Two lint errors that turned CI red are fixed.
+
+### The engine checked over: GPU memory on every computer, faster 8B models, and the gaps closed (engine 1.6.0)
+
+- **GPU memory is read on Windows with an AMD or Intel card, and on Linux with Intel Arc**, from llama.cpp's own
+  device list (a GPU built into the processor is left out: it shares the RAM). These read as 0 GB, so a model bigger
+  than the RAM alone was called too big for the computer, and would have been made smaller and the download deleted,
+  though the GPU and RAM together held it. A GPU whose memory still cannot be read is never "too big" and nothing is
+  made smaller for it. The vision-part-on-the-CPU and smaller-cache fixes below now reach those computers too.
+- **8B models on 8 GB cards run about half again as fast.** The KV cache is stored at 8 bits (q8_0) whenever the
+  model and its full-precision cache at the smallest window do not both fit the card, not only when the model alone
+  does not: qwen3 8B on an RX 7700S went from 25 to 33 of 37 layers on the GPU, 19 to 29 tokens a second.
+- **A smaller copy that still does not fit is made again one step smaller from the original** after a download and
+  in the background too (only `gnoc engine quantize <model>` did this before).
+- **Embeddings take long inputs.** An input over 512 tokens failed ("too large to process"); the batch is now the
+  longest input the model takes (up to 4096 tokens), and a longer one is cut to fit, as Ollama does, unless the call
+  sends `truncate: false`.
+- **A download from a plain link that is cut off is not kept as a model**: the length the server announced is
+  checked, and a broken-off transfer is retried like any other.
+- **A shared engine keeps asking for its key** if share.json goes away under it, connections that send nothing are
+  closed after two minutes, a bad Content-Length is refused, a web page cannot send a plain-text request that changes
+  anything, a forced update obeys "updates off", and the command line reaches an engine listening on every address
+  (`share off` and `stop` did nothing on Windows).
+- **An image to a model that cannot read images is a plain refusal** (it was llama-server's raw 500), and **an unload
+  asked for while a model answers happens when the answer ends** (it was dropped, and the model held the GPU five
+  minutes more).
+
+### Every other gap the check found, closed (engine 1.6.0)
+
+- **Downloads.** A Hugging Face file link is stored so `repair` can fetch it again, keeps the branch or tag it named
+  (`/resolve/v1.2/`), and a repo with more than 1000 files is listed to its end. `owner/name:tag` that Hugging Face
+  does not have comes from the Ollama registry (its community models). A split GGUF from a plain link fetches every
+  part, and a local split set with a part missing is refused instead of failing to load. MXFP4 (gpt-oss) and the
+  ternary TQ1_0/TQ2_0 files are recognised. A full disk stops the download at once with a clear message (the partial
+  file stays, to resume), the space for every part of a split set and for a plain link is checked before the first
+  byte, a busy server (429, 5xx) is asked again after the wait it names, and a resumed download no longer reads the
+  whole partial file again before every retry. A second file with the same name (two links ending in model.gguf)
+  gets a name of its own instead of replacing the first.
+- **Making models smaller.** One copy at a time per model (a second request is told to wait, the copy after a
+  download is listed in `ps` like the others), copies wait their turn in order, one that failed is tried again later,
+  `gnoc engine quantize <model> --cancel` stops one, the engine stopping stops its llama-quantize, and the half-made
+  file a killed engine left is cleaned up when it starts.
+- **llama.cpp builds.** A new build is started once before it replaces the one in use (one that cannot run on this
+  computer is refused and the old one stays), and the build before is kept, so `gnoc engine install --tag <old>`
+  goes back with no download. Older NVIDIA cards and drivers on Windows get CUDA 12.4 or Vulkan (CUDA 13 needs an
+  RTX 20 or newer and driver 580), NVIDIA on ARM Linux gets the CUDA ARM build, an Intel Mac is told to use
+  Homebrew's llama.cpp, and `--variant cpu` and `rocm` name real builds.
+- **The API answers as Ollama does.** `/api/generate` takes `raw`, `suffix` (fill in the middle) and `context`, and
+  returns `context`. `logprobs`, `typical_p`, `mirostat`, `num_keep`, `num_gpu` and `num_thread` work. A model's own
+  thinking is sent back to it (gpt-oss needs it beside a tool call). `load_duration` is the load this request waited
+  for, not the first one's. `/api/show` has the chat template and Ollama's parameter lines and leaves out vision when
+  it loads text only. `/api/version` is a plain version number. `/v1` answers name the model, not its file, and end
+  cleanly if llama-server stops mid-answer. A request body sent in chunks is read, cut-off tool arguments are closed
+  in the right order, and a caller that hangs up on an answer it did not stream stops the model.
+- **Running several engines and models.** Two engines on different ports sharing one folder no longer end each
+  other's loaded models as "left behind" (each port has its own runners folder and pid file), a model unloading no
+  longer holds up every other request while it exits, requests waiting to load a model are served in order, a
+  model's vision part is set aside for good only when llama.cpp cannot read its type, chat models stay loaded for a
+  picture when the GPU's free memory cannot be read, a runner whose port was taken meanwhile starts on another, and a
+  chat model asked for vectors gets the smaller cache too. A model file with a part missing or cut short is said to
+  be damaged, with `gnoc engine repair`, instead of fetching a newer llama.cpp that could not help.
+- **A shared engine.** Only this computer's own names and addresses are answered (a web page that pointed its own
+  domain at the engine is refused) unless the key is sent, one other computer cannot hold more than 32 connections,
+  a pull asked from another computer cannot fetch from this computer or its private network, and on Windows no other
+  program can take the engine's port. `gnoc engine stop` says when the engine did not stop, and a command that cannot
+  reach the engine ends with a message instead of a traceback.
+
+### Any GGUF download loads, GPU first, and one too big is made smaller (engine 1.6.0)
+
+- **A model whose vision projector is newer than llama.cpp still loads.** Muse-Glimmer 1.5 30B from Hugging Face
+  failed every message ("the model engine could not load ...") because llama.cpp knew the model but not its
+  projector type (`unknown projector type: muse-glimmer-1.5`), and llama-server exits when the projector fails.
+  The engine now loads such a model text only (it says so in `gnoc engine ps`, and refuses an image plainly), and
+  remembers it for that llama.cpp build so the next load does not fail first.
+- **A model too new for this llama.cpp fetches the newest build and loads again**, once per build (an unknown
+  architecture, tokenizer, tensor type or projector type). `GNOC_ENGINE_AUTO_UPDATE=0` turns it off.
+- **The GPU holds the model before the projector.** When the model and its projector do not both fit the GPU's free
+  memory, the projector runs on the CPU (`--no-mmproj-offload`) and its room on the card goes to the model's layers:
+  llama.cpp's fit reserved a 3.6 GB F16 projector on the GPU first, and Muse-Glimmer 1.5 30B had 11 of its 53
+  layers on an 8 GB card; with the projector on the CPU it has 43.
+- **A model too big for this computer is quantised to fit with llama-quantize** (it ships in every llama.cpp build
+  the engine installs, Windows included). After a download that is bigger than the GPU and RAM together, the engine
+  makes the best quantisation that fits (the best that runs mostly on the GPU, down to Q3_K_M; else what runs at
+  all), with progress, and removes the original. A too-big model already in the store is made smaller in the
+  background the first time it is asked for, and answers once it is done. A copy that comes out bigger than its
+  estimate is made again one step smaller from the original, never from the copy. By hand:
+  `gnoc engine quantize <model> [Q8_0|Q6_K|Q5_K_M|Q4_K_M|Q3_K_M|Q2_K]`. `GNOC_ENGINE_AUTO_QUANT=0` turns it off.
+- **A failed load says why, in full.** The engine's reason is the log's error lines without llama.cpp's timestamp
+  prefixes and blob paths, and the chat's "model error" line keeps 500 characters (it was 160, which cut the reason
+  off after a long model name).
+
+### `/approvals off` covers the new features and the taint / copy walls
+
+- **`/approvals off` (and `/auto on`, `/redteam`) now really switches approval prompts off for the session.**
+  After the turn has read target text (the taint wall) or an action would act on a verbatim run of a target
+  response (the untrusted-copy wall), the agent no longer re-asks for writes, shell or non-GET HTTP while the
+  session switch is on. `-s-p` / `/skipperms` alone still leaves those two guards standing, and the always-ask
+  rules are unchanged: commits/pushes, cloud spend, scans, desktop control, gnoc hunt controls,
+  `gnoc approvals approve|deny`, live-repo edits, plugin tools and the scope gate.
+- **The new commands are classified with the read-only and action rules.** `gnoc asset brief`,
+  `gnoc asset bucket check|list|get|head`, `gnoc asset container inspect|ping|tags|manifest|config|layers`,
+  `gnoc approvals list|show` and `gnoc endpoint status|list` (through the `gnoc` tool or bash) no longer ask in
+  a tainted turn; `gnoc asset bucket put` and `gnoc endpoint add|revoke` ask as writes, and
+  `gnoc approvals approve|deny` always asks (control). `gnoc approvals` is in command completion.
+- README: `/approvals` row in the chat command table; `/auto` wording updated.
+
+### `gnoc code` asset hunts and the `gnoc asset` command
+
+- **`gnoc code --endpoint <asset>` (alias `--asset <asset>`)** mints one non-host asset the same way the chat
+  does: `s3://bucket[?region=r]`, `gs://bucket`, `az://account/container`, `ghcr.io/org/app:tag` (or
+  `@sha256:...`), `https://github.com/org/repo`, `app:<id>`, `ip:<public>`, `cidr:<range>` or `asset:<name>`.
+  For an asset the OpenCode task brief now carries gnoc chat's per-kind ASSET HUNT guidance and the exact
+  scope rows, not the host-only endpoint brief.
+- **`gnoc asset` runs the same `bucket_probe` / `container_probe` tools from a shell**, so a `gnoc code`
+  session can use them: `gnoc asset bucket check|list|get|head`,
+  `gnoc asset container inspect|ping|tags|manifest|config|layers`, and `gnoc asset brief` for the current
+  asset. The program comes from `--program`, `$HUNT_TARGET` (pinned by `gnoc code --endpoint`), or the
+  workspace's one asset profile; the exact asset scope is enforced through the same Python gate as the chat
+  tools. `bucket put` stays a write: refused without a terminal, and it asks you to type `put` to confirm.
+- `gnoc help` now spells out the full `gnoc code` asset syntax and the `gnoc asset` commands.
+
+### Asset hunts: buckets, container images, repos, apps, IPs/CIDRs
+
+- **`/endpoint`, `/hunt`, `/redteam`, `/mission`, `gnoc endpoint add`, `gnoc chat --endpoint` and a typed
+  `hunt <target>` accept non-host assets.** Buckets (`s3://bucket`, a bucket URL, `gs://bucket`,
+  `az://account/container`), container images (`ghcr.io/org/app:tag`, `docker://...`, ECR/GCR/Quay/ACR/GitLab),
+  source repos (`https://github.com/org/repo`, `repo:<host>/<path>`), app packages (`app:<id>`, `android:`,
+  `ios:`), public IPs/CIDRs (`ip:`, `cidr:`) and named assets (`asset:<name>`) mint a scope the same way an
+  endpoint does: one asset, a typed `SCOPE.txt` row, a stable `endpoint-<asset>` handle, no subdomain adoption.
+  Two spellings of one bucket (s3://b and https://b.s3.us-east-1.amazonaws.com) refresh one engagement; two
+  repos on ghcr.io get two handles.
+- **The third-party floor no longer blocks an explicitly scoped asset.** `lib_scope.parse_scope_assets()` /
+  `asset_in_scope()` / `url_in_scope()` read the typed rows (and platform `SOURCE_CODE` / `APP*` / bucket URL
+  rows), so a `BUCKET s3://bucket` row allows that bucket's virtual-host, regional and path-style endpoints on
+  amazonaws.com - and nothing else: another bucket, `s3.amazonaws.com` alone or a wildcard `*.s3.amazonaws.com`
+  row still refuse as third-party. `bh.req` and `lib_egress`/`burp_ext` now gate the full URL, not just the host.
+  NOSCOPE rows of any kind (typed or host) refuse first; internal/private IPs and ranges are never parsed as scope.
+- **Two new tools, with their own gates and captures.** `bucket_probe` (action=check read-only exposure sweep:
+  list/location/ACL/policy/website/CORS/lifecycle/encryption/versioning/logging/tagging/object-lock/ownership/
+  accelerate; list; get; head; put - a write that asks first) and `container_probe` (action=inspect: anonymous
+  Bearer token from the registry challenge, tags, manifest incl. index resolution, image config with env VALUES
+  hidden unless show_values=true and secret-looking keys flagged, history; action=layers downloads capped layers
+  and scans them in memory for secret-like strings and interesting paths; an off-host blob redirect is reported,
+  never followed). Every request runs through `_program_gate` + `_send` (rate, identification header, raw
+  capture, receipts); binary blobs use a bounded fetch after the same gate with a sealed metadata capture. Both
+  are in the hunt, worker and phase tool sets; read actions need no approval after taint or a hold phrase.
+- **The prompt tells the model how to hunt the asset.** `_endpoint_block` now renders an ASSET HUNT block with
+  the label, the typed scope rows, the seed and the per-kind playbook (bucket_probe / container_probe / clone
+  and review / store research + /re / address-only probes / research-only), and the summary and PROGRAM.md
+  name the kind and the tool.
+- Tests: `scripts/test_gnoc_assets_20261218.py` (32 cases: parsing, floors, exact-asset matching, scope gate
+  and NOSCOPE/wildcard negatives, minting/refreshing/promoting, chat orders, tool mocks incl. token retry, env
+  redaction, layer scan and off-host redirect, approval/hold behaviour).
+
+### The gnoc engine QA/QC
+
+- **Engine defects fixed.** The `/v1/embeddings/` and `/v1/chat/completions/` routes accept a
+  trailing slash (and pass the request's `keep_alive`/`options.num_ctx`); a `stream:false` repair or image
+  response keeps its `result`/`image`; a direct-URL pull that served a non-GGUF page is fetched again on retry;
+  the Android/Termux llama.cpp build keeps its `android-arm64` variant; `gnoc engine image --size WxH` works;
+  `gnoc engine unload` and `pull` errors print cleanly; `gnoc engine update` never downgrades a newer `--tag`;
+  the engine README's `GNOC_ENGINE_CTX` default says 32768.
+- The engine, drive and image test files keep `unittest.main()` last, so direct script runs (the QA/QC battery)
+  collect every test class.
+- Tests: `scripts/test_gnoc_engine.py`, `scripts/test_gnoc_repair.py`, `scripts/test_gnoc_drive_20261120.py`,
+  `scripts/test_gnoc_image.py`, `scripts/test_gnoc_phase9_termux.py`.
+
 ### `/approvals off` switches approval prompts off
 
 - **`/approvals off` and `/approvals on` work.** `off` is the same session switch as `/auto on` (writes, shell

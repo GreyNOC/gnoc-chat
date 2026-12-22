@@ -906,8 +906,8 @@ def run(draft_path, evidence, attachments, program=None):
     return draft, res, program
 
 
-D = os.path.join(ROOT, "reports/drafts/program-01")
-T = os.path.join(ROOT, "targets/program-01/evidence")
+D = os.path.join(ROOT, "reports/drafts/program-02")
+T = os.path.join(ROOT, "targets/program-02/evidence")
 FIXTURES = [
     ("KNOWN-BAD  (closed invalid 2026-09-30)",
      os.path.join(D, "preauth-ato-identity-split-20260930.md"),

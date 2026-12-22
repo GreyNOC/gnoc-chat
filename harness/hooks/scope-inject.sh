@@ -66,6 +66,10 @@ scope_inscope_hosts() {
       # list of in-scope HOSTS - a display that disagreed with the gate it is meant to preview.
       if (n > 1 && tok !~ /\./ && tok ~ /^[A-Za-z][A-Za-z0-9_]*$/) {
         atype = toupper(tok)
+        # 2026-12-18: typed non-host asset rows (bucket/container/repo/app/CIDR/ASSET) are read by
+        # the Python gate (lib_scope.asset_in_scope); never turn one into a host allow. A bucket
+        # scope also writes its own =host rows for the exact bucket endpoints.
+        if (atype ~ /^(BUCKET|S3|GCS|AZURE_BLOB|STORAGE|OBJECT_STORAGE|CONTAINER|IMAGE|DOCKER_IMAGE|OCI_IMAGE|REPO|REPOSITORY|SOURCE_CODE|APP|APPLE_STORE_APP_ID|GOOGLE_PLAY_APP_ID|CIDR|ASSET)$/) next
         tok = a[2]
         sub(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "", tok)
         sub(/\/.*$/, "", tok)
