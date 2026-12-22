@@ -6814,8 +6814,8 @@ class EngineHardening(unittest.TestCase):
             agent = self._agent()
             ans = agent.turn("hello")
             self.assertEqual(ans, "Hello! How can I help you?", stream)
-            # a machine with no GPU (a CI runner) is told about CPU mode first; that note is not about the call
-            notes = [x for x in self.said if "CPU mode" not in str(x)]
+            # where the model runs (no GPU on a CI runner, a full one on a desktop) is a note about the machine
+            notes = [x for x in self.said if "CPU mode" not in str(x) and "on the CPU" not in str(x)]
             self.assertNotIn("gnoc:", " ".join(notes), "a note about a call nobody asked for")
             saved = [h for h in agent.s["history"] if h.get("role") == "assistant"][-1]
             self.assertNotIn("tool_call", str(saved.get("content")), "the saved answer still carries the markup")

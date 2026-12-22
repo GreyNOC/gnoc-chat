@@ -11,6 +11,11 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 
+# git runs a hook with GIT_DIR and GIT_INDEX_FILE set when the commit is made in a linked worktree. The tests' own
+# `git init`, `git config` and `git commit` in temp folders then land in THIS repository: on 2026-12-22 that marked it
+# bare, changed its identity and committed over a branch. The suite never needs them.
+unset $(git rev-parse --local-env-vars)
+
 FAST=0 QUIET=0
 for a in "$@"; do
   case "$a" in
