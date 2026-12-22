@@ -83,4 +83,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 || gh release create "$TAG" -R "$REPO" --draft --title "gnoc chat $TAG" --notes "Windows: download gnoc-chat-*-setup.exe (installer) or gnoc-chat-*-portable.exe (no install). Checksums in SHA256SUMS-windows.txt. Unsigned builds: Windows SmartScreen asks once, choose More info > Run anyway."
+          # gnoc-chat-<v>-windows.zip is also the name of a signed package (manifest.json holds its hash): this build's
+          # copy must never replace it. Only the installer and the portable program are attached here.
+          rm -f dist/gnoc-chat-*-windows.zip
+          sed -i '/-windows\.zip$/d' dist/SHA256SUMS-windows.txt
           gh release upload "$TAG" -R "$REPO" --clobber dist/*
