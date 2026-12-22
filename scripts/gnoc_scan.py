@@ -34,6 +34,14 @@ _BAN_WORD = re.compile(r"\b(no|not|never|prohibit|forbid|disallow|ban|must not|d
                        r"strictly|off[- ]limits|out of bounds|without (prior|written) (approval|permission))", re.I)
 
 
+def _rel_path(p, base):
+    """os.path.relpath, or the whole path when Windows has none (`p` on another drive than `base`)."""
+    try:
+        return os.path.relpath(p, base)
+    except ValueError:
+        return str(p)
+
+
 def _ban_line(ln):
     return bool(_SCAN_WORD.search(ln) and _BAN_WORD.search(ln))
 MAX_S = 1200
@@ -108,7 +116,7 @@ def nuclei(program, pol, url, severity="medium,high,critical", tags=None):
         pass
     head = f"nuclei on {url} at {rps} req/s ({severity}; dos/intrusive/fuzz/brute excluded): "
     return head + (f"{len(rows)} hit(s), each a LEAD to reproduce by hand\n" + "\n".join(rows[:40]) if rows
-                   else "no hits") + f"\nraw: {os.path.relpath(out, WS)}/"
+                   else "no hits") + f"\nraw: {_rel_path(out, WS)}/"
 
 
 def ffuf(program, pol, url, wordlist="common", extensions=""):
@@ -154,7 +162,7 @@ def ffuf(program, pol, url, wordlist="common", extensions=""):
         n = 0
     return (f"ffuf {url} with {os.path.basename(wl)} ({n} words, ~{round(n / rps / 60, 1)} min at {rps} req/s, "
             f"auto-calibrated): {len(rows)} path(s)\n" + "\n".join(rows[:60])
-            + f"\nraw: {os.path.relpath(out, WS)}/  (a 200 is not a finding: verify content-type, length-differs, "
+            + f"\nraw: {_rel_path(out, WS)}/  (a 200 is not a finding: verify content-type, length-differs, "
               "and a nonsense-path 404 control)")
 
 
@@ -186,4 +194,4 @@ def sqlmap(program, pol, url, param=None, data=None, method=None, cookie_header=
     verdict = ("INJECTABLE (LEAD: confirm by hand with one benign boolean or time pair, then stop)" if injectable
                else "no injection detected at level 1 / risk 1")
     return (f"sqlmap detection on {url}" + (f" param {param}" if param else "") + f": {verdict}\n"
-            + "\n".join(keep[:40]) + f"\nraw: {os.path.relpath(out, WS)}/")
+            + "\n".join(keep[:40]) + f"\nraw: {_rel_path(out, WS)}/")

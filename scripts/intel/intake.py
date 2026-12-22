@@ -945,7 +945,7 @@ def run_extract(source=None, cap=CAP, backend="local", dry=False, log=print):
         elif card:
             path = write_card(card)
             n["cards"] += 1
-            done[h] = {"at": _now(), "result": "card", "card": os.path.relpath(path, WS)}
+            done[h] = {"at": _now(), "result": "card", "card": _rel_path(path, WS)}
         else:
             n["rejected"] += 1
             done[h] = {"at": _now(), "result": "rejected", "why": why}
@@ -1077,8 +1077,16 @@ def program(handle, cap=40, backend="local", dry=False, log=print):
         path = os.path.join(STYLE, "programs", handle + ".md")
     _atomic_write(path, md)
     log(md)
-    log(f"wrote {os.path.relpath(path, WS)}")
+    log(f"wrote {_rel_path(path, WS)}")
     return s
+
+
+def _rel_path(p, base):
+    """os.path.relpath, or the whole path when Windows has none (`p` on another drive than `base`)."""
+    try:
+        return os.path.relpath(p, base)
+    except ValueError:
+        return str(p)
 
 
 def status(log=print):

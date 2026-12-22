@@ -5,6 +5,8 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+- **Second-leg scope works on Windows.** A leg file was always refused there as "writable by group or other",
+  because Windows has no such permission bits.
 - **On Windows, a file on another drive opens.** `read_file` on a protected program, a code review and any long
   result failed with "path is on mount 'C:', start on mount 'D:'" when gnoc's workspace was on a different drive.
 - **The reverse-engineering lab is tested on every change.** Its optional packages are installed in CI; without

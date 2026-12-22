@@ -584,7 +584,9 @@ def leg_allows(host_or_url: str, program: str, leg: str, method: str = "GET",
         st = os.stat(path)
     except OSError:
         return False, "no-leg-file"
-    if st.st_mode & 0o022:
+    # Windows has no such bits: Python reports 0o666 for every writable file, so this refused every leg there (CI,
+    # 2026-12-22). The folder's own access list decides who can write it, and the default workspace is the user's own.
+    if os.name != "nt" and st.st_mode & 0o022:
         return False, "leg-file-writable-by-group-or-other"
     if THIRD_PARTY.search(host):
         return False, "third-party"

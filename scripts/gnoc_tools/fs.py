@@ -8,6 +8,7 @@ import stat as _stat
 import threading as _threading
 
 from gnoc_core import llmwire as _llmwire
+from gnoc_core.paths import rel_path
 from gnoc_core.runtime import bind
 
 
@@ -535,7 +536,7 @@ def _is_foreign_bytes(p):
     ) = bind(
         "WS", "_FOREIGN_PATH", "os",
     )
-    r = "/" + os.path.relpath(p, WS).replace(os.sep, "/")
+    r = "/" + rel_path(p, WS).replace(os.sep, "/")
     return bool(_FOREIGN_PATH.search(r))
 
 
