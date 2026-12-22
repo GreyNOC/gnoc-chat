@@ -455,7 +455,7 @@ def intake_request(line):
 
 
 def public_program_then_hunt(agent, line):
-    """"hunt program-85" (or "intake program-85") when program-85 is not set up here: take its scope from HackerOne's public
+    """"hunt program-88" (or "intake program-88") when program-88 is not set up here: take its scope from HackerOne's public
     program list, no token needed, make it the active program and, for "hunt", hunt it. A fresh install stopped at
     "put your HackerOne token in secrets.env" with the scope in front of it (2026-12-14, two customers)."""
     from gnoc_core import intent as _intent

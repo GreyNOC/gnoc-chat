@@ -2,7 +2,7 @@
 reach a model while doing it.
 
 The bug this exists for (2026-10-24): "how is the cyber security of the site looking?" was answered with the
-program-35 BOUNTY PROGRAM's trust model. Their site and a program the user hunts are different subjects.
+program-38 BOUNTY PROGRAM's trust model. Their site and a program the user hunts are different subjects.
 """
 import json
 import os

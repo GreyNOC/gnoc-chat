@@ -165,6 +165,16 @@ def _is_secret(p):
         return False
 
 
+def rel_path(p, base):
+    """`p` as a path under `base`, for showing. On Windows a file on another drive has no relative form and
+    os.path.relpath raises ValueError: read_file, code review and the spill of a long result all failed on it
+    (CI on Windows, 2026-12-22). There the whole path is the answer; it is never inside `base`."""
+    try:
+        return os.path.relpath(p, base)
+    except ValueError:
+        return str(p)
+
+
 def _rel(p):
     for r in _roots_real(root(), STATE.ws):   # a resolved path is relative to the resolved root (see _roots_real)
         if p == r or p.startswith(r + os.sep):
@@ -257,7 +267,7 @@ def _sandbox_fence(ctx, path, tool="this tool"):
 
 
 def _fence(ctx, path):
-    """A worker given one program read another program's hunt notes (the user's meta goal, 2026-10-22: program-90, pixelco,
+    """A worker given one program read another program's hunt notes (the user's meta goal, 2026-10-22: program-93, pixelco,
     nba and 8x8 hypotheses out of hunt-archive/) and digested them as meta findings. The lead is not fenced."""
     why = _sandbox_fence(ctx, path, "this file tool")
     if why:
@@ -265,7 +275,7 @@ def _fence(ctx, path):
     prog = (getattr(ctx, "s", None) or {}).get("_program_fence")
     if not prog:
         return None
-    r = os.path.relpath(os.path.realpath(_inside_ws(str(path or ".")) or str(path or ".")), os.path.realpath(STATE.ws))
+    r = rel_path(os.path.realpath(_inside_ws(str(path or ".")) or str(path or ".")), os.path.realpath(STATE.ws))
     m = re.match(r"(?:targets|reports/[^/]+)/([^/]+)/", r + "/")
     # a folder that HOLDS other programs' material (targets, reports, reports/<kind>, hunt-archive) is refused
     # too: grep -r over it read every program (QAQC 2026-11-19); the program's own folders stay open
@@ -295,7 +305,7 @@ def _spill(text, tag):
     with open(tmp, "w", encoding="utf-8", errors="replace") as f:
         f.write(text)
     os.replace(tmp, path)
-    rel = os.path.relpath(path, STATE.ws)
+    rel = rel_path(path, STATE.ws)
     half = TOOL_CHARS // 2
     return (f"{text[:half]}\n\n[... {len(text) - TOOL_CHARS} chars cut; full output: {rel} "
             f"(read_file with offset, or delegate the reading) ...]\n\n{text[-half:]}")

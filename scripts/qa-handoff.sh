@@ -42,7 +42,7 @@ venue_of(){
   if [ -f "$t/intake.json" ]; then
     v=$(grep -oE '"platform"[[:space:]]*:[[:space:]]*"[^"]+"' "$t/intake.json" 2>/dev/null | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
   fi
-  # 2. otherwise sniff every file a program plausibly carries its venue in. program-55 has
+  # 2. otherwise sniff every file a program plausibly carries its venue in. program-58 has
   #    no PROGRAM.md and no intake.json - it names HackerOne in policy.md / RULES.md / the
   #    pinned scope header - which is why an earlier version of this produced an empty venue.
   if [ -z "$v" ]; then

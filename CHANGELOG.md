@@ -5,6 +5,12 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+- **On Windows, a file on another drive opens.** `read_file` on a protected program, a code review and any long
+  result failed with "path is on mount 'C:', start on mount 'D:'" when gnoc's workspace was on a different drive.
+- **The reverse-engineering lab is tested on every change.** Its optional packages are installed in CI; without
+  them those tests now skip instead of failing.
+- Updated: curl_cffi 0.17.1, idna 3.22, urllib3 2.8.1, wcwidth 0.9.6.
+
 ### A full QA/QC before release: scope and approval gates tightened
 
 - **A help word is no longer a free pass.** `gnoc endpoint add <url> help`, `gnoc endpoint revoke <h> help` and

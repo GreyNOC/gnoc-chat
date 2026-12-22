@@ -124,8 +124,8 @@ build_tsv(){
   # _held / _closed bundles whose source draft is gone: a demoted or superseded framing.
   # These stay visible, because a held report is not a dead one and an invisible one is lost.
   # Bundle names are <venue>_<program>_<slug>. Splitting that on the first underscore assumed no
-  # program handle contains one, which was never true: program-22, program-35, program-65,
-  # program-53 and program-71 all do. program-22/autorelease-... was read as program "massive",
+  # program handle contains one, which was never true: program-24, program-38, program-68,
+  # program-56 and program-74 all do. program-24/autorelease-... was read as program "massive",
   # slug "public_autorelease-...", the dedup check below then failed to match the real row, and a
   # PHANTOM draft appeared in section 5 for a program with nothing on disk (2026-10-25). Resolve the
   # handle against the ones that actually exist, longest match first.

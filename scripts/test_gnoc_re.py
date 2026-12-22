@@ -19,6 +19,13 @@ sys.path.insert(0, HERE)
 import gnoc_re as R  # noqa: E402
 
 
+def _have(*mods):
+    """The reverse-engineering lab's packages are optional (requirements.txt lists none of them): without one the
+    code says so in a note, and a test of what it finds has nothing to check."""
+    import importlib.util
+    return all(importlib.util.find_spec(m) for m in mods)
+
+
 def _ws():
     d = tempfile.mkdtemp(prefix="gnoc-re-")
     os.makedirs(os.path.join(d, "the workspace"), exist_ok=True)
@@ -83,6 +90,7 @@ class Identify(unittest.TestCase):
 
 
 class Pe(unittest.TestCase):
+    @unittest.skipUnless(_have("pefile"), "needs pefile")
     def test_headers_sections_and_entry_parse(self):
         data = _pe_bytes()
         got = R.pe(data)
@@ -408,6 +416,7 @@ class Vba(unittest.TestCase):
 
 
 class EmulationHook(unittest.TestCase):
+    @unittest.skipUnless(_have("elftools", "unicorn"), "needs elftools, unicorn")
     def test_analyze_can_emulate_an_elf_entry(self):
         if not os.path.exists("/usr/bin/true"):
             self.skipTest("no /usr/bin/true")
@@ -437,6 +446,7 @@ class Report(unittest.TestCase):
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
+    @unittest.skipUnless(_have("yara"), "needs yara")
     def test_yara_matches_when_rules_are_given(self):
         d = tempfile.mkdtemp(prefix="gnoc-re-yara-")
         try:

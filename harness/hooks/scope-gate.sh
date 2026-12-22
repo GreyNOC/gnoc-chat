@@ -336,7 +336,7 @@ esac
 # so a URL with NO PATH followed by prose punctuation keeps it: `https://app.example.com,` parsed as the
 # host `app.example.com,`. That token then (a) misses the RFC 2606 drop below, which requires the whole
 # token to be a hostname, and (b) is scope-matched malformed, so it NEVER matches - the gate hard
-# blocked `app.example.com,` as out of scope against program-68's OWN SCOPE.txt, and blocked `evil.example,`
+# blocked `app.example.com,` as out of scope against program-71's OWN SCOPE.txt, and blocked `evil.example,`
 # and `attacker.invalid)` that the reserved drop exists to allow. Measured 2026-11-03: with a path
 # (`https://app.example.com/casino,`) every case already passed, because / ends the match - only the
 # no-path form was affected. Stripping to the last hostname character makes the token MORE
@@ -366,7 +366,7 @@ HOSTS=$(printf '%s\n' "$HOSTS" | sed -E 's#[^A-Za-z0-9]+$##' 2>/dev/null || true
 # `re.search(r"https?://scrm-x\.brand\.com\.cn/...")` over the lane's OWN raw captures, reaches the
 # scheme'd extractor as `scrm-x\.brand\.com\.cn`: the backslashes survive (the extractor stops only
 # at / space quote backtick), so the token can match NO scope row and a LOCAL file grep was hard
-# blocked as an out-of-scope probe on a host whose wildcard apex sat in SCOPE.txt (program-53,
+# blocked as an out-of-scope probe on a host whose wildcard apex sat in SCOPE.txt (program-56,
 # 2026-11-10 03:15Z). A backslash is never part of a hostname; `\.` names the same byte as `.`, so
 # unescaping makes the token MORE canonical and a genuinely out-of-scope host still blocks after it.
 # Every backslash goes, not only the one before a dot: a non-raw Python string carries `\\.` and a
@@ -392,7 +392,7 @@ HOSTS=$(printf '%s\n' "$HOSTS" \
 # payout pages -- which the rules of engagement REQUIRE before the first packet -- was
 # hard-blocked. bugbounty.meta.com is Meta's portal, the same category as the platform
 # hosts below: a policy-documentation host, never a bounty asset. Meta's in-scope
-# ASSETS stay gated by targets/program-69/SCOPE.txt and are unaffected by this entry.
+# ASSETS stay gated by targets/program-72/SCOPE.txt and are unaffected by this entry.
 # CVE / security-documentation research hosts (read-only advisory + vendor-doc
 # sources, same category as nvd.nist.gov / cve.org; used for static CVE research,
 # never live-target probes): kubernetes.io, cloud.google.com + docs mirror, developers.google.com,
@@ -474,8 +474,8 @@ EODENY
   # for the whole session, so a WebFetch read ABOUT a different program - a brand-new
   # pre-intake candidate's own policy page, a CVE advisory, an OSS source file - resolves
   # PROG to whatever is locked and then fails the OOS-host check below, even though the
-  # read has nothing to do with that locked program (observed live: cloudflare, program-97,
-  # program-42 policy reads blocked while the session was locked to program-65). WebFetch is
+  # read has nothing to do with that locked program (observed live: cloudflare, program-100,
+  # program-45 policy reads blocked while the session was locked to program-68). WebFetch is
   # a passive GET + summarize - it cannot submit an exploit payload, run a scan, or mutate
   # target state - so it is not the kind of activity this gate exists to forbid; Bash and
   # the MCP send_http path (where curl/nuclei/sqlmap actually run) are UNCHANGED below and

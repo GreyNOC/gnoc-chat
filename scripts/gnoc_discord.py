@@ -36,7 +36,7 @@ substitution `gnoc dash --demo` uses for shareable screenshots: stable fake prog
 report slugs, lane names, URLs, e-mails, IPs, and anything shaped like a secret. It is tightened
 here (see harden_scrubber) because a channel is permanent and multi-reader, where a screenshot is
 one frame: program names contribute their alphabetic sub-words to the deny set, so a brand that
-appears in prose rather than as a directory name ("Acme Pay" against the program-59 program) is
+appears in prose rather than as a directory name ("Acme Pay" against the program-62 program) is
 caught too. Over-scrubbing is the safe failure. It is a strong filter, NOT a proof: read --check's
 self-test before trusting a channel with this.
 
@@ -160,7 +160,7 @@ def harden_scrubber(sc, mod):
     """Deny the alphabetic sub-words of every program name and in-scope host label too.
 
     The dashboard builds `deny` by splitting a program directory on [-_.], so a one-word directory
-    like `program-59` contributes only `program-59` and the brand `Acme` survives in prose - fine
+    like `program-62` contributes only `program-62` and the brand `Acme` survives in prose - fine
     for one screenshot, wrong for a channel that keeps everything. Splitting each name into its
     alphabetic runs of 4+ characters catches the brand as well. `deny` is checked before `safe` in
     _part_bad, so this also overrides a tech-vocabulary word that happens to be a program name.
@@ -173,7 +173,7 @@ def harden_scrubber(sc, mod):
         for run in re.findall(r"[a-z]{4,}", str(name).lower()):
             if run not in mod.GENERIC_PARTS:
                 extra.add(run)
-                # a brand is usually the head of the directory name: program-59 -> acme
+                # a brand is usually the head of the directory name: program-62 -> acme
                 for cut in (run[:-3], run[:-4], run[:-5]):
                     if len(cut) >= 5 and cut not in mod.GENERIC_PARTS:
                         extra.add(cut)

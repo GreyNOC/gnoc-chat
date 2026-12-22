@@ -872,7 +872,7 @@ def selftest(a):
     """Local-only proof: oss (an image already pulled), evm (no fork), electron + ext (own fixtures)."""
     import http.server
     import threading
-    prog = "program-11"
+    prog = "program-12"
     pd = C.program_dir(prog, create=True)
     (pd / "SCOPE.txt").write_text("# local selftest program for scripts/workbench/sandbox.py\n"
                                   "127.0.0.1\nlocalhost\n")

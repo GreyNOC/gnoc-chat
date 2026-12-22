@@ -3736,7 +3736,7 @@ class Agent:
         return answer
 
     def _turn_receipts(self, msgs, turn_start, start, answer):
-        """RECEIPTS (program-22 2026-11-25): after the final answer of a turn that probed, print the harness's
+        """RECEIPTS (program-24 2026-11-25): after the final answer of a turn that probed, print the harness's
         own list of the requests that went out (lead and bots, from the capture ledger), and say so when the
         answer states a different probe count. The same block is saved as a non-model note, so the next turn's
         model reads the true count instead of its own claim."""
@@ -3874,8 +3874,8 @@ class Agent:
                 prog = self.ctx.program
                 if prog != hunt_prog:
                     # pick_target(switch=true) moved the hunt to another programme mid-loop while this loop kept
-                    # carrying the OLD programme's goal text, so the directive read "[HUNT program-16 /
-                    # focus: ... program-53 ... app.example.com ...]" and the lead had to say so
+                    # carrying the OLD programme's goal text, so the directive read "[HUNT program-17 /
+                    # focus: ... program-56 ... app.example.com ...]" and the lead had to say so
                     # itself ("The directive was wrong", 2026-11-10 02:34Z). A focus written for one programme is
                     # not a focus for another: drop it, say so, and rebrief the new programme.
                     if goal:
