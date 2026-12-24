@@ -118,7 +118,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.6.0"   # 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
+VERSION = "1.6.1"   # 1.6.1: engram tables (--ple), load errors say why; 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
 HOME = os.environ.get("GNOC_ENGINE_HOME") or os.path.expanduser("~/.local/share/gnoc-chat/engine")
 MODELS = os.environ.get("GNOC_MODELS_DIR") or os.path.expanduser("~/.local/share/gnoc-chat/models")
 BLOBS = os.path.join(MODELS, "blobs")
@@ -329,10 +329,13 @@ def _gguf_scan(f, limit, label, out):
 _HELPER_NAME = (("adapter", re.compile(r"(?i)(?:^|[-_.])(?:q?lora|adapter)(?:[-_.]|$)")),
                 ("projector", re.compile(r"(?i)mmproj|(?:^|[-_.])(?:clip|projector|vision[-_]?proj)(?:[-_.]|$)")),
                 ("drafter", re.compile(r"(?i)(?:^|[-_.])(?:dflash|draft(?:er)?)(?:[-_.]|$)")),
+                ("table", re.compile(r"(?i)(?:^|[-_.])(?:ple|engram)(?:[-_.]|$)")),
                 ("imatrix", re.compile(r"(?i)imatrix")))
 _HELPER_WORDS = {"adapter": "a LoRA adapter (it changes a base model and needs that model to run)",
                  "projector": "a vision projector (mmproj: it adds images to a model and is not one itself)",
                  "drafter": "a draft model for speculative decoding (it helps a bigger model and is not one itself)",
+                 "table": "an engram table (per-layer embeddings a model reads beside its own file; the engine "
+                          "fetches it with the model that needs it)",
                  "imatrix": "an importance matrix (a quantising aid, not a model)"}
 
 
@@ -436,7 +439,7 @@ def blob_path(rel):
     return os.path.join(MODELS, rel)
 
 
-def _save(name, model_rel, mmproj_rel=None, params=None, source="", digest=""):
+def _save(name, model_rel, mmproj_rel=None, params=None, source="", digest="", ple_rel=None):
     full = blob_path(model_rel)
     # each file's size as it was downloaded: health() tells a cut-off or overwritten file from a whole one by it,
     # and names which file it is (the total alone could not say whether the weights or the projector were hit)
@@ -444,12 +447,16 @@ def _save(name, model_rel, mmproj_rel=None, params=None, source="", digest=""):
     if mmproj_rel:
         files[mmproj_rel] = os.path.getsize(blob_path(mmproj_rel))
     size = sum(files.values())
+    if ple_rel:     # not in the size: llama.cpp reads its rows from disk as they are needed, not into memory
+        files[ple_rel] = os.path.getsize(blob_path(ple_rel))
     info = describe(full, mmproj_rel)
     params = {k: v for k, v in (params or {}).items() if v is not None}
     body = {"name": canon(name), "model": model_rel, "mmproj": mmproj_rel, "params": params, "source": source,
             "size": size, "files": files, "blob": digest, "info": info, "modified_at": _now().isoformat()}
     # like Ollama: the digest names the model AS CONFIGURED, so an alias with other parameters has its own
     body["digest"] = hashlib.sha256(json.dumps([digest, mmproj_rel, params], sort_keys=True).encode()).hexdigest()
+    if ple_rel:
+        body["ple"] = ple_rel
     _write_json(_mpath(name), body)
     return body
 
@@ -470,14 +477,19 @@ def create(name, src, params=None):
     if not re.fullmatch(r"[\w.:/@+-]{1,200}", canon(name) or ""):
         raise EngineError(f"invalid model name {name!r}", 400)
     return _save(name, base["model"], base.get("mmproj"), dict(base.get("params") or {}, **(params or {})),
-                 base.get("source") or canon(src), base.get("blob") or "")
+                 base.get("source") or canon(src), base.get("blob") or "", base.get("ple"))
+
+
+def _in_use():
+    """Every store file some manifest still names."""
+    return {x[k] for x in models() for k in ("model", "mmproj", "ple") if x.get(k)}
 
 
 def delete(name):
     m = need(name)
     os.remove(_mpath(name))
-    left = {x["model"] for x in models()} | {x["mmproj"] for x in models() if x.get("mmproj")}
-    for rel in (m["model"], m.get("mmproj")):
+    left = _in_use()
+    for rel in (m["model"], m.get("mmproj"), m.get("ple")):
         if rel and rel not in left:
             top = os.path.join(BLOBS, os.path.relpath(blob_path(rel), BLOBS).split(os.sep)[0])
             # only ever inside the store's blobs directory
@@ -988,6 +1000,10 @@ def mmproj_offload_args(exe, man, free_vram_bytes):
 # llama.cpp's log line prefix: elapsed time, level, component ("0.18.922.652 E mtmd_init_from_file: ..." or
 # "0.18.922.656 E srv    load_model: ...").
 _LLAMA_PREFIX = re.compile(r"^\d+\.\d{2}\.\d{3}\.\d{3}\s+[EWIDT]\s+(?:(?:srv|cmn|ggml|main|llama)\s+)?")
+# lines that say a load failed and not why
+_LOAD_ECHO = re.compile(r"(?i)failed to load model\s*(?:$|,|')|exiting due to model loading error|"
+                        r"encountered an error while trying to fit params|"
+                        r"^print_info:")     # a table of facts: "rope_finetuned = unknown" is no error
 # A model newer than this llama.cpp: an architecture, tokenizer, tensor type or projector type it does not know
 # yet. llama.cpp names them in plain words; a newer build usually reads the file.
 # what only a newer llama.cpp reads; and tensors missing, which a newer one may also explain (a damaged file too)
@@ -1416,6 +1432,79 @@ def _pull_source(src, progress, local_ok):
     return _pull_registry(src, progress)
 
 
+# Some models read a big table of per-layer embeddings that repos publish as a file of its own. Qwen4's (its engram
+# or PLE table) is 11-22 GB, the same for every fine-tune, so fine-tuned GGUFs leave it out and llama-server exits
+# with "tensor 'per_layer_token_embd.weight' not found" until it is given the file with --ple. 2026-12-24:
+# qwen4-35b-a3b-fable-5-coding-distilled failed every message for want of it.
+TABLE_TENSOR = b"per_layer_token_embd.weight"
+# (architecture, layers, embedding length) -> (repo, file with {} for the quantisation, {quantisation: bytes})
+_TABLES = {("qwen4exp", 41, 2048): ("unsloth/Qwen4-35B-A3B-GGUF", "engram/Qwen4-35B-A3B-engram-{}.gguf_file",
+                                    {"IQ4_NL": 11520258240, "Q5_1": 15360344256, "Q8_0": 21760487616})}
+_TABLE_SCANS: dict = {}     # (path, size, mtime) -> True when that file holds the table
+
+
+def _holds_table(path):
+    """True when this GGUF has the table among its own tensors. The answer is kept until the file changes."""
+    st = os.stat(path)
+    key = (path, st.st_size, st.st_mtime_ns)
+    if key not in _TABLE_SCANS:
+        with open(path, "rb") as f:
+            f.seek(8)
+            n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+            f.seek(0)
+            _gguf_scan(f, n_kv, os.path.basename(path), {})
+            hit = False
+            for _ in range(n_tensors):
+                n, = struct.unpack("<Q", f.read(8))
+                if n > 4096:
+                    raise ValueError("corrupt GGUF: a tensor name longer than 4 KB")
+                name = f.read(n)
+                dims, = struct.unpack("<I", f.read(4))
+                f.seek(8 * dims + 12, 1)
+                if name == TABLE_TENSOR:
+                    hit = True
+                    break
+        _TABLE_SCANS[key] = hit
+    return _TABLE_SCANS[key]
+
+
+def missing_table(model_rel, family=None):
+    """(repo, file, bytes) of the engram table a stored model needs and does not hold, else None. family: the
+    architecture when it is known already, so that no other model's file is opened."""
+    if family is not None and not any(k[0] == family for k in _TABLES):
+        return None
+    try:
+        md = gguf_meta(blob_path(model_rel))
+        arch = str(md.get("general.architecture") or "")
+        known = _TABLES.get((arch, md.get(arch + ".block_count"), md.get(arch + ".embedding_length")))
+        if not known or any(_holds_table(p) for p in _parts(model_rel)):
+            return None
+    except (OSError, ValueError, struct.error):
+        return None     # a file that cannot be read is the other checks' to report
+    repo, file, sizes = known
+    # as the publisher pairs them: a small model with the small table, Q5 and Q6 or better with the finer ones
+    bpw = _SOURCE_BPW.get(_FILE_TYPES.get(md.get("general.file_type"), ""), 0)
+    q = "Q8_0" if bpw >= 6.5 else "Q5_1" if bpw >= 5.1 else "IQ4_NL"
+    return repo, file.format(q), sizes[q]
+
+
+def _pull_table(model_rel, progress):
+    """Download the engram table a model needs. Its path in the store, or None when the model needs none."""
+    want = missing_table(model_rel)
+    if not want:
+        return None
+    repo, path, _size = want
+    if progress:
+        progress({"status": f"this model reads an engram table its download leaves out: fetching it from {repo}"})
+    tree = _json(f"https://huggingface.co/api/models/{repo}/tree/main?recursive=true", pages=True)
+    row = next((f for f in tree if f.get("path") == path), None)
+    sha = ((row or {}).get("lfs") or {}).get("oid")
+    if not sha:
+        raise EngineError(f"{repo} has no {path} any more: this model cannot run without its engram table", 404)
+    return _fetch_blob(f"https://huggingface.co/{repo}/resolve/main/{urllib.parse.quote(path)}",
+                       row.get("size") or 0, sha, progress, os.path.basename(path), key="ple-" + sha[:24])[0]
+
+
 def pull(source, name=None, params=None, progress=None, local_ok=True):
     """Bring a model into the store. source: owner/repo[:QUANT] or a huggingface.co URL; an https URL of a .gguf;
     a .gguf path on this computer; or a library name (qwen3:8b). Returns the manifest."""
@@ -1426,11 +1515,12 @@ def pull(source, name=None, params=None, progress=None, local_ok=True):
     _NET.public_only = not local_ok
     try:
         got = _pull_source(src, progress, local_ok)
+        _refuse_helper(got.model, got.source)
+        ple = _pull_table(got.model, progress)
     except ValueError as e:
         raise EngineError(str(e), 400)
     finally:
         _NET.public_only = False
-    _refuse_helper(got.model, got.source)
     if progress:
         progress({"status": "writing manifest"})
     if not name:
@@ -1443,7 +1533,7 @@ def pull(source, name=None, params=None, progress=None, local_ok=True):
         if n > 1 and progress:
             progress({"status": f"note: another model is already called {_default_name(got.source)}; this one is "
                                 f"{name}"})
-    man = _save(name, got.model, got.mmproj, dict(got.params, **(params or {})), got.source, got.digest)
+    man = _save(name, got.model, got.mmproj, dict(got.params, **(params or {})), got.source, got.digest, ple)
     if not man["info"].get("has_template") and progress:
         progress({"status": "note: this file carries no chat template, so llama.cpp will use ChatML"})
     return _auto_quant_after_pull(man, progress)
@@ -1544,7 +1634,8 @@ def _problems(man, deep=False, progress=None):
         return [("", "its manifest names no model file")]
     sizes = man.get("files") or {}
     out, seen = [], 0
-    for what, rel in (("model", man.get("model")), ("vision projector", man.get("mmproj"))):
+    for what, rel in (("model", man.get("model")), ("vision projector", man.get("mmproj")),
+                      ("engram table", man.get("ple"))):
         if not rel:
             continue
         parts = _parts(rel)
@@ -1579,6 +1670,11 @@ def _problems(man, deep=False, progress=None):
             if _sha(parts[0]) != named.group(1):
                 out.append((parts[0], f"its {what} file is damaged: its checksum is not the one it was downloaded "
                                       "with"))
+    if not out and not man.get("ple"):
+        table = missing_table(man["model"], str((man.get("info") or {}).get("family") or ""))
+        if table:
+            out.append(("", f"it needs its engram table, a separate {_bytes_words(table[2])} file its download "
+                        "leaves out"))
     if not out and not sizes and man.get("size") and seen != int(man["size"]):
         # a manifest from before per-file sizes were kept: only the total says something changed, not which file
         out = [("" if SPLIT_RE.search(rel) else blob_path(rel), f"its files are damaged: {_bytes_words(seen)} on "
@@ -1700,13 +1796,15 @@ def repair(name, progress=None, local_ok=True, deep=False):
     except ValueError as e:   # what it came from is no GGUF either (a linked local file shares the damage)
         raise EngineError(f"{shown(man['name'])} cannot be repaired from {src}: {e}", 422)
     _refuse_helper(got.model, got.source)
+    ple = _pull_table(got.model, progress)
     old = man["model"]
     users = [m for m in models() if m.get("model") == old] or [man]
     if man["name"] not in {m["name"] for m in users}:
         users.append(man)
     for m in users:
         mm = got.mmproj or (m.get("mmproj") if m.get("mmproj") and os.path.isfile(blob_path(m["mmproj"])) else None)
-        _save(m["name"], got.model, mm, m.get("params") or {}, m.get("source") or got.source, got.digest)
+        _save(m["name"], got.model, mm, m.get("params") or {}, m.get("source") or got.source, got.digest,
+              ple)
     left = health(need(man["name"]))
     if left:
         raise EngineError(f"{shown(man['name'])} was downloaded again but still cannot load: {left}", 500)
@@ -1811,7 +1909,7 @@ def plan_quant(man, totals=None):
 
 def _drop_unused(rels):
     """Remove these store files (or split-model folders) when no manifest uses them any more. Only inside blobs/."""
-    left = {x["model"] for x in models()} | {x["mmproj"] for x in models() if x.get("mmproj")}
+    left = _in_use()
     freed = 0
     for rel in rels:
         if not rel or rel in left:
@@ -2007,7 +2105,8 @@ def _quantize(name, target=None, progress=None):
     for m in users:
         with contextlib.suppress(Exception):
             POOL.unload(m["name"])   # a loaded runner holds the old file open, and Windows will not remove it
-        body = _save(m["name"], rel, m.get("mmproj"), m.get("params") or {}, m.get("source") or "", sha)
+        body = _save(m["name"], rel, m.get("mmproj"), m.get("params") or {}, m.get("source") or "", sha,
+                     m.get("ple"))
         body["quantized"] = dict(done)
         if (m.get("quantized") or {}).get("from"):
             body["quantized"]["from"] = m["quantized"]["from"]    # the original download's, through a second pass
@@ -3209,6 +3308,9 @@ class Runner:
         free_b = (free << 20) if free is not None else gpu()[1]
         if self.man.get("mmproj") and not self.text_only():
             cmd += ["--mmproj", blob_path(self.man["mmproj"])] + mmproj_offload_args(exe, self.man, free_b)
+        if self.man.get("ple") and server_supports(exe, "--ple"):
+            # a build without the flag does not know the architecture either: it says so, and a newer one is fetched
+            cmd += ["--ple", blob_path(self.man["ple"])]
         if not getattr(self, "cpu_only", False):
             # the cache at the smallest window this runner gets: auto never goes under AUTO_MIN (or the model's own).
             # A runner for vectors too: qwen3:8b asked for them projected 10.2 GB with its f16 cache on 7.4 GB free
@@ -3361,7 +3463,8 @@ class Runner:
         of the old text, and its 'E mtmd...' prefixes and blob paths pushed the reason ('unknown projector type:
         muse-glimmer-1.5') out of the window (2026-12-19)."""
         tail = self.log_tail()
-        for rel, word in ((self.man.get("model"), "the model file"), (self.man.get("mmproj"), "its vision file")):
+        for rel, word in ((self.man.get("model"), "the model file"), (self.man.get("mmproj"), "its vision file"),
+                          (self.man.get("ple"), "its engram table")):
             if rel:
                 tail = tail.replace(f"'{blob_path(rel)}'", word).replace(blob_path(rel), word)
         return tail
@@ -3372,8 +3475,10 @@ class Runner:
                 lines = [_LLAMA_PREFIX.sub("", ln).strip() for ln in f.read()[-4000:].splitlines() if ln.strip()]
             bad = [ln for ln in lines if re.search(r"(?i)error|failed|unable|cannot|invalid|unknown", ln)]
             # the first error is the cause; "exiting due to model loading error" after it only repeats that it failed
-            bad = [ln for ln in bad if not re.search(r"(?i)exiting due to model loading error", ln)] or bad
-            return " | ".join((bad or lines)[-n:])[:500]
+            # and so do "failed to load model" from each caller on the way out: three of them filled the message, and
+            # the line before them ("tensor 'per_layer_token_embd.weight' not found") never showed (2026-12-24)
+            bad = [ln for ln in bad if not _LOAD_ECHO.search(ln)] or bad
+            return " | ".join(list(dict.fromkeys(bad or lines))[-n:])[:500]
         except OSError:
             return ""
 
@@ -3642,8 +3747,12 @@ class Pool:
         # model is gone until it is downloaded again; gnoc chat reads BROKEN_MARK and offers that.
         broke = health(man)
         if broke:
-            raise EngineError(f"{shown(man['name'])}: {BROKEN_MARK} ({broke}). Erase what is left and download it "
-                              f"again: gnoc engine repair {shown(man['name'])}", 410)
+            # a table that was never fetched: the model's own file is whole and stays
+            fix = "Download what is missing" if not man.get("ple") and missing_table(
+                man["model"], str((man.get("info") or {}).get("family") or "")) \
+                else "Erase what is left and download it again"
+            raise EngineError(f"{shown(man['name'])}: {BROKEN_MARK} ({broke}). {fix}: "
+                              f"gnoc engine repair {shown(man['name'])}", 410)
         if _kind_of(man) != "model":   # an adapter or projector stored before pulls refused them: say what it is
             raise EngineError(f"{shown(man['name'])}: " + not_a_model(_kind_of(man), man.get("source") or man["name"])
                               + f" Remove it with: gnoc engine rm {shown(man['name'])}", 422)
@@ -4902,8 +5011,13 @@ class Handler(BaseHTTPRequestHandler):
     def h_gnoc_check(self):
         """GET /api/gnoc/check: every stored model whose files are missing or damaged, and what is wrong with each.
         gnoc chat asks this at start, so a role whose model was deleted is offered a repair before the first turn."""
+        def size(m):    # what a repair downloads: only the engram table when that is all that is missing
+            whole = all(os.path.isfile(p) for p in _parts(m["model"]))
+            table = missing_table(m["model"], str((m.get("info") or {}).get("family") or "")) \
+                if whole and not m.get("ple") else None
+            return table[2] if table else m.get("size") or 0
         self._send({"models": [{"name": shown(m["name"]), "why": why, "source": m.get("source") or "",
-                                "size": m.get("size") or 0} for m, why in broken()]})
+                                "size": size(m)} for m, why in broken()]})
 
     def h_gnoc_repair(self):
         """POST /api/gnoc/repair {model, deep?, stream?}: erase what is left of a broken model and download it again

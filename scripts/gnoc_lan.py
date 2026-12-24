@@ -202,8 +202,8 @@ VENDOR_HINTS = (
     (r"canon|epson|brother|xerox|lexmark|ricoh|kyocera", (("printer", 5),)),
     (r"synology|qnap|western digital|seagate|buffalo", (("nas", 5),)),
     (r"netgear|tp-link|d-link|linksys|ubiquiti|cisco|aruba|mikrotik|asustek|asus|vantiva|technicolor|"
-     r"sagemcom|arris|calix|actiontec|eero|plume", (("router", 3),)),
-    (r"nintendo", (("console", 5),)),
+     r"sagemcom|arris|calix|actiontec|program-169|plume", (("router", 3),)),
+    (r"program-106", (("console", 5),)),
     (r"microsoft", (("console", 3), ("computer", 2))),
     (r"espressif", (("iot", 3),)),
     (r"raspberry pi", (("computer", 2), ("iot", 1))),

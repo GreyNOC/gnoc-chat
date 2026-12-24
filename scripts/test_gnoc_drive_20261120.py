@@ -6169,7 +6169,7 @@ class FanOutRefusesSequentialSteps20261125(unittest.TestCase):
 
 
 class HuntPinHoldsForEveryCall20261125(unittest.TestCase):
-    """Massive hunt 2026-11-25: with HUNT_TARGET=program-24, bots passed program='acmepay' and probed
+    """Massive hunt 2026-11-25: with HUNT_TARGET=program-30, bots passed program='acmepay' and probed
     api.acmepay.example; others passed no program and every probe was refused. The pin fills a missing program and
     refuses another one."""
 
@@ -6178,12 +6178,12 @@ class HuntPinHoldsForEveryCall20261125(unittest.TestCase):
         from unittest import mock
         import gnoc_agent as G
         from gnoc_core.dispatch import _apply_hunt_pin as A
-        with mock.patch.dict(os.environ, {"HUNT_TARGET": "program-24"}):
+        with mock.patch.dict(os.environ, {"HUNT_TARGET": "program-30"}):
             a = {"url": "https://api.acmepay.example/v1/x", "program": "acmepay"}
-            self.assertIn("pinned to program-24", A("http_request", a, G.TOOLS))
+            self.assertIn("pinned to program-30", A("http_request", a, G.TOOLS))
             b = {"url": "https://app.example.com/"}
             self.assertEqual(A("http_request", b, G.TOOLS), "")
-            self.assertEqual(b["program"], "program-24")
+            self.assertEqual(b["program"], "program-30")
             self.assertEqual(A("read_file", {"path": "x"}, G.TOOLS), "")
         with mock.patch.dict(os.environ, {"HUNT_TARGET": ""}):
             c = {"url": "https://api.acmepay.example/", "program": "acmepay"}
@@ -6231,13 +6231,13 @@ class TurnReceipts20261125(Root):
         """The lead's http_request: two real _capture calls on cla.massive.com, then a bot (through the REAL
         run_worker, so its actor tag is the real one) captures gpvpn.massive.com."""
         def bot_body(ctx, task, model, host, tag, sid, system=None, tool_names=None, wall=None):
-            G._capture("program-24", "POST", "https://gpvpn.massive.com/SAML20/SP/SLO", {}, "x",
+            G._capture("program-30", "POST", "https://gpvpn.massive.com/SAML20/SP/SLO", {}, "x",
                        {"status": 200, "body": "Internal Error", "len": 14})
             return "PROBES: 1"
 
         def fake(ctx, url, **kw):
-            G._capture("program-24", "GET", url, {}, None, {"status": 404, "body": "nope", "len": 1719})
-            G._capture("program-24", "OPTIONS", url, {}, None, {"status": 405, "body": "", "len": 0})
+            G._capture("program-30", "GET", url, {}, None, {"status": 404, "body": "nope", "len": 1719})
+            G._capture("program-30", "OPTIONS", url, {}, None, {"status": 405, "body": "", "len": 0})
             G._run_worker = bot_body
             G.run_worker(ctx, "probe gpvpn", "smoke-model", "local", "bot 4")
             return "HTTP 404  len=1719"
@@ -6245,7 +6245,7 @@ class TurnReceipts20261125(Root):
 
     def test_a_count_mismatch_is_named_and_the_bot_request_shows_its_real_host(self):
         agent, ans = self._turn("probe cla.massive.com", [
-            self.call("http_request", url="https://cla.massive.com/SAML20/SP/SLO", program="program-24"),
+            self.call("http_request", url="https://cla.massive.com/SAML20/SP/SLO", program="program-30"),
             {"role": "assistant", "content": "DONE. CLA-04 HTTP 200 Internal Error.\n\n**Probe count:** 12 "
                                              "(6 GET + 6 OPTIONS/POST)"}], fake_http=self._fake_http_with_a_bot())
         self.assertIn("DONE", ans)
@@ -6643,7 +6643,7 @@ class ClaimsAgainstReceipts20261125(unittest.TestCase):
 
 
 class GraphqlNotAnEndpoint20261126(unittest.TestCase):
-    """program-88 gnoc run 2026-11-26: graphql field=root went to a docs site 3 times; every answer was HTML."""
+    """program-125 gnoc run 2026-11-26: graphql field=root went to a docs site 3 times; every answer was HTML."""
 
     def test_a_non_graphql_answer_is_remembered_and_refused(self):
         import gnoc_tools.hunt as H
@@ -6670,7 +6670,7 @@ class GraphqlNotAnEndpoint20261126(unittest.TestCase):
 
 
 class HostDownMarkFollowsTheRoute20261126(unittest.TestCase):
-    """program-88 2026-11-26: a worker connected Mullvad, two QA hosts timed out for gnoc chat, and the 15-minute
+    """program-125 2026-11-26: a worker connected Mullvad, two QA hosts timed out for gnoc chat, and the 15-minute
     host-down mark kept refusing them after the tunnel dropped. A mark is only good on the route it was made on."""
 
     def test_a_route_change_lifts_the_mark(self):

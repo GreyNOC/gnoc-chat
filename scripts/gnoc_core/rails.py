@@ -103,7 +103,7 @@ _TURN_CALL_CAP = {"hunt_hypothesis": 10, "hunt_model": 6, "learn": 6, "goal": 6,
                   "swarm": 4}
 
 
-# Caps that apply ONLY while /hunt is running (ctx.s["_hunting"]). program-56 2026-11-10 03:04-03:40Z: after
+# Caps that apply ONLY while /hunt is running (ctx.s["_hunting"]). program-81 2026-11-10 03:04-03:40Z: after
 # one unfired verdict the lead spent the rest of a 224-call, 28-minute, 13.6M-token turn WRITING a bundle miner
 # with its own unit-test suite (37 run_tests, 32 edit_file, 14 write_file) and fired 6 probes; the report file
 # it was building was still empty at the interrupt. Developing is a different session (work/team); a hunting
@@ -156,11 +156,11 @@ def _turn_volume_note(ctx, name, args=None):
         return None
     a = args or {}
     if name == "hunt_hypothesis" and str(a.get("action", "")).lower() == "update" and a.get("status"):
-        # A VERDICT is never a loop. program-56 2026-11-10 02:24Z: the cap was spent on adds and list calls, and
+        # A VERDICT is never a loop. program-81 2026-11-10 02:24Z: the cap was spent on adds and list calls, and
         # the lead ended the turn with "the ledger is blocked on H7's decision, which I can't record because the
         # hunt_hypothesis cap is spent" - 17 probes fired, no verdict written until the next turn. Status writes
         # pass the cap; adds and reads still hit it.
-        # ...but a REFUSED verdict re-sent is a loop. program-56 2026-11-10 04:07Z: 266 `update status=dead`
+        # ...but a REFUSED verdict re-sent is a loop. program-81 2026-11-10 04:07Z: 266 `update status=dead`
         # calls in one process, every one refused by the floor ("none of its 0 probes drew a 2xx") and re-sent
         # with slightly different notes, so neither the exact nor the near repeat guard fired and this exemption
         # let it run. The same (id, status) passes VERDICT_RETRIES times per turn; after that the verdict stands
@@ -379,7 +379,7 @@ def _repeat_note(ctx, name, args):
     if capped:
         return capped
     # hunt_hypothesis is exempt for list/show/update (re-reading the ledger is normal), but an IDENTICAL `add` is a
-    # loop like any other: on program-56 2026-11-10 the lead re-sent one refused add ("route does not exist") 6 and
+    # loop like any other: on program-81 2026-11-10 the lead re-sent one refused add ("route does not exist") 6 and
     # then 7 times in a row until the per-turn cap of 10, with the F3 accepted_example hint ignored each time.
     identical_add = name == "hunt_hypothesis" and str((args or {}).get("action", "add")).lower() == "add"
     if name in _SKIP_REPEAT and not identical_add:

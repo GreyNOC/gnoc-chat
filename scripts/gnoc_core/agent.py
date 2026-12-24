@@ -763,7 +763,7 @@ class Agent:
                                      r"suspicious)\s+(?:user\s+)?(?:user|account|login)s?\b|\b(?:list|show|which|what|who)\b[^.?!]{0,25}"
                                      r"\b(?:user\s+accounts|accounts\s+(?:are\s+)?on\s+(?:this|my)|login\s+accounts|users\s+(?:are\s+)?on\s+"
                                      r"(?:this|my))\b|\baccount\b[^.?!]{0,30}\bi\s+didn'?t\s+(?:create|make|add)\b", _own) \
-                and not re.search(r"(?i)\b(?:instagram|facebook|google|gmail|email|bank|umbrella|discord|twitter|tiktok|"
+                and not re.search(r"(?i)\b(?:instagram|facebook|google|gmail|email|bank|umbrella|discord|twitter|program-152|"
                                   r"steam|apple\s+id|icloud|microsoft\s+account|netflix|acme|wonka|github|website|"
                                   r"site)\b", _own) and len(_own) < 200 and __import__("os").path.exists("/etc/passwd") \
                 and not re.search(r"(?i)\b(?:how\s+(?:do|can|to|should)|create|add|make|set\s*up|delete|remove|rename)\b"
@@ -3736,7 +3736,7 @@ class Agent:
         return answer
 
     def _turn_receipts(self, msgs, turn_start, start, answer):
-        """RECEIPTS (program-24 2026-11-25): after the final answer of a turn that probed, print the harness's
+        """RECEIPTS (program-30 2026-11-25): after the final answer of a turn that probed, print the harness's
         own list of the requests that went out (lead and bots, from the capture ledger), and say so when the
         answer states a different probe count. The same block is saved as a non-model note, so the next turn's
         model reads the true count instead of its own claim."""
@@ -3874,8 +3874,8 @@ class Agent:
                 prog = self.ctx.program
                 if prog != hunt_prog:
                     # pick_target(switch=true) moved the hunt to another programme mid-loop while this loop kept
-                    # carrying the OLD programme's goal text, so the directive read "[HUNT program-17 /
-                    # focus: ... program-56 ... app.example.com ...]" and the lead had to say so
+                    # carrying the OLD programme's goal text, so the directive read "[HUNT program-21 /
+                    # focus: ... program-81 ... app.example.com ...]" and the lead had to say so
                     # itself ("The directive was wrong", 2026-11-10 02:34Z). A focus written for one programme is
                     # not a focus for another: drop it, say so, and rebrief the new programme.
                     if goal:

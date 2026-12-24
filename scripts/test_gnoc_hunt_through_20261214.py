@@ -466,14 +466,14 @@ class AFreshInstallCanHunt(unittest.TestCase):
         from gnoc_core.cli import endpoint_hunt_request as R
         for line in ("red team console.qa.example-elastic.co", "look for bugs on console.qa.example-elastic.co",
                      "find vulnerabilities in console.qa.example-elastic.co", "start hunting console.qa.example-elastic.co",
-                     "I want to hunt console.qa.example-elastic.co (program-88 on hackerone)",
+                     "I want to hunt console.qa.example-elastic.co (program-125 on hackerone)",
                      "can you red team console.qa.example-elastic.co?",
-                     "hello, can you start hunting console.qa.example-elastic.co for program-88"):
+                     "hello, can you start hunting console.qa.example-elastic.co for program-125"):
             got = R(line)
             self.assertTrue(got and got["loop"], line)
             self.assertEqual(got["endpoints"][0]["host"], "console.qa.example-elastic.co", line)
         for line in ("what does console.qa.example-elastic.co return?", "could you look at shop.example?",
-                     "the docs live at docs.example.com", "hunt program-88"):
+                     "the docs live at docs.example.com", "hunt program-125"):
             self.assertIsNone(R(line), line)
 
     def test_hunt_a_program_that_is_not_set_up_says_how_in_code(self):
@@ -482,26 +482,26 @@ class AFreshInstallCanHunt(unittest.TestCase):
         saved = G.WS
         G.WS = ws
         try:
-            self.assertEqual(intent.unknown_program_hunt("hunt program-88"), "program-88")
-            self.assertEqual(intent.unknown_program_hunt("please hunt program-88 program"), "program-88")
+            self.assertEqual(intent.unknown_program_hunt("hunt program-125"), "program-125")
+            self.assertEqual(intent.unknown_program_hunt("please hunt program-125 program"), "program-125")
             for line in ("hunt for the bug that broke the site", "hunt api.example.com", "hunt it", "hunt",
-                         "hunt program-88 in the background", "hunt harder", "hunt deeper", "hunt xss", "hunt idor",
+                         "hunt program-125 in the background", "hunt harder", "hunt deeper", "hunt xss", "hunt idor",
                          "hunt stop", "hunt status", "hunt resume", "hunt login", "hunt shopify?"):
                 self.assertIsNone(intent.unknown_program_hunt(line), line)
-            os.makedirs(os.path.join(ws, "targets", "program-88"))
-            with open(os.path.join(ws, "targets", "program-88", "SCOPE.txt"), "w") as fh:
+            os.makedirs(os.path.join(ws, "targets", "program-125"))
+            with open(os.path.join(ws, "targets", "program-125", "SCOPE.txt"), "w") as fh:
                 fh.write("*.example-elastic.co\n")
-            self.assertIsNone(intent.unknown_program_hunt("hunt program-88"), "a program on disk hunts as before")
+            self.assertIsNone(intent.unknown_program_hunt("hunt program-125"), "a program on disk hunts as before")
         finally:
             G.WS = saved
             shutil.rmtree(os.path.dirname(ws), ignore_errors=True)
-        text = intent.unknown_program_text("program-88")
-        self.assertIn("hunt console.program-88.example", text)
+        text = intent.unknown_program_text("program-125")
+        self.assertIn("hunt console.program-125.example", text)
         self.assertIn("HACKERONE_API_TOKEN", text)
-        self.assertIn("intake program-88", text)
+        self.assertIn("intake program-125", text)
 
     def _public(self):
-        return json.dumps([{"handle": "program-88", "name": "Elastic", "url": "https://hackerone.com/program-88",
+        return json.dumps([{"handle": "program-125", "name": "Elastic", "url": "https://hackerone.com/program-125",
                             "offers_bounties": True, "submission_state": "open", "targets": {
                                 "in_scope": [{"asset_identifier": "*.example-elstc.co", "asset_type": "WILDCARD",
                                               "eligible_for_bounty": True, "eligible_for_submission": True,
@@ -517,7 +517,7 @@ class AFreshInstallCanHunt(unittest.TestCase):
                            {"handle": "other", "name": "Other", "targets": {"in_scope": []}}]).encode()
 
     def test_hunt_a_program_takes_its_scope_from_the_public_list_and_hunts(self):
-        """2026-12-14, two customers: 'hunt program-88' on a fresh install ended at 'put your HackerOne token in
+        """2026-12-14, two customers: 'hunt program-125' on a fresh install ended at 'put your HackerOne token in
         secrets.env', with the program's public scope already in front of the model. No token is needed now."""
         import gnoc_scope_import as SI
         from gnoc_core import cli
@@ -532,16 +532,16 @@ class AFreshInstallCanHunt(unittest.TestCase):
             with mock.patch.object(SI, "_download", lambda url: fetched.append(url) or self._public()), \
                     mock.patch.dict(os.environ, {"XDG_CACHE_HOME": os.path.join(ws, "xdg-cache")}), \
                     mock.patch.object(G, "say", lambda *a, **k: None):
-                cli.public_program_then_hunt(agent, "hunt program-88")
-                self.assertEqual(calls, [("program-88", "")])
-                self.assertEqual(lib_scope.program_allows("https://console.qa.example-elstc.co/", "program-88", ws)[0],
+                cli.public_program_then_hunt(agent, "hunt program-125")
+                self.assertEqual(calls, [("program-125", "")])
+                self.assertEqual(lib_scope.program_allows("https://console.qa.example-elstc.co/", "program-125", ws)[0],
                                  True)
-                self.assertEqual(lib_scope.program_allows("https://cloud.example-elstc.co/", "program-88", ws)[1],
+                self.assertEqual(lib_scope.program_allows("https://cloud.example-elstc.co/", "program-125", ws)[1],
                                  "noscope", "the program's exclusions stay refused under its wildcard")
-                self.assertIn("hackerone.com/program-88", open(os.path.join(ws, "targets/program-88/PROGRAM.md")).read())
+                self.assertIn("hackerone.com/program-125", open(os.path.join(ws, "targets/program-125/PROGRAM.md")).read())
                 for h in ("legacy.example-elstc.co", "legacy.example-elstc.co:8443", "old.example-elstc.co",
                           "old.example-elstc.co."):
-                    self.assertFalse(lib_scope.program_allows(f"https://{h}/x", "program-88", ws)[0], h)
+                    self.assertFalse(lib_scope.program_allows(f"https://{h}/x", "program-125", ws)[0], h)
                 self.assertFalse(SI.intake_public(ws, "escaped")[2], "a handle from the data is checked too")
                 self.assertFalse(os.path.exists(os.path.join(os.path.dirname(ws), "escaped")))
                 self.assertTrue(SI._public_cache(ws).startswith(os.path.join(ws, "xdg-cache")),
@@ -560,8 +560,8 @@ class AFreshInstallCanHunt(unittest.TestCase):
         saved = G.WS
         G.WS = ws
         try:
-            self.assertEqual(intent.public_intake_request("intake program-88"), "program-88")
-            self.assertEqual(intent.public_intake_request("please set up program-88 from hackerone"), "program-88")
+            self.assertEqual(intent.public_intake_request("intake program-125"), "program-125")
+            self.assertEqual(intent.public_intake_request("please set up program-125 from hackerone"), "program-125")
             for line in ("intake it", "intake ~/Downloads/scopes_for_x.csv", "intake the scope files",
                          "what does intake do?", "import json", "import requests", "set up python", "setup docker",
                          "intake failed"):

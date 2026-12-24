@@ -54,7 +54,7 @@ SECRET_ENV = re.compile(
     r"(PASSW|SECRET|TOKEN|APIKEY|API_KEY|PRIVATE_KEY|CREDENTIAL|_KEY$|^KEY$|AUTH|SESSION|"
     r"SALT|DSN|CONN(ECTION)?_?STR)", re.I)
 # names that merely CONTAIN a scary word but are ordinary config. PRIVATE_HOSTNAME flagged the
-# program-42 product images; GPG_KEY is the public verification key in every official node image.
+# program-52 product images; GPG_KEY is the public verification key in every official node image.
 SECRET_ENV_EXCLUDE = re.compile(
     r"(_HOSTNAME$|_HOST$|_DIR$|_PATH$|_FILE$|_URL$|_PORT$|^GPG_KEY$|_ENABLED$|_MODE$)", re.I)
 # a value that is itself obviously a credential, matched so we can SAY it is there

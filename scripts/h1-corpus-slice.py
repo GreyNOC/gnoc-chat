@@ -11,9 +11,9 @@ ROOT = os.path.join(os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.
 RAW = os.path.join(ROOT, "reports")
 OUT = os.path.join(ROOT, "slices")
 
-OSS = {"curl","mariadb","nextcloud","monero","nodejs","wonka","rails","torproject",
+OSS = {"curl","mariadb","nextcloud","monero","nodejs","wonka","rails","program-85",
        "python","django","ruby","php","openssl","gitlab","internet-bug-bounty","ibb",
-       "automattic","hackerone","nginx","apache","golang","rust","qt","kde","gnome",
+       "program-70","hackerone","nginx","apache","golang","rust","qt","kde","gnome",
        "libreoffice","vlc","ffmpeg","openvpn","wireguard","tor","sqlite","postgres","mysql",
        "git","svn","mercurial","jenkins","gradle","maven","npm","yarn","composer","pip",
        "nodejs-ecosystem","nvidia","u-boot","uboot","linux","kernel","systemd"}

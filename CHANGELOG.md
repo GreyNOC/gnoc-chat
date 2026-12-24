@@ -13,6 +13,17 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   them those tests now skip instead of failing.
 - Updated: curl_cffi 0.17.1, idna 3.22, urllib3 2.8.1, wcwidth 0.9.6.
 
+### Qwen4 fine-tunes load, setup prefers gnoc's engine over an Ollama, and a failed load says why (engine 1.6.1)
+
+- **Models that leave out their engram table load.** Qwen4-35B-A3B fine-tunes are published without an 11-22 GB
+  table they all share, and llama.cpp exits without it. The engine now downloads the matching table with the model
+  and passes it (`--ple`). A model already on disk is offered a repair that fetches only the table:
+  `gnoc engine repair <model>`.
+- **A failed load says why.** The message repeated "failed to load model" three times and cut off the line with the
+  reason.
+- **First-run setup uses gnoc's engine when an Ollama is running**, after one question, and brings Ollama's models
+  over without a second copy. A no keeps Ollama, and so does an address set with `GNOC_LOCAL_OLLAMA`.
+
 ### A full QA/QC before release: scope and approval gates tightened
 
 - **A help word is no longer a free pass.** `gnoc endpoint add <url> help`, `gnoc endpoint revoke <h> help` and

@@ -48,7 +48,7 @@ falls back to the last `tags == "brief"` entry, then to `changelogs[0]`.
 ### Step 2 - pull the brief document
 
     GET https://bugcrowd.com/engagements/<code>/changelog/<id>.json
-    -> 200 application/json (27 KB for program-30)
+    -> 200 application/json (27 KB for program-37)
 
 Note the **`.json` suffix on the changelog id**. Without it the same path returns
 `404 {"errors":[{"detail":"Not found"}]}`, which is what makes this endpoint easy to
@@ -136,9 +136,9 @@ and do (30/30 agreement, see section 6).
 5. **Identifier extraction prefers `name` over `uri`.** `uri` is frequently EMPTY with the
    real value in `name`, and where both exist `name` carries the wildcard while `uri` is
    the plain apex:
-   - program-34: `name: "*.openai.com"`, `uri: ""`
-   - program-108: `name: "*.app.example.com"`, `uri: ""`
-   - program-103: `name: "*.app.example.com"`, `uri: "https://app.example.com/"` <- name is the truth
+   - program-42: `name: "*.openai.com"`, `uri: ""`
+   - program-164: `name: "*.app.example.com"`, `uri: ""`
+   - program-150: `name: "*.app.example.com"`, `uri: "https://app.example.com/"` <- name is the truth
    Order is `to_host(name) -> to_host(uri) -> to_host(ipAddress)`, then a host-shape check.
    A `category: "website"` target whose name is a human label ("Vinted Go Sandbox") falls
    through to `uri` correctly.
@@ -190,9 +190,9 @@ NOT your control for these hosts. You are.
 
 Real, confirmed instances from this intake:
 
-    program-103 : *.app.example.com IN SCOPE, *.app.example.com OUT -> app.example.com ALLOWED
-    program-103 : app.example.com listed OUT              -> ALLOWED
-    program-108  : *.app.example.com IN SCOPE, app.example.com listed OUT    -> ALLOWED
+    program-150 : *.app.example.com IN SCOPE, *.app.example.com OUT -> app.example.com ALLOWED
+    program-150 : app.example.com listed OUT              -> ALLOWED
+    program-164  : *.app.example.com IN SCOPE, app.example.com listed OUT    -> ALLOWED
 
 `bugcrowd-scope.sh` detects these by importing the CANONICAL parser
 (`bbtools.lib_scope.host_in_scope`) against the file it just wrote, appends a
@@ -230,10 +230,10 @@ Run against four real public engagements:
 
 | engagement | in-scope host entries | below the divider |
 |---|---|---|
-| `program-30` | 10 | 2 non-host (ios + android store URLs) |
+| `program-37` | 10 | 2 non-host (ios + android store URLs) |
 | `webdotcom` | 4 | 6 OOS targets (incl. 4 OOS wildcards) |
-| `program-103` | 7 (incl. 3 mid-string globs) | 4 OOS + 2 non-host, 2 wildcard-shadowed |
-| `program-108` | 10 | 11 OOS, 5 wildcard-shadowed |
+| `program-150` | 7 (incl. 3 mid-string globs) | 4 OOS + 2 non-host, 2 wildcard-shadowed |
+| `program-164` | 10 | 11 OOS, 5 wildcard-shadowed |
 
 Entry counts confirmed identical when re-counted through
 `bbtools.lib_scope.parse_scope()`. Parser agreement across both platforms: **30 hosts

@@ -705,7 +705,7 @@ def wait_turnstile(tab, timeout=120):
         if n:
             return n
         if not kicked:
-            # Measured 2026-11-09 on program-33: the widget renders in invisible/execute mode
+            # Measured 2026-11-09 on program-41: the widget renders in invisible/execute mode
             # (no iframe, zero height) and NEVER self-solves, foregrounded or not. An explicit
             # turnstile.execute() on the container produced the token within ~4 s. reset() alone
             # does nothing. Kick once, then keep polling.
@@ -873,7 +873,7 @@ def cmd_submit(args):
         return 5
     sub = extract_submission(url)
     if not sub and state.get("edit_uuid"):
-        # Measured 2026-11-09 (program-33 filing): a successful submit redirects to the ENGAGEMENT
+        # Measured 2026-11-09 (program-41 filing): a successful submit redirects to the ENGAGEMENT
         # page (/engagements/<code>), not to the report, and the draft uuid IS the submission id.
         # Confirm from Bugcrowd's own record before calling it filed.
         try:

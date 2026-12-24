@@ -86,7 +86,7 @@ INVISIBLE = re.compile("[\u200b-\u200f\u2060-\u2064\ufeff\u180e\U000e0000-\U000e
 CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 FENCE = re.compile(r"(?i)-{2,}\s*(begin|end)\b[^\n]{0,40}?data[^\n-]{0,40}-*|<<\s*/?\s*intel\s+data|(begin|end)\s+data\b")
 TRACKING = re.compile(r"^(utm(_.*)?|fbclid|gclid|ref|ref_src|mc_cid|mc_eid)$", re.I)
-PRIVATE_SUFFIX = ("blogspot.com", "github.io", "medium.com", "substack.com", "wonka.com", "notion.site")
+PRIVATE_SUFFIX = ("blogspot.com", "github.io", "medium.com", "substack.com", "app.example.com", "program-149.site")
 
 
 def _now():

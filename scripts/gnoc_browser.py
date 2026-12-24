@@ -1,4 +1,4 @@
-"""Shared browser helper for the whole estate (promoted from targets/program-49/hunts/bin,
+"""Shared browser helper for the whole estate (promoted from targets/program-68/hunts/bin,
 2026-10-25, after it was proved on a live ATO chain). Three harness defects it exists to stop repeating.
 
 1. THE IDENTIFICATION HEADER MUST NOT GO CROSS-ORIGIN. `X-HackerOne` set as a context-wide

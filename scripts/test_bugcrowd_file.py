@@ -1,6 +1,6 @@
 """Unit tests for the pure parts of scripts/bugcrowd-file.py. No network, no CDP.
 
-The FORM.md fixture copies the SHAPE of a real Bugcrowd draft (program-33 vault fixation):
+The FORM.md fixture copies the SHAPE of a real Bugcrowd draft (program-41 vault fixation):
 free-text lines, a 'Target group:' line that must NOT be read as the target, an 'Asset:' line
 that is, a VRT line with a trailing '(P3)', and a CVSS line telling the filer to leave it empty.
 """

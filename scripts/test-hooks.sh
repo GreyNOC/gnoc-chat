@@ -94,8 +94,8 @@ out=$(j '{cwd:"'"$ROOT"'",session_id:"m",prompt:"git status"}' | bash "$HK/learn
 
 echo "== 10. per-session LOCK resolver (fix) =="
 . scripts/hunt-loop/lock-lib.sh
-hl_lock_set kayak _thtA; hl_lock_set sony _thtB
-[ "$(hl_lock_target _thtA)" = kayak ] && ok "session A -> kayak" || bad "session A wrong"
+hl_lock_set program-161 _thtA; hl_lock_set sony _thtB
+[ "$(hl_lock_target _thtA)" = program-161 ] && ok "session A -> program-161" || bad "session A wrong"
 [ "$(hl_lock_target _thtB)" = sony ]  && ok "session B -> sony"  || bad "session B wrong"
 [ "$(HUNT_TARGET=zzz hl_lock_target _thtA)" = zzz ] && ok "HUNT_TARGET wins" || bad "HUNT_TARGET precedence broken"
 rm -f "$ROOT/.claude/state/hunt-loop/LOCK._thtA" "$ROOT/.claude/state/hunt-loop/LOCK._thtB"

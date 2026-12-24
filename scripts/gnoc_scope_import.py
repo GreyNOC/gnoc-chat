@@ -286,7 +286,7 @@ def _write_intake(ws, handle, csv_rows, inc, exc, bad, sources, notes):
 
 
 # ---------------------------------------------------------------- intake with no token: HackerOne's public data
-# A fresh install has no HackerOne token, and "hunt program-88" ended there: the lead found the program's public scope
+# A fresh install has no HackerOne token, and "hunt program-125" ended there: the lead found the program's public scope
 # (*.app.example.com, in bounty) and could do nothing with it (2026-12-14, a customer's DGX Spark). HackerOne's public
 # program scopes are published daily (arkadiyt/bounty-targets-data); this takes one program's rows from it, through
 # the same build_scope rules as a downloaded export. Only a line the person typed calls it, never the model.
