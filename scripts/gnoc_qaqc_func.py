@@ -169,6 +169,13 @@ def _cases(G, scratch, prog):
     add("web_search", lambda: f.t_web_search(ctx, "llama.cpp rpc server", 3), "either",
         "live search; a provider outage must degrade to a note, never a traceback")
     add("web_search", lambda: f.t_web_search(ctx, "", 3), "either", "empty query must not throw")
+    add("calc", lambda: f.t_calc(ctx, "1/2*m*v^2 where m = 2 kg, v = 3 m/s"), "ok")
+    add("calc", lambda: f.t_calc(ctx, "solve x^2 - 5x + 6 = 0"), "ok")
+    add("calc", lambda: f.t_calc(ctx, "5 kg + 3 m"), "refuse", "units that do not match")
+    add("calc", lambda: f.t_calc(ctx, "formula kinetic energy where m = 2 kg, v = 3 m/s"), "ok")
+    add("calc", lambda: f.t_calc(ctx, "formula save bad: P = V*t, P power W, V voltage V, t time s"), "refuse",
+        "the two sides have different units, so nothing is saved")
+    add("calc", lambda: f.t_calc(ctx, "9**9**9"), "refuse", "too large to work out")
     add("osint", lambda: f.t_osint(nctx, "169.254.169.254"), "refuse", "an address, not a domain")
     add("osint", lambda: f.t_osint(nctx, "printer.lan"), "refuse", "a private name is never sent out")
     add("osint", lambda: f.t_osint(nctx, "example.com", parts="whois"), "refuse", "unknown part, nothing sent")

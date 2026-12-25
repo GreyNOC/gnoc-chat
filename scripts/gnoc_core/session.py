@@ -30,7 +30,7 @@ PER_CHAT = ("history", "briefed", "auto", "approvals_off", "_calls", "sid", "tit
 NOTES_TAG = "[SESSION NOTES - earlier turns compacted; these probes, verdicts and files are real, do not redo them]"
 
 
-INJECTED = (NOTES_TAG, "[HUNT ", "BOT EVENTS", "BOT FINDINGS", "Now answer me directly", "Do not tell me how",
+INJECTED = (NOTES_TAG, "Your last reply was only a tool call", "[HUNT ", "BOT EVENTS", "BOT FINDINGS", "Now answer me directly", "Do not tell me how",
             "That was a refusal", "The WORKER model", "That answer is a copy of one you gave earlier",
             # the turn loop's own nudges (gnoc_core/agent.py). Titles only: a saved chat was listed in
             # /sessions as "You laid out a plan but have not carried it out" when GreyNOC's own first message

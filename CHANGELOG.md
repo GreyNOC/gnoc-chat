@@ -5,6 +5,25 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Simple sums are answered
+
+- **"what is the square root of 40275" gets an answer.** It was treated as something to look up, with web tools
+  only: the chat made 25 calls, looked up a domain nobody named, and ended with no answer. gnoc now works out a
+  message that is only a sum itself, exactly, and the model just says it.
+- **A `calc` tool for maths and physics**, offline. It keeps track of units (5 kg * 9.81 m/s^2 is 49.05 N, and adding
+  kilograms to metres is refused), converts between them, knows the physical constants, solves equations and linear
+  systems, and does integrals, derivatives at a point, sums, statistics, vectors and matrices.
+- A unit conversion, an equation, an integral or a derivative asked on its own is worked out by gnoc too.
+- **Formulas.** `calc` gives derivatives and integrals as formulas, and rearranges an equation for any letter. It has
+  116 named formulas (mechanics, electricity, heat, waves, chemistry, geometry, finance, computing): name one, give the
+  values you have, and it works out the missing one and refuses a value in the wrong unit.
+- **Sums in an answer are checked.** A sum the model writes out with the wrong result is worked out again and sent back
+  to be corrected, a problem with quantities in it goes through `calc`, and "saved" is only said of a saved formula.
+- **Your own formulas.** Ask the chat to save one and it is kept on this computer, after its units are checked.
+- A general question is offered domain lookups only when a domain is part of it.
+- When all that comes back is a tool call written as text and no tool can run any more, the chat asks once more
+  for the answer in words instead of ending there.
+
 - **Second-leg scope works on Windows.** A leg file was always refused there as "writable by group or other",
   because Windows has no such permission bits.
 - **On Windows, a file on another drive opens.** `read_file` on a protected program, a code review and any long

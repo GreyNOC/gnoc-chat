@@ -12226,10 +12226,10 @@ class GeneralQuestionsAreAnswered(unittest.TestCase):
             for t in self.ANCHORED:
                 self.assertFalse(G.is_general_question(t), t)
 
-    def test_a_general_question_gets_only_the_web(self):
+    def test_a_general_question_gets_only_calc_and_the_web(self):
         names = {x["function"]["name"] for x in G.turn_tools(False, False, world=True)}
         # osint joined 2026-12-10: its lookups go to public services only, like a web search
-        self.assertEqual(names, {"web_search", "web_fetch", "osint"})
+        self.assertEqual(names, {"calc", "web_search", "web_fetch", "osint"})
 
     def test_no_ultra_note_on_a_general_question(self):
         old = G.EFFORT[0]

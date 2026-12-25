@@ -1305,6 +1305,7 @@ from gnoc_tools.security import (  # noqa: E402,F401
     _lead_share_cap, _lead_probe_gate
 )
 from gnoc_tools.skills import t_load_skill, t_propose_skill  # noqa: E402
+from gnoc_calc import t_calc  # noqa: E402  (exact arithmetic: no turn has to search the web for a square root)
 TOOLS = {
     # name: (impl, schema, approval: None | "always" | "unless_auto" | callable(args)->bool)
     "read_file": (t_read_file, _fn("read_file", "Read a file in the working repo; each line is shown as "
@@ -1314,6 +1315,19 @@ TOOLS = {
                                    "file; not for directories (list_dir) or for finding where text is (grep). "
                                    ".ipynb reads as cells; an image is described by a vision model (question=).",
                                    {"path": S, "offset": I, "limit": I, "question": S}, ["path"]), None),
+    "calc": (t_calc, _fn(
+        "calc", "Do maths and physics exactly, units included: 15% of 80; sqrt(40275); 5 kg * 9.81 m/s^2; 100 km/h to "
+                "mph; 1/2*m*v^2 where m = 2 kg, v = 3 m/s; sin(30 deg); solve x^2 - 5x + 6 = 0; solve x + y = 5, "
+                "x - y = 1; integral of x^2 from 0 to 3; derivative of x^3 + 2x; sum(k^2, k, 1, 100); mean([1,2]); "
+                "stdev, comb, factor, isprime, det, inv, dot, cross. Constants: c, G, h_planck, hbar, k_B, N_A, R, "
+                "q_e, m_e, m_p, eps0, mu0, g0, M_earth, R_earth, M_sun. Formulas: 'solve KE = 1/2*m*v^2 for v' "
+                "rearranges; 'formula kinetic energy where m = 1200 kg, v = 27 m/s' looks the formula up, checks the "
+                "units and works out the missing letter; 'formula <words>' finds one, also the user's own saved ones. "
+                "Only when the user asks to keep a formula: 'formula save lift: L = 1/2*rho*v^2*S*CL, L lift N, rho "
+                "density kg/m^3, ...'. For a word problem, look the formula up or choose it, and put the numbers in "
+                "with their units: a wrong formula shows up as a wrong unit. Use it for every number you give; never "
+                "search the web for a calculation.",
+        {"expression": S}, ["expression"]), None),
     # search past chats (2026-11-23, from the Hermes Agent review): the original messages, never a summary
     "recall": (__import__("gnoc_recall").t_recall, _fn(
         "recall", "Search your PAST chats with the user (saved on this computer) for their words; returns the original "
@@ -2378,6 +2392,7 @@ CODE_TOOLS = {
     "generate_image",
     "desktop",  # a repo turn can still be asked to work this computer's GUI; fit_tools trims it when unrelated
     "recall",   # a question about an earlier chat (2026-11-23)
+    "calc",     # exact arithmetic (2026-12-24)
     "load_skill", "propose_skill",   # saved procedures (Phase 3); hunt turns keep their own trimmed set
 }
 
