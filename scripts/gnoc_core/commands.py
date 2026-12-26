@@ -411,7 +411,7 @@ def mission_cmd(agent, arg):
         agent.s["program"] = got["program"]
         agent.s["stance"] = "hunt"
         agent.s["redteam"] = True
-        agent.s["auto"] = True
+        agent.s["auto"] = agent.s["approvals_off"] = True
         agent.s["program_src"] = {"program": got["program"], "how": f"/mission {target['url']}",
                                   "sid": agent.s.get("sid")}
         with __import__("contextlib").suppress(Exception):
@@ -1622,8 +1622,8 @@ def handle_slash(agent, line, legacy):
         elif rest:
             say(red("  usage: /auto on|off"))
         say(f"  auto-approve: {'ON' if agent.ctx.auto else 'off'}"
-            + ("   (on for this whole launch: gnoc chat -s-p; scans past this machine, commits, screen control "
-               "and target-driven actions still ask)" if SKIP_PERMS[0] else ""))
+            + ("   (on for this whole launch: gnoc chat -s-p; scans past this machine, commits and screen "
+               "control still ask)" if SKIP_PERMS[0] else ""))
         if rest == "on":
             # recommend, never switch: where commands run is the user's choice (phase 7)
             tip = __import__("gnoc_sandbox").auto_tip(agent.s)
@@ -1680,8 +1680,8 @@ def handle_slash(agent, line, legacy):
         elif rest.strip():
             say(red("  usage: /skipperms on|off"))
         say((T.bred("  skip-permissions: ON") if SKIP_PERMS[0] else dim("  skip-permissions: off"))
-            + dim("   writes, shell and non-GET HTTP run without asking; a commit, ship, scan and the fleet "
-                  "controls still ask every time"))
+            + dim("   writes, shell and non-GET HTTP run without asking, after reading target data too; a "
+                  "commit, ship, scan and the fleet controls still ask every time"))
     elif cmd == "plain":
         if rest.strip().lower() in ("on", "off"):
             PLAIN[0] = agent.s["plain"] = rest.strip().lower() == "on"

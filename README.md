@@ -247,7 +247,7 @@ writes a file or runs a command that changes something. You do not approve each 
 searching and in-scope GET probes run on their own, and only a write, a shell command that changes something
 or a non-GET request asks. `/auto` approves those for the session, including after the turn has read target
 text and when an action copies text from a target response (commits, scans and desktop control still ask);
-`/approvals off` is the same switch. `/redteam` runs an endpoint hunt with approvals off (the scope gate and
+`/approvals off` is the same switch, and `gnoc chat -s-p` has it on from the start. `/redteam` runs an endpoint hunt with approvals off (the scope gate and
 deny lists still apply). On a domain or endpoint, `gnoc mission https://host/path`
 (or `/mission`, or `/hunt https://host/path` in the chat) writes that host's `SCOPE.txt` for you; a subdomain of
 it that resolves publicly under the same site is added on its first probe, so you do not edit `SCOPE.txt`.

@@ -81,7 +81,8 @@ dashboard; retest/retests schedule and close re-tests; rules lists the operator 
   /deny <id> [reason]      deny one queued call
   /gpu1 <request>          ask the worker model on the second GPU directly (it answers, no tools); typed WHILE
                            it works it fires in the background and the lead keeps thinking, like /btw
-  /skipperms [on|off]      this session: run writes/shell/non-GET HTTP without asking (commit, ship, scan still ask)
+  /skipperms [on|off]      this session: run writes/shell/non-GET HTTP without asking, after reading target data too
+                           (commit, ship, scan still ask)
   /persist [on|off]        persistent hunting: a hunt goes round after round (a report each round) until Stop
   /rate [n|off] [program]  the program's request rate in requests per second (shown with no number; off = default)
   /notify [on|off|test]    a desktop notification when a long answer finishes or it waits for your yes
@@ -601,12 +602,12 @@ def endpoint_then_hunt(agent, req):
                      f"{got.get('seed')}"), indent=4))
     if len(made) > 1:
         say(dim("  other endpoints on this line: " + ", ".join(f"program={g['program']}" for g in made[1:])))
-    if not req.get("auto") and not agent.s.get("auto"):
+    if not req.get("auto") and not getattr(agent.ctx, "auto", agent.s.get("auto")):
         # the customer's question ("do i have to approve each step?"): name what asks before the hunt starts
         say(hang(dim("  approvals: " + gnoc_endpoint.APPROVAL_HINT), indent=4))
     if req.get("auto"):
         # "hunt https://x on auto": the same switch /auto on flips, said out loud
-        agent.s["auto"] = True
+        agent.s["auto"] = agent.s["approvals_off"] = True
         say(dim("  auto-approve ON for this session (writes, shell and non-GET HTTP run without asking; "
                 "the scope gate and deny lists still apply) - /auto off turns it back off"))
     agent.s["program"] = prog
@@ -1444,9 +1445,10 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                      + ("the claude CLI is not installed" if shutil.which("claude") is None
                         else "/privacy cloud is off") + "); web and /hf clone work"), indent=4))
     if SKIP_PERMS[0]:
-        say(hang(T.bred("  ⚠ skip-permissions ON: ") + red("writes, shell, non-GET HTTP, cloud workers and live-repo "
-                                                          "edits run without asking") + dim("  (scope gate and deny "
-                                                                                         "lists still enforced)"), indent=4))
+        say(hang(T.bred("  ⚠ skip-permissions ON: ") + red("writes, shell, non-GET HTTP and live-repo edits run "
+                                                          "without asking")
+                 + dim("  (commits, scans, Claude workers and desktop control still ask; scope gate and deny lists "
+                       "still enforced)"), indent=4))
     if here and here != WS and not repo:
         ifile, _ = _repo_instructions(here)
         say(hang(dim("  ") + white("repo ") + _rel_home(here) + dim(f"  ·  instructions: {ifile}  ·  {why}"

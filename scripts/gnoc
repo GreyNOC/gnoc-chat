@@ -188,7 +188,8 @@
   gnoc chat --offline [...] local GPUs only: no cloud model is ever called (cloud workers off, ship gates run
                             locally, Hugging Face downloads refused); also /offline on and GNOC_OFFLINE=1
   gnoc chat -s-p [...]      skip permissions for this launch (also --skip-permissions): writes, shell, non-GET HTTP,
-                            Claude workers and live-repo edits run without asking. Scope gate, deny lists, secret
+                            and live-repo edits run without asking, after reading target data too. Commits, active
+                            scans, Claude workers and desktop control still ask. Scope gate, deny lists, secret
                             guard and the no-submit rule still hold. Combines with --repo and a one-shot message.
   gnoc chat -c [...]        continue the last conversation (every plain launch starts a new one: program clear,
                             unlimited steps, auto mode); -l/--last is
@@ -2175,6 +2176,15 @@ def _chat_version():
     return "gnoc chat (no version tag; " + os.path.relpath(WS, os.path.expanduser("~")) + ")"
 
 
+SKIP_FLAGS = ("-s-p", "--skip-permissions", "--dangerously-skip-permissions")
+
+
+def _hunt_args(args):
+    """(["-s-p"] or [], the other words) for `gnoc mission|redteam <target> ...`: the flag counts wherever it is
+    typed. `gnoc mission <image> -s-p` used to hand it to the model as part of the goal (2026-12-26)."""
+    return (["-s-p"] if any(a in SKIP_FLAGS for a in args) else []), [a for a in args if a not in SKIP_FLAGS]
+
+
 def _parse_chat_flags(args):
     """Parse the `gnoc chat` command line, deepcode-style. Returns a dict (message, exec, prompt,
     resume, fork, skip, offline, plain, repo, endpoint, redteam); exits with a usage line on a bad
@@ -2186,7 +2196,7 @@ def _parse_chat_flags(args):
     i = 0
     while i < len(args):
         a = args[i]
-        if a in ("-s-p", "--skip-permissions", "--dangerously-skip-permissions"):
+        if a in SKIP_FLAGS:
             flags["skip"] = True
         elif a == "--offline":
             flags["offline"] = True
@@ -2330,7 +2340,7 @@ def do_chat(args):
         # off. It runs as the slash command so there is exactly ONE implementation of the posture.
         extra = (parsed["prompt"] or parsed["message"] or "").strip()
         line = "/redteam " + parsed["redteam"] + ((" " + extra) if extra else "")
-        return do_chat(["-x", line])
+        return do_chat((["-s-p"] if parsed["skip"] else []) + ["-x", line])
     if parsed["endpoint"]:
         # ENDPOINT HUNT from the command line: the URL he typed becomes targets/endpoint-<host>/ (one
         # exact host) and HUNT_TARGET pins this process to it, which repl adopts as the program+stance.
@@ -4126,7 +4136,7 @@ def do_code(args):
                 [--endpoint|--asset <url|asset> [--goal <text>]]
     An agentic coding session in one of the two repos, like this CLI: OpenCode's default agent with
     real file read/write/edit and bash, backed by a local model, with its normal approval prompts
-    before risky actions (never --auto). Defaults to the workspace and whatever model+host the hunter
+    before risky actions, unless you pass -s-p (OpenCode's --auto). Defaults to the workspace and whatever model+host the hunter
     role points at; neither flag touches the hunter role itself. Ctrl-D or /exit to leave.
 
     --endpoint <url|asset> (alias --asset)  ENDPOINT/ASSET HUNT: the ONE endpoint or non-host asset
@@ -4138,6 +4148,8 @@ def do_code(args):
     chat's per-kind ASSET HUNT guidance and the `gnoc asset bucket ...` / `gnoc asset container ...`
     commands (the same tools the chat's bucket_probe / container_probe use). --goal <text> adds the
     focus for that task. No program intake is needed, and nothing outside that host/asset is in scope."""
+    skip, args = _hunt_args(args)
+    auto = ["--auto"] if skip else []   # OpenCode's own switch: approve what its config does not deny
     on = None
     if "--on" in args:
         i = args.index("--on")
@@ -4182,7 +4194,9 @@ def do_code(args):
     _ensure_opencode_model(pname, model)
     # an endpoint hunt is `opencode run`: one task, then it exits - "Ctrl-D or /exit" would be a lie
     how = ("one endpoint-hunt task, then it exits" if endpoint
-           else "normal approval prompts; Ctrl-D or /exit to leave")
+           else ("approvals off" if auto else "normal approval prompts") + "; Ctrl-D or /exit to leave")
+    if auto:
+        print(yellow("skip-permissions ON: OpenCode runs commands, edits and commits without asking"))
     print(dim(f"opencode in {repo}  model {pname}/{model}  ({how})"), flush=True)
     # shutil.which finds opencode.cmd / opencode.exe on Windows (npm and scoop install a .cmd that CreateProcess alone
     # does not find by its bare name)
@@ -4231,11 +4245,11 @@ def do_code(args):
                 "evidence under targets/" + str(got["program"]) + "/; do not submit anything anywhere.\n"
                 "FOCUS: " + (goal or "the endpoint's own attack surface") + "."
             )
-        rc = subprocess.call([oc, "run", brief, "-m", f"{pname}/{model}", "--dir", repo], cwd=WS)
+        rc = subprocess.call([oc, "run", brief, "-m", f"{pname}/{model}", "--dir", repo] + auto, cwd=WS)
         if rc != 0:
             print(red(f"opencode exited {rc}"))
         return
-    rc = subprocess.call([oc, repo, "-m", f"{pname}/{model}"], cwd=WS)
+    rc = subprocess.call([oc, repo, "-m", f"{pname}/{model}"] + auto, cwd=WS)
     if rc != 0:
         print(red(f"opencode exited {rc}"))
 
@@ -5908,7 +5922,7 @@ def main(argv):
         # ASSET TOOLS from a shell: the same bucket_probe / container_probe gnoc chat uses (gnoc code)
         "asset": lambda: sys.exit(__import__("gnoc_tools.assets", fromlist=["cli"]).cli(args, WS)),
         # POINT AND SHOOT: gnoc redteam <url> [goal] - scope, loop, approvals off, one command
-        "redteam": lambda: sys.exit(do_chat(["--redteam"] + args) or 0),
+        "redteam": lambda: sys.exit(do_chat(_hunt_args(args)[0] + ["--redteam"] + _hunt_args(args)[1]) or 0),
         # STATIC RE: gnoc re <path> - triage a local sample; it is never executed
         "re": lambda: sys.exit(gnoc_re.main(["triage"] + args)),
         "malware": lambda: sys.exit(gnoc_re.main(["triage"] + args)),
@@ -5919,7 +5933,7 @@ def main(argv):
         # gets its own name and a test now refuses duplicate keys.
         "sample-run": lambda: sys.exit(gnoc_re_dyn.main(["sandbox"] + args)),
         # BOUNDED: gnoc mission <url> [goal] - the same scope, then recon..report, and it stops
-        "mission": lambda: sys.exit(do_chat(["-x", "/mission " + " ".join(args)]) or 0),
+        "mission": lambda: sys.exit(do_chat(_hunt_args(args)[0] + ["-x", "/mission " + " ".join(_hunt_args(args)[1])]) or 0),
         # gnoc chat in a desktop window (Edge/Chrome app window over the same agent)
         "gui": lambda: sys.exit(passthrough([sys.executable, os.path.join(os.path.dirname(os.path.realpath(__file__)),
                                                                           "gnoc_gui.py")] + args)),

@@ -641,7 +641,8 @@ class Ctx:
     def auto(self):
         # -s-p turns auto-approve on for THIS launch (GreyNOC 2026-10-24) without saving it into the session, so a
         # later plain `gnoc chat -c` of the same conversation asks again
-        return bool(self.s.get("auto")) or bool(SKIP_PERMS[0])
+        # approvals_off counts too: a delegated helper inherits it without "auto", and still asked for everything
+        return bool(self.s.get("auto") or self.s.get("approvals_off")) or bool(SKIP_PERMS[0])
 
     @property
     def program(self):

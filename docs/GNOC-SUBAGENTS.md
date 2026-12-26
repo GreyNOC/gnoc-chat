@@ -68,9 +68,10 @@ Refused in `dispatch._plan_call` for every worker bot, whatever tool list it was
 | widen its scope | `set_program`, `pick_target`, `change_dir` |
 | write standing policy | `learn`, any `propose_*` |
 
-It cannot approve anything either. A child does not inherit the lead's `/auto`; a call that needs approval is not
+It cannot approve anything either. With prompts switched off (`/auto on`, `/approvals off`, `gnoc chat -s-p`) a child runs
+without asking too. Otherwise a call that needs approval is not
 run and not queued in its name: it comes back in `needs_approval`, and the lead runs it itself, which asks the
-user the ordinary way. (`gnoc chat -s-p` is a launch-wide choice the user made and still applies.)
+user the ordinary way.
 
 ## Ctrl-C
 
