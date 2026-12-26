@@ -392,7 +392,7 @@ def _wait_up(io, seconds=20):
     return False
 
 
-def _get_llama(io):
+def _get_llama(io, assume_yes=False):
     """llama.cpp's server program, downloaded after a yes when it is missing. True when it is there."""
     E = io.engine
     if E.server_path():
@@ -401,7 +401,7 @@ def _get_llama(io):
     io.say(f"  It needs llama.cpp's server program from github.com/{E.LLAMA_REPO}, checked against its published "
            f"checksum and kept in {E.HOME}: " + ("the CUDA build for your NVIDIA card, about 800 MB with its CUDA "
                                                   "libraries (a one-time download)." if cuda else "about 40 MB."))
-    if not io.yes("  Download it now?", default=True):
+    if not assume_yes and not io.yes("  Download it now?", default=True):
         io.say("  Get it any time with  gnoc engine install  and run /setup again.")
         return False
     try:
@@ -413,14 +413,14 @@ def _get_llama(io):
     return True
 
 
-def _engine_beside_ollama(io):
+def _engine_beside_ollama(io, assume_yes=False):
     """An Ollama already holds the default address: run gnoc's engine on its own port, adopt the models Ollama
     downloaded (hard links, no second copy) and point gnoc at the engine. The user 2026-11-22: "make sure the new
     installs are using the gnoc model engine" (a WSL install with Ollama stalled on a stock-model rule). Any
     failure leaves gnoc on the Ollama that already works."""
     E = io.engine
     old = llm_endpoints.HOSTS["local"]
-    if not _get_llama(io):
+    if not _get_llama(io, assume_yes):
         return False
     llm_endpoints.HOSTS["local"] = llm_endpoints.ENGINE_BESIDE_OLLAMA
     st, detail = E.start()
@@ -744,8 +744,9 @@ def _pick_installed(have, rec):
 
 def auto(io, set_role, assume_yes=False):
     """Out of the box (the user 2026-11-23: "detect if ollama is present, if not it should install gnoc engine. We
-    want this working out of the box"). Whatever already serves models here is used: an Ollama, or gnoc's engine.
-    With nothing, gnoc's engine is set up: llama.cpp for this computer (the CUDA build on an NVIDIA card), started
+    want this working out of the box"). A running gnoc engine is used. Beside an Ollama the engine is set up and takes
+    over its models (2026-12-24: "point to the gnoc engine instead of the ollama engine"); a no, a failure, or an
+    address the user set themselves (GNOC_LOCAL_OLLAMA) keeps the Ollama. With nothing, gnoc's engine is set up: llama.cpp for this computer (the CUDA build on an NVIDIA card), started
     and kept starting. Then a model this computer can run is chosen (an installed one first) or downloaded, set
     for both roles and tested. ONE question, yes by default (assume_yes skips it). True when a model answers."""
     E, at = io.engine, llm_endpoints.HOSTS["local"]
@@ -755,6 +756,12 @@ def auto(io, set_role, assume_yes=False):
     if not kind and getattr(E, "enabled", lambda: False)() and E.server_path():
         st, _ = E.start()            # installed before and simply not running (after a reboot)
         kind = "gnoc" if st in ("started", "running") and _wait_up(io) else ""
+    if kind == "ollama" and not os.environ.get("GNOC_LOCAL_OLLAMA"):
+        io.say(f"  An Ollama is running here ({at}). gnoc runs models on its own engine (llama.cpp underneath).")
+        if (assume_yes or io.yes("  Set up gnoc's engine beside it and bring over the models Ollama already "
+                                 "downloaded (no second copy)?", default=True)) and \
+                _engine_beside_ollama(io, assume_yes):
+            kind, at = "gnoc", llm_endpoints.HOSTS["local"]
     have = [n for n in (_tags("local") if kind else []) if not _NOT_CHAT.search(n)]
     pick = _pick_installed(have, rec) if have else None
     need_llama = not kind and not E.server_path()

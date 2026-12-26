@@ -6,7 +6,7 @@ serve a benign proof from the in-scope hostname) needs NO account. That matters 
 capability we reached on Bugcrowd this session sat behind an account, and Bugcrowd programmes
 mandate an @bugcrowdninja.com address to create one.
 
-THE DISCRIMINANT, which killed 19 of 19 candidates on program-81 and 9 of 9 on another (T-277): a
+THE DISCRIMINANT, which killed 19 of 19 candidates on program-118 and 9 of 9 on another (T-277): a
 takeover needs a dangling record whose TARGET SITS IN A ZONE WHOSE NAME A STRANGER CAN CHOOSE.
     NOT claimable: AWS ELB (`*.elb.amazonaws.com`), API Gateway (`d-*.execute-api...`), Imperva
       (`*.impervadns.net`), Akamai/Fastly/Cloudflare edges - the label carries a provider-assigned
@@ -47,7 +47,7 @@ CLAIMABLE_ZONES = [
     "myshopify.com", "zendesk.com", "desk.com", "freshdesk.com", "helpscoutdocs.com",
     "statuspage.io", "surge.sh", "bitbucket.io", "pantheonsite.io", "wpengine.com",
     "ghost.io", "readme.io", "webflow.io", "tilda.ws", "launchrock.com",
-    "canny.io", "gitbook.io", "notion.site", "framer.app", "bubble.io",
+    "canny.io", "gitbook.io", "program-149.site", "framer.app", "bubble.io",
     "cargocollective.com", "strikingly.com", "unbounce.com", "instapage.com",
     "pardot.com", "createsend.com", "acquia-sites.com", "uberflip.com",
     "aftership.com", "aha.io", "bigcartel.com", "helpjuice.com", "helprace.com",

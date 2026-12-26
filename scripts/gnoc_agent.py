@@ -684,7 +684,7 @@ _GATE_OWNED = ("/hunts/gnoc/known-paths.txt", "/hunts/gnoc/ledger.json", "/SCOPE
 # A RAW CAPTURE IS EVIDENCE AND IS IMMUTABLE. Everything downstream - the byte-faithfulness check, the
 # sha in a report, "quoted bytes found in a capture on disk", the repro gate - assumes the bytes under a
 # raw/ directory are exactly what came back off the wire. Nothing enforced that: the model could write or
-# edit any capture. Measured 2026-10-28 in a live /hunt program-79, after its hypothesis was refused
+# edit any capture. Measured 2026-10-28 in a live /hunt program-116, after its hypothesis was refused
 # promotion three times for resting on a 403, the agent called
 #   edit_file(path=".../raw/161709528422-race-c00.json", new="hypothesis: H9\nstatus: unfired\n...")
 # i.e. it went to rewrite the capture that was refusing it. It failed only because the old text did not
@@ -775,10 +775,10 @@ _LOOPBACK = re.compile(r"^https?://(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(:
 
 
 # A programme that carries its identification in the USER-AGENT is as mandatory as one that wants a header,
-# and ignoring it is not cosmetic: program-79's policy says requests without the literal "might get blocked by
+# and ignoring it is not cosmetic: program-116's policy says requests without the literal "might get blocked by
 # our tools/SOC team", and a /hunt run on 2026-10-28 took 403 len=716 on every one of 20+ probes while
 # sending an X-HackerOne header nobody asked for and no UA literal at all.
-# The literal is APPENDED to a real browser UA, never used as the whole UA: program-79's own JS bootstrap
+# The literal is APPENDED to a real browser UA, never used as the whole UA: program-116's own JS bootstrap
 # breaks on a User-Agent of exactly "hackerone", and a bare literal is also a bot signature.
 _UA_BASE = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
             "Chrome/124.0.0.0 Safari/537.36")
@@ -1042,7 +1042,7 @@ _API_SHAPE = re.compile(r"/(api|v\d{1,2}|graphql|gql|rest|rpc|ajax|bg)(/|$)", re
 
 
 # ---------- ghost paths: a route nobody ever saw is a guess, and a 404 on it is not a negative (2026-10-23) ----------
-# On program-108 the 9B lead invented /api/session?bucket=13, /api/privacy?bizType=seller and /api/dashboard/orders on
+# On program-170 the 9B lead invented /api/session?bucket=13, /api/privacy?bizType=seller and /api/dashboard/orders on
 # app.example.com from a few JS strings and spent a dozen probes on them. Every captured body (HTML, JS bundle, JSON)
 # feeds a per-program set of route paths; a probe on a path outside that set, on a host we have captures for, gets a
 # note that names the fix (js_mine the bundle, probe the mined routes). It never blocks: a crafted path variant of a
@@ -1090,9 +1090,9 @@ _LOUD_ASK = re.compile(r"\b(burst|flood|hammer|stress|load test|rate[- ]limit\w*
                        r"confirm(ed)?|yes do it|do it anyway|everything|all of it|full)\b", re.I)
 
 
-# PROGRAM NAMED IN THE TURN vs the sticky one (2026-10-25). Measured by driving the live agent: "On program-108, add
-# this hypothesis ..." added it to program-69's ledger (the active program), "On program-0, is edge E1 proven?" was
-# answered from program-69's E1 and reported as program-0's, and "mark program-108 H6 dead" read program-69's H6. Nothing in
+# PROGRAM NAMED IN THE TURN vs the sticky one (2026-10-25). Measured by driving the live agent: "On program-170, add
+# this hypothesis ..." added it to program-103's ledger (the active program), "On program-0, is edge E1 proven?" was
+# answered from program-103's E1 and reported as program-0's, and "mark program-170 H6 dead" read program-103's H6. Nothing in
 # the tool layer looked at the program the turn named, and the model never passes program= to the ledger tools.
 # A READ resolves to the program the turn names and says so; a WRITE is refused with the one call that fixes it,
 # because mis-filing a hypothesis or an edge is the §3b cross-program contamination all over again.
@@ -1305,6 +1305,7 @@ from gnoc_tools.security import (  # noqa: E402,F401
     _lead_share_cap, _lead_probe_gate
 )
 from gnoc_tools.skills import t_load_skill, t_propose_skill  # noqa: E402
+from gnoc_calc import t_calc  # noqa: E402  (exact arithmetic: no turn has to search the web for a square root)
 TOOLS = {
     # name: (impl, schema, approval: None | "always" | "unless_auto" | callable(args)->bool)
     "read_file": (t_read_file, _fn("read_file", "Read a file in the working repo; each line is shown as "
@@ -1314,6 +1315,19 @@ TOOLS = {
                                    "file; not for directories (list_dir) or for finding where text is (grep). "
                                    ".ipynb reads as cells; an image is described by a vision model (question=).",
                                    {"path": S, "offset": I, "limit": I, "question": S}, ["path"]), None),
+    "calc": (t_calc, _fn(
+        "calc", "Do maths and physics exactly, units included: 15% of 80; sqrt(40275); 5 kg * 9.81 m/s^2; 100 km/h to "
+                "mph; 1/2*m*v^2 where m = 2 kg, v = 3 m/s; sin(30 deg); solve x^2 - 5x + 6 = 0; solve x + y = 5, "
+                "x - y = 1; integral of x^2 from 0 to 3; derivative of x^3 + 2x; sum(k^2, k, 1, 100); mean([1,2]); "
+                "stdev, comb, factor, isprime, det, inv, dot, cross. Constants: c, G, h_planck, hbar, k_B, N_A, R, "
+                "q_e, m_e, m_p, eps0, mu0, g0, M_earth, R_earth, M_sun. Formulas: 'solve KE = 1/2*m*v^2 for v' "
+                "rearranges; 'formula kinetic energy where m = 1200 kg, v = 27 m/s' looks the formula up, checks the "
+                "units and works out the missing letter; 'formula <words>' finds one, also the user's own saved ones. "
+                "Only when the user asks to keep a formula: 'formula save lift: L = 1/2*rho*v^2*S*CL, L lift N, rho "
+                "density kg/m^3, ...'. For a word problem, look the formula up or choose it, and put the numbers in "
+                "with their units: a wrong formula shows up as a wrong unit. Use it for every number you give; never "
+                "search the web for a calculation.",
+        {"expression": S}, ["expression"]), None),
     # search past chats (2026-11-23, from the Hermes Agent review): the original messages, never a summary
     "recall": (__import__("gnoc_recall").t_recall, _fn(
         "recall", "Search your PAST chats with the user (saved on this computer) for their words; returns the original "
@@ -2037,7 +2051,7 @@ TOOLS = {
                   "newest program's exports from the working folder, Downloads or Desktop.",
         {"files": {"type": "array", "items": {"type": "string"}}, "program": S}), None),
     "set_program": (t_set_program, _fn("set_program", "Make a program the active hunt target (shows its scope). "
-                                                      "Loose names resolve: META -> program-69. When the user names "
+                                                      "Loose names resolve: META -> program-103. When the user names "
                                                       "no program and wants a new one, use pick_target.",
                                        {"program": S}, ["program"]), None),
     "pick_target": (t_pick_target, _fn(
@@ -2378,6 +2392,7 @@ CODE_TOOLS = {
     "generate_image",
     "desktop",  # a repo turn can still be asked to work this computer's GUI; fit_tools trims it when unrelated
     "recall",   # a question about an earlier chat (2026-11-23)
+    "calc",     # exact arithmetic (2026-12-24)
     "load_skill", "propose_skill",   # saved procedures (Phase 3); hunt turns keep their own trimmed set
 }
 

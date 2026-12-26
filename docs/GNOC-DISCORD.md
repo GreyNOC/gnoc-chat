@@ -77,7 +77,7 @@ e-mails, IPs and anything secret-shaped.
 
 It is **tightened** here, because a channel is permanent and multi-reader where a screenshot is one
 frame. The dashboard builds its deny set by splitting a program directory on `[-_.]`, so a
-one-word directory like `program-59` contributes only `program-59` and the brand `Acme` survives in
+one-word directory like `program-88` contributes only `program-88` and the brand `Acme` survives in
 prose. `harden_scrubber()` adds the alphabetic runs of every **program** name and their prefixes
 (+125 tokens, measured), which catches that. It deliberately does **not** do the same for hunt
 slugs: a slug is a description (`merchant-account-takeover`), and denying its words scrubs ordinary

@@ -1447,7 +1447,7 @@ _BOUNTY_HOWTO = (
      "the scope and fix the tool's target list so it cannot repeat. Prompt, honest disclosure is what good-faith "
      "programs expect; hiding it is what costs trust. Answer about bug bounty, short; no tool."),
     # defense batch 25: "how do I pick which program to hunt on" listed gnoc's own tools and invented
-    # `gnoc reports/STATUS.md`, then offered to set_program program-69
+    # `gnoc reports/STATUS.md`, then offered to set_program program-103
     (re.compile(r"\b(?:pick|choose|select|find|decide)\w*\b[^.?!]{0,40}\b(?:programs?|targets?|bount(?:y|ies))\b"
                 r"(?=[^.?!]{0,40}\b(?:hunt|test|bug|bounty|start|on|to)\b)|\b(?:which|what)\s+(?:bug\s+bounty\s+)?"
                 r"programs?\s+(?:should|to)\b|\bgood\s+(?:first\s+)?(?:bug\s+bounty\s+)?programs?\b", re.I),
@@ -1863,7 +1863,7 @@ _MORE_RULES = (
      "the parking operator or city. A short answer."),
     # defense batch 20: "my instagram was hacked and the email changed" grepped his home folder for "instagram" and
     # credential files, 7 minutes
-    (re.compile(r"(?=.*\b(?:instagram|insta|facebook|fb|tiktok|snapchat|twitter|x\.com|discord|steam|twitch|youtube|"
+    (re.compile(r"(?=.*\b(?:instagram|insta|facebook|fb|program-152|program-114|twitter|x\.com|discord|steam|twitch|youtube|"
                 r"linkedin|reddit|whatsapp|telegram|spotify|netflix|roblox|fortnite|epic\s+games|xbox|playstation|psn|"
                 r"social\s+media|my\s+account)\b)(?=.*\b(?:hacked|hijacked|taken\s+over|stolen|compromised|locked\s+out|"
                 r"(?:password|login)\s+(?:stopped\s+working|(?:doesn'?t|does\s+not|isn'?t|won'?t)\s+work)|wrong\s+password|"

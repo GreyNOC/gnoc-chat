@@ -84,7 +84,7 @@ def desktop_exclusive():
     """Own the GUI for the duration of a panel capture.
 
     RECEIPT (2026-11-08): a lane looping browser launches put 237 Chromium instances
-    through one boot while panels were being taken for the program-31 Vault filing.
+    through one boot while panels were being taken for the program-41 Vault filing.
     No OOM fired; kwin_wayland_drm's main thread hung for 44 minutes and the desktop
     needed a hard reboot mid-filing. A capture drives the real Burp window with
     xdotool and screen-reads it, so anything else fighting for the compositor can both

@@ -280,11 +280,37 @@ class OutOfTheBox(Base):
     """2026-11-23: "detect if ollama is present, if not it should install gnoc engine. We want this working out of
     the box." One question at most, yes by default."""
 
-    def test_an_ollama_with_a_model_is_used_with_no_question(self):
+    def test_beside_an_ollama_gnocs_engine_takes_over_its_models(self):
+        """2026-12-24: "point to the gnoc engine instead of the ollama engine"."""
+        for answers, yes in (([""], False), ([], True)):
+            io = FakeIo(answers, engine=FakeEngine(kind="ollama"))
+            with mock.patch.dict(llm_endpoints.HOSTS), mock.patch.dict(os.environ), \
+                    mock.patch.object(llm_endpoints, "sniff", return_value=True), \
+                    mock.patch.object(llm_endpoints, "save_host") as save, \
+                    mock.patch.object(S, "_tags", return_value=["qwen3:8b"]), \
+                    mock.patch.object(S, "_test_local", return_value=True):
+                os.environ.pop("GNOC_LOCAL_OLLAMA", None)
+                self.assertTrue(S.auto(io, self.set_role, assume_yes=yes))
+                self.assertEqual(llm_endpoints.HOSTS["local"], llm_endpoints.ENGINE_BESIDE_OLLAMA)
+            save.assert_called_once_with("local", llm_endpoints.ENGINE_BESIDE_OLLAMA)
+            self.assertEqual(io.engine.did, ["start", "import", "enable"])
+            self.assertNotIn("gnoc uses it", io.text())
+
+    def test_an_address_he_set_himself_keeps_its_ollama(self):
         io = FakeIo([], engine=FakeEngine(kind="ollama"))
+        with mock.patch.dict(os.environ, {"GNOC_LOCAL_OLLAMA": "127.0.0.1:11434"}), \
+                mock.patch.object(llm_endpoints, "sniff", return_value=True), \
+                mock.patch.object(S, "_tags", return_value=["qwen3:8b"]), \
+                mock.patch.object(S, "_test_local", return_value=True):
+            self.assertTrue(S.auto(io, self.set_role))
+        self.assertEqual(io.engine.did, [])
+
+    def test_a_no_keeps_the_ollama_and_its_model(self):
+        io = FakeIo(["n"], engine=FakeEngine(kind="ollama"))
         with mock.patch.object(llm_endpoints, "sniff", return_value=True), \
                 mock.patch.object(S, "_tags", return_value=["qwen3:8b", "nomic-embed-text:latest"]), \
-                mock.patch.object(S, "_test_local", return_value=True):
+                mock.patch.dict(os.environ), mock.patch.object(S, "_test_local", return_value=True):
+            os.environ.pop("GNOC_LOCAL_OLLAMA", None)
             self.assertTrue(S.auto(io, self.set_role))
         self.assertEqual(self.roles, {"lead": "qwen3:8b", "worker": "qwen3:8b"})
         self.assertEqual(io.engine.did, [])

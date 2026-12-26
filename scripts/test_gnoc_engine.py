@@ -2791,6 +2791,112 @@ class AnyGguf20261219(ApiCase):
 
 # THE RUNNER GOES LAST: a unittest.main() above test classes makes python3 test_gnoc_engine.py
 # (and gnoc-qaqc.py, which runs each file as a script) collect only the classes defined before it.
+class EngramTable20261224(Store):
+    """qwen4-35b-a3b-fable-5-coding-distilled failed every message: its GGUF leaves out the table llama.cpp needs."""
+    TABLE = b"GGUF engram table"
+
+    def qwen4(self, name="q.gguf", table=False, file_type=19):
+        def s(x):
+            return struct.pack("<Q", len(x)) + x
+        kvs = [(b"general.architecture", 8, s(b"qwen4exp")), (b"general.file_type", 4, struct.pack("<I", file_type)),
+               (b"qwen4exp.block_count", 4, struct.pack("<I", 41)),
+               (b"tokenizer.ggml.tokens", 9, struct.pack("<IQ", 8, 2) + s(b"a") + s(b"bb")),
+               (b"qwen4exp.embedding_length", 4, struct.pack("<I", 2048))]
+        tensors = [b"blk.0.x.weight"] + ([E.TABLE_TENSOR] if table else [])
+        os.makedirs(E.MODELS, exist_ok=True)     # the paths below are relative to it
+        p = os.path.join(self.tmp, name)
+        with open(p, "wb") as f:
+            f.write(b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(kvs)))
+            for k, t, v in kvs:
+                f.write(s(k) + struct.pack("<I", t) + v)
+            for n in tensors:
+                f.write(s(n) + struct.pack("<IQQIQ", 2, 4, 8, 0, 0))
+            f.write(b"\0" * 64)
+        return p
+
+    def hub(self):
+        """Hugging Face with the table, without the network: (patches, [urls fetched])."""
+        sha, got = E.hashlib.sha256(self.TABLE).hexdigest(), []
+
+        def fetch(url, dest, size=0, sha256=None, progress=None, label=""):
+            got.append(url)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as f:
+                f.write(self.TABLE)
+            return sha
+        tree = [{"path": f"engram/Qwen4-35B-A3B-engram-{q}.gguf_file", "size": len(self.TABLE), "lfs": {"oid": sha}}
+                for q in ("IQ4_NL", "Q5_1", "Q8_0")]
+        for p in (mock.patch.object(E, "_json", return_value=tree), mock.patch.object(E, "fetch", side_effect=fetch)):
+            p.start()
+            self.addCleanup(p.stop)
+        return got
+
+    def stored_without(self):
+        with mock.patch.object(E, "_pull_table", return_value=None):
+            return E.pull(self.qwen4(), "fable-oc", {"num_ctx": 32768})
+
+    def test_a_pull_brings_the_table_and_the_runner_passes_it(self):
+        got = self.hub()
+        man = E.pull(self.qwen4(), "fable")
+        self.assertEqual(len(got), 1)
+        self.assertIn("engram-IQ4_NL.gguf_file", got[0])
+        self.assertEqual(E.health(man), "")
+        self.assertEqual(man["size"], os.path.getsize(E.blob_path(man["model"])))   # read from disk, not memory
+        with mock.patch.object(E, "server_supports", return_value=True), mock.patch.object(E, "gpu", return_value=("", 0)):
+            cmd = E.Runner(man, 4096)._command("llama-server")
+        self.assertEqual(cmd[cmd.index("--ple") + 1], E.blob_path(man["ple"]))
+        self.assertEqual(E.create("alias", "fable")["ple"], man["ple"])
+        E.delete("fable")
+        self.assertTrue(os.path.exists(E.blob_path(man["ple"])))     # the alias still uses it
+        E.delete("alias")
+        self.assertFalse(os.path.exists(E.blob_path(man["ple"])))
+
+    def test_a_model_already_stored_without_it_is_offered_a_repair_that_fetches_only_the_table(self):
+        man = self.stored_without()
+        with self.assertRaises(E.EngineError) as c:
+            E.Pool._load(man, 0, 0, False)
+        self.assertEqual(c.exception.status, 410)
+        for words in (E.BROKEN_MARK, "engram table, a separate 11.5 GB file", "Download what is missing"):
+            self.assertIn(words, str(c.exception))
+        got = self.hub()
+        res = E.repair("fable-oc")
+        self.assertEqual((res["repaired"], res["erased"], len(got)), (True, 0, 1))
+        now = E.need("fable-oc")
+        self.assertEqual((E.health(now), now["model"], now["params"]), ("", man["model"], {"num_ctx": 32768}))
+
+    def test_only_a_model_that_lacks_it_is_asked_for_it(self):
+        self.assertIsNotNone(E.missing_table(os.path.relpath(self.qwen4(), E.MODELS)))
+        self.assertIsNone(E._pull_table(os.path.relpath(self.qwen4("t.gguf", table=True), E.MODELS), None))
+        self.assertIsNone(E._pull_table(os.path.relpath(self.gguf(), E.MODELS), None))
+        with mock.patch.object(E, "gguf_meta") as meta:
+            self.assertIsNone(E.missing_table("x", "qwen3"))
+        meta.assert_not_called()
+
+    def test_finer_weights_get_the_finer_table(self):
+        for ft, q in ((19, "IQ4_NL"), (15, "IQ4_NL"), (17, "Q5_1"), (18, "Q8_0"), (7, "Q8_0")):
+            rel = os.path.relpath(self.qwen4(f"{ft}.gguf", file_type=ft), E.MODELS)
+            self.assertIn(f"engram-{q}.", E.missing_table(rel)[1])
+
+    def test_a_table_is_not_offered_as_a_model(self):
+        self.assertEqual(E.helper_kind_by_name("Qwen4-35B-A3B-PLE-Q8_0.gguf"), "table")
+        self.assertIsNone(E.helper_kind_by_name("Simple-Maple-8B-Q4_K_M.gguf"))
+
+    def test_the_error_says_why_the_load_failed(self):
+        r = E.Runner(self.stored_without(), 4096)
+        os.makedirs(os.path.dirname(r.log), exist_ok=True)
+        with open(r.log, "w") as f:      # llama.cpp b13523, 2026-12-24
+            f.write("""0.01.152.206 I print_info: rope_finetuned        = unknown
+0.01.250.420 E llama_model_load: error loading model: check_tensor_dims: tensor 'per_layer_token_embd.weight' not found
+0.01.250.437 E llama_model_load_from_file_impl: failed to load model
+0.01.250.448 E cmn  common_init_: failed to load model '/m.gguf'
+0.01.250.457 E srv    load_model: failed to load model, '/m.gguf'
+0.01.252.223 E srv  server_run_i: exiting due to model loading error
+""")
+        self.assertIn("tensor 'per_layer_token_embd.weight' not found", r.failure_text()[:160])
+        self.assertNotIn("failed to load model", r.failure_text())
+        self.assertNotIn("rope_finetuned", r.failure_text())
+
+
 if __name__ == "__main__":
     unittest.main()
 

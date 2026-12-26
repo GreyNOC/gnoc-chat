@@ -86,7 +86,7 @@ INVISIBLE = re.compile("[\u200b-\u200f\u2060-\u2064\ufeff\u180e\U000e0000-\U000e
 CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 FENCE = re.compile(r"(?i)-{2,}\s*(begin|end)\b[^\n]{0,40}?data[^\n-]{0,40}-*|<<\s*/?\s*intel\s+data|(begin|end)\s+data\b")
 TRACKING = re.compile(r"^(utm(_.*)?|fbclid|gclid|ref|ref_src|mc_cid|mc_eid)$", re.I)
-PRIVATE_SUFFIX = ("blogspot.com", "github.io", "medium.com", "substack.com", "wonka.com", "notion.site")
+PRIVATE_SUFFIX = ("blogspot.com", "github.io", "medium.com", "substack.com", "app.example.com", "program-149.site")
 
 
 def _now():
@@ -945,7 +945,7 @@ def run_extract(source=None, cap=CAP, backend="local", dry=False, log=print):
         elif card:
             path = write_card(card)
             n["cards"] += 1
-            done[h] = {"at": _now(), "result": "card", "card": os.path.relpath(path, WS)}
+            done[h] = {"at": _now(), "result": "card", "card": _rel_path(path, WS)}
         else:
             n["rejected"] += 1
             done[h] = {"at": _now(), "result": "rejected", "why": why}
@@ -1077,8 +1077,16 @@ def program(handle, cap=40, backend="local", dry=False, log=print):
         path = os.path.join(STYLE, "programs", handle + ".md")
     _atomic_write(path, md)
     log(md)
-    log(f"wrote {os.path.relpath(path, WS)}")
+    log(f"wrote {_rel_path(path, WS)}")
     return s
+
+
+def _rel_path(p, base):
+    """os.path.relpath, or the whole path when Windows has none (`p` on another drive than `base`)."""
+    try:
+        return os.path.relpath(p, base)
+    except ValueError:
+        return str(p)
 
 
 def status(log=print):

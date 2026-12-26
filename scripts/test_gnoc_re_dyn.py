@@ -16,6 +16,13 @@ sys.path.insert(0, HERE)
 import gnoc_re_dyn as D  # noqa: E402
 
 
+def _have(*mods):
+    """The reverse-engineering lab's packages are optional (requirements.txt lists none of them): without one the
+    code says so in a note, and a test of what it finds has nothing to check."""
+    import importlib.util
+    return all(importlib.util.find_spec(m) for m in mods)
+
+
 def _execve_shellcode(msg=b"/bin/sh\x00"):
     # mov rax,59 (7) | lea rdi,[rip+disp] (7) | xor rsi,rsi (3) | xor rdx,rdx (3) | syscall (2) | msg
     disp = (7 + 7 + 3 + 3 + 2) - (7 + 7)      # the string starts after the syscall
@@ -35,6 +42,7 @@ def _write_shellcode(msg=b"hello from the emulator\n"):
 
 
 class Emulation(unittest.TestCase):
+    @unittest.skipUnless(_have("unicorn"), "needs unicorn")
     def test_execve_is_traced_with_its_path_and_never_issued(self):
         res = D.emulate_code(_execve_shellcode())
         self.assertTrue(res["ok"], res)
@@ -46,6 +54,7 @@ class Emulation(unittest.TestCase):
         self.assertIn("/bin/sh", " ".join(first.get("strings") or []))
         self.assertIn("execve", res["stop"])
 
+    @unittest.skipUnless(_have("unicorn"), "needs unicorn")
     def test_write_syscall_records_the_buffer(self):
         res = D.emulate_code(_write_shellcode())
         self.assertTrue(res["syscalls"], res)
@@ -53,15 +62,18 @@ class Emulation(unittest.TestCase):
         self.assertEqual((sc["nr"], sc["name"]), (1, "write"))
         self.assertIn("hello from the emulator", " ".join(sc.get("strings") or []))
 
+    @unittest.skipUnless(_have("unicorn"), "needs unicorn")
     def test_an_infinite_loop_stops_on_the_budget(self):
         res = D.emulate_code(b"\xeb\xfe", max_ins=500)          # jmp -2
         self.assertEqual(res["insns"], 501)
         self.assertIn("budget", res["stop"])
 
+    @unittest.skipUnless(_have("unicorn"), "needs unicorn")
     def test_a_return_ends_cleanly(self):
         res = D.emulate_code(b"\xc3")                            # ret
         self.assertEqual(res["stop"], "returned")
 
+    @unittest.skipUnless(_have("unicorn"), "needs unicorn")
     def test_unmapped_memory_is_reported_not_crashed(self):
         res = D.emulate_code(b"\x48\xa1\x00\x00\x00\x00\x00\x00\x00\x00")  # mov rax,[0]
         self.assertTrue(res["unmapped"])

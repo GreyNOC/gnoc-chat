@@ -1,0 +1,7 @@
+# The reverse-engineering lab's optional packages, for the test suite only: without them its tests skip, and CI would
+# prove nothing about the lab. Exact versions, like requirements-dev.txt. gnoc itself never needs them to run.
+capstone==5.0.9
+pefile==2024.8.26
+pyelftools==0.33
+unicorn==2.1.4
+yara-python==4.5.4

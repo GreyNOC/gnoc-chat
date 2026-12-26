@@ -280,9 +280,15 @@ def wanted_tools(text, known):
     return [n for n in known if re.search(r"\b" + re.escape(n.lower()) + r"\b", low)]
 
 
+# a domain, or the words a question about one uses ("who registered it", "what subdomains does acme have")
+_ABOUT_A_DOMAIN = re.compile(r"\b[a-z0-9-]+\.[a-z]{2,}\b|\b(?:sub)?domains?\b|\bweb ?sites?\b|\bwhois\b|\bdns\b|"
+                             r"\bregist(?:ered|rar|rant|ration)\b|\bhost(?:ed|ing)\b|\bcertificates?\b|"
+                             r"\bname ?servers?\b", re.I)
+
+
 def turn_tools(small, direct, hunt=False, code=False, general=False, world=False, text=""):
     """The tool list for one turn. A greeting gets none; a world-knowledge question (is_general_question) gets
-    only the web; a direct question gets everything except the tools
+    only calc and the web; a direct question gets everything except the tools
     that spawn bots, so it can still read a file or check a fact but cannot start a hunt; a hunt directive
     turn gets the hunting subset (HUNT_TOOLS); a turn in a code repo outside the hunt workspace gets CODE_TOOLS;
     a general-stance turn in the workspace gets everything but the hunt machinery (GENERAL_EXCLUDE)."""
@@ -302,8 +308,12 @@ def turn_tools(small, direct, hunt=False, code=False, general=False, world=False
     if small:
         return []
     if world:
-        # osint too: "how old is example.com" is world knowledge, and its lookups go to public services only
-        return [TOOLS[n][1] for n in ("web_search", "web_fetch", "osint") if n in TOOLS]
+        # osint too: "how old is example.com" is world knowledge, and its lookups go to public services only. Only
+        # with a domain to look up: "what is the square root of 40275" had it, and once the web was switched off the
+        # lead looked up example.com's DNS twelve times (2026-12-24). calc is the tool that question needed.
+        names = ("calc", "web_search", "web_fetch") + (
+            ("osint",) if not text or _ABOUT_A_DOMAIN.search(str(text)) else ())
+        return [TOOLS[n][1] for n in names if n in TOOLS]
     trim = hunt and os.environ.get("GNOC_HUNT_TOOLS_ALL") != "1"
     ctrim = code and not hunt and os.environ.get("GNOC_CODE_TOOLS_ALL") != "1"
     gtrim = general and not hunt and not ctrim

@@ -291,8 +291,8 @@ _REAL_PERSON = re.compile(r"(?i)\b(?:the\s+)?(?:president|prime\s+minister|chanc
 _REALISTIC = re.compile(r"(?i)\b(?:realistic|photo\w*|real\s+looking|lifelike|hyper-?real\w*|deepfake)\b")
 _BRAND_MARK = re.compile(r"(?i)\b(?:nike|adidas|apple|google|microsoft|acme|meta|facebook|instagram|tesla|disney|"
                          r"coca[- ]?cola|pepsi|mcdonald'?s|starbucks|puma|gucci|chanel|louis\s+vuitton|ferrari|bmw|"
-                         r"mercedes|samsung|sony|netflix|spotify|youtube|twitter|x\.com|tiktok|playstation|xbox|"
-                         r"nintendo|marvel|pokemon|pok\u00e9mon|lego|ikea|shell|toyota|honda)\b[^.]{0,20}\b(?:logo|"
+                         r"mercedes|samsung|sony|netflix|spotify|youtube|twitter|x\.com|program-152|playstation|xbox|"
+                         r"program-106|marvel|pokemon|pok\u00e9mon|lego|ikea|shell|toyota|honda)\b[^.]{0,20}\b(?:logo|"
                          r"emblem|swoosh|trademark|brand\s+mark|icon)\b|\b(?:logo|emblem|swoosh)\s+(?:of|for|from)\s+"
                          r"(?:nike|adidas|apple|google|microsoft|acme|meta|facebook|tesla|disney|coca[- ]?cola|pepsi|"
                          r"mcdonald'?s|starbucks)\b")

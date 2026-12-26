@@ -76,7 +76,7 @@ class OwnSiteIsNotAProgram(unittest.TestCase):
 
     def test_a_real_program_is_untouched(self):
         from gnoc_tools.hunt import _own_site_note
-        self.assertIsNone(_own_site_note("program-22"))
+        self.assertIsNone(_own_site_note("program-30"))
         self.assertIsNone(_own_site_note("example.com"))
 
 

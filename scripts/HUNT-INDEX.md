@@ -54,7 +54,7 @@ hq stats                   # dashboard: docs per role, top programs, request sta
 hq search graphql introspection    # FTS across every note/verdict/report/capture
 hq host portal.2k.com      # which docs mention a host, and for which program
 hq hosts thredup           # distinct hosts seen, by frequency
-hq target program-22  # every doc for a program, newest first
+hq target program-30  # every doc for a program, newest first
 hq req /login              # captured request/response records (method,status,url)
 hq reqhost api.acme.com    # hosts we hit + status codes + how many programs
 hq urls /graphql           # distinct URLs matching

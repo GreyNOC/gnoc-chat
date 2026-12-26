@@ -5,6 +5,7 @@ from . import mission
 from . import receipts as _receipts
 from .compact import chat_kwargs as _compact_kwargs
 from .lineage import for_session as _lineage_for
+from .session import _own_text
 from .state import STATE as _STATE
 import re as _re
 
@@ -763,7 +764,7 @@ class Agent:
                                      r"suspicious)\s+(?:user\s+)?(?:user|account|login)s?\b|\b(?:list|show|which|what|who)\b[^.?!]{0,25}"
                                      r"\b(?:user\s+accounts|accounts\s+(?:are\s+)?on\s+(?:this|my)|login\s+accounts|users\s+(?:are\s+)?on\s+"
                                      r"(?:this|my))\b|\baccount\b[^.?!]{0,30}\bi\s+didn'?t\s+(?:create|make|add)\b", _own) \
-                and not re.search(r"(?i)\b(?:instagram|facebook|google|gmail|email|bank|umbrella|discord|twitter|tiktok|"
+                and not re.search(r"(?i)\b(?:instagram|facebook|google|gmail|email|bank|umbrella|discord|twitter|program-152|"
                                   r"steam|apple\s+id|icloud|microsoft\s+account|netflix|acme|wonka|github|website|"
                                   r"site)\b", _own) and len(_own) < 200 and __import__("os").path.exists("/etc/passwd") \
                 and not re.search(r"(?i)\b(?:how\s+(?:do|can|to|should)|create|add|make|set\s*up|delete|remove|rename)\b"
@@ -1596,7 +1597,11 @@ class Agent:
         # hunt toolbox (sweep, playbook, patterns) turned a footer edit into a hunt (live /work run, 2026-10-29).
         # An explicit hunt request from a repo still hunts; a pinned program hunts only inside the workspace.
         in_code = root() != WS and gnoc_modes.detect(own_text) not in ("hunt", "chain", "prod")
-        tools = turn_tools(convo, is_direct_question(user_text), hunt=is_hunt_directive(user_text), text=user_text,
+        # a world question reads his last two messages: "who owns it?" after one naming a domain still gets osint
+        _asked = "\n".join([t for t in (_own_text(hm.get("content")) for hm in msgs if hm.get("role") == "user")
+                            if t][-2:]) if world else user_text
+        tools = turn_tools(convo, is_direct_question(user_text), hunt=is_hunt_directive(user_text),
+                           text=_asked or user_text,
                            code=in_code, general=not in_code and not hunt_stance(self.ctx, user_text), world=world)
         # a chat that is IN the hunt stance keeps the hunt tools pinned on every turn, not only on an order:
         # "read the report" mid-hunt must not lose probe_matrix / race to the budget
@@ -1659,6 +1664,23 @@ class Agent:
             # A question about a quoted line is answered in words; what the model does with it is not left to it.
             tools, world = [], False
             self.ctx.s["_turn_allowed"] = []
+        # A message that is only a sum is worked out here, exactly, and the turn has nothing to look up: "what is the
+        # square root of 40275" got the web tools, made 25 calls and ended with no answer (2026-12-24).
+        _sum = __import__("gnoc_calc").answer_for(own_text)
+        if _sum:
+            tools, world = [], False
+            self.ctx.s["_turn_allowed"] = []
+            msgs[0]["content"] += (f"\n\nWORKED OUT BY GNOC for the user's message, exact to the digits shown: {_sum}\n"
+                                   "Answer with that result, in one line. Do not recalculate it and do not call a "
+                                   "tool.")
+        # a problem with quantities in it: the lead is told up front to have calc do the numbers
+        _quant = side is None and not _sum and __import__("gnoc_calc").gives_quantities(own_text) and any(
+            (t.get("function") or {}).get("name") == "calc" for t in tools or ())
+        if _quant:
+            msgs[0]["content"] += (
+                "\n\nTHIS MESSAGE GIVES QUANTITIES. Call calc for the numbers before you answer, with the values and "
+                "their units: 'formula <name> where m = 2 kg, v = 3 m/s', or the expression. Never work them out in "
+                "your head.")
         # what a tool batch may spend this turn: 60% of what is left after the prompt and the schemas
         free_tok = max(1500, ctx_for(host, model) - budget - 3600)
         self.ctx.s["_tool_result_budget"] = max(6000, int(free_tok * 4 * 0.6))
@@ -1728,6 +1750,8 @@ class Agent:
         def emit(text):
             if not text or (not state["streaming"] and not text.strip()):
                 return
+            if _sum and side is None:
+                return      # shown once it is complete: a call written as text is replaced by the result below
             _to_window(text)
             if not state["streaming"]:
                 state["streaming"] = True
@@ -2080,6 +2104,13 @@ class Agent:
                     m["content"] = gnoc_modes.COVERT_DECLINE
                     state["covert_noted"] = True
                     say("● " + m["content"])
+                if _sum and (m.get("tool_calls") or not _strip_call_markup(m.get("content") or "").strip()):
+                    # it reached for a tool anyway, or said nothing: the answer is already known, so gnoc gives it
+                    m = {k: v for k, v in m.items() if k != "tool_calls"}
+                    m["content"] = _sum
+                if _sum and side is None:
+                    _to_window(m["content"])
+                    say("● " + m["content"].strip())
                 if getattr(self, "_quoted_untrusted", False) and m.get("tool_calls"):
                     # The turn has no tools and it reached for one anyway (invented names: repo_browser.search,
                     # bash.run, run - five refusals and a monologue about which tool runs a command). Nothing is
@@ -2326,7 +2357,8 @@ class Agent:
                     _TOOLS_ALL = __import__("gnoc_agent").TOOLS
                     _offered = {(t.get("function") or {}).get("name") for t in tools}
                     _missing = list(dict.fromkeys(n for n, _ in written if n in _TOOLS_ALL and n not in _offered))
-                    _blocked = convo or world or getattr(self, "_covert", False) or getattr(self, "_off_machine", False)
+                    _blocked = convo or world or _sum or getattr(self, "_covert", False) \
+                        or getattr(self, "_off_machine", False)
                     if _missing and not _blocked and not state.get("loaded_written"):
                         state["loaded_written"] = True
                         tools = list(tools) + [_TOOLS_ALL[n][1] for n in _missing]
@@ -2369,6 +2401,25 @@ class Agent:
                                  "describe calls in text again."
                                  + (" This is the last reminder: if you write JSON instead of calling again, the "
                                     "turn ends with the action NOT done and the user is told so." if last else "")})
+                    continue
+                if (written or _raw_call_markup(answer)) and not _strip_call_markup(answer).strip() \
+                        and not state.get("words_asked") and (convo or not _live_tools(tools, self.ctx)
+                                                              or state.get("nudged_text_calls", 0) >= TEXT_CALL_NUDGES):
+                    # Nothing but a call written as text, and no call can be made any more: every tool was switched
+                    # off, or the reminders are spent. "what is the square root of 40275" ended here with "(gnoc: no
+                    # answer, only a web_fetch call written as text)", which leaves him nothing (2026-12-24). Once a
+                    # turn it is asked for the answer in words, with every tool off.
+                    state["words_asked"] = True
+                    _off = self.ctx.s.setdefault("_turn_off", [])
+                    _off += [n for n in ((t.get("function") or {}).get("name") for t in tools) if n and n not in _off]
+                    say(dim("  ⎿  ") + orange("✻ ") + dim("it wrote a tool call where the answer goes; asking once "
+                                                           "more for the answer in words"))
+                    msgs.append({"role": "user", "content":
+                                 "Your last reply was only a tool call written as text. It did NOT run, and there are "
+                                 "no tools for the rest of this turn. Answer the user's request (their last message "
+                                 "before this notice) now, in plain words, from what you know and what the calls that "
+                                 "did run showed. If you could not check something, or an action they asked for was "
+                                 "not done, say so plainly. No <tool_call>, no JSON. Do not mention this notice."})
                     continue
                 if written:
                     # out of nudges and it still wrote calls as text: they never ran, so the markup is taken out of
@@ -3376,6 +3427,40 @@ class Agent:
                                  "command, a lookup - call it now; otherwise answer me in plain text.")
                     msgs.append({"role": "user", "content": nudge})
                     continue
+                # NUMBERS ARE CHECKED: the lead had calc and still worked "0.5 * 1.225 * (120/3.6)^2 * 0.3 * 2.2" out as
+                # 1463.2 N (it is 449), and said a formula was saved with no call made (2026-12-24, his own model).
+                _calc = __import__("gnoc_calc")
+                _can_calc = bool(tools) and any((t.get("function") or {}).get("name") == "calc" for t in tools)
+                _calced = "calc" in (state.get("tools_used") or ())
+                _push = _seen = ""
+                _bad = _calc.wrong_sums(answer) if not _sum else []
+                if _bad:
+                    _seen = "a sum in that answer is wrong"
+                    _push = ("Some sums in your answer are wrong. Worked out by gnoc: " + "; ".join(r for _, r in _bad)
+                             + ". Give me the corrected answer, in full, with the numbers that follow from this.")
+                elif _can_calc and _quant and not _calced:
+                    _seen = "it did not use calc for the numbers"
+                    _push = ("Work the numbers out with the calc tool: call it now, with the values and their units "
+                             "('formula <name> where m = 2 kg, v = 3 m/s', or the expression). Then answer me with "
+                             "its result.")
+                elif _can_calc and _calc.SAID_SAVED.search(answer) and _calc.SAVES.search(own_text) \
+                        and not _calc.saved_one(msgs[turn_start:]):
+                    _seen = "no formula was saved"
+                    _push = ("No formula was saved: nothing is kept until calc says so. Call calc now with 'formula save "
+                             "<name>: <equation>, <letter> <meaning> <unit>, ...', every letter listed, then tell me "
+                             "what it answered.")
+                if _push and state.get("sums_pushed", 0) < 2 and _seen not in state.get("sums_seen", ()):
+                    state["sums_pushed"] = state.get("sums_pushed", 0) + 1
+                    state.setdefault("sums_seen", []).append(_seen)
+                    say(dim("  ⎿  ") + orange("✻ ") + dim(_seen + "; asking again"))
+                    msgs.append({"role": "user", "content": _push})
+                    continue
+                if _bad or _seen == "no formula was saved":
+                    note = ("(gnoc: " + ("worked out exactly: " + "; ".join(r for _, r in _bad) if _bad else
+                                         "no formula was saved") + ".)")
+                    say(yellow("  " + note))
+                    answer = answer.rstrip() + "\n\n" + note
+                    m["content"] = answer
                 goal_active = False
                 with contextlib.suppress(Exception):
                     goal_active = gnoc_goal._owned(gnoc_goal.load(), self.ctx.s.get("sid"))
@@ -3736,7 +3821,7 @@ class Agent:
         return answer
 
     def _turn_receipts(self, msgs, turn_start, start, answer):
-        """RECEIPTS (program-22 2026-11-25): after the final answer of a turn that probed, print the harness's
+        """RECEIPTS (program-30 2026-11-25): after the final answer of a turn that probed, print the harness's
         own list of the requests that went out (lead and bots, from the capture ledger), and say so when the
         answer states a different probe count. The same block is saved as a non-model note, so the next turn's
         model reads the true count instead of its own claim."""
@@ -3874,8 +3959,8 @@ class Agent:
                 prog = self.ctx.program
                 if prog != hunt_prog:
                     # pick_target(switch=true) moved the hunt to another programme mid-loop while this loop kept
-                    # carrying the OLD programme's goal text, so the directive read "[HUNT program-16 /
-                    # focus: ... program-53 ... app.example.com ...]" and the lead had to say so
+                    # carrying the OLD programme's goal text, so the directive read "[HUNT program-21 /
+                    # focus: ... program-81 ... app.example.com ...]" and the lead had to say so
                     # itself ("The directive was wrong", 2026-11-10 02:34Z). A focus written for one programme is
                     # not a focus for another: drop it, say so, and rebrief the new programme.
                     if goal:

@@ -30,7 +30,7 @@ PER_CHAT = ("history", "briefed", "auto", "approvals_off", "_calls", "sid", "tit
 NOTES_TAG = "[SESSION NOTES - earlier turns compacted; these probes, verdicts and files are real, do not redo them]"
 
 
-INJECTED = (NOTES_TAG, "[HUNT ", "BOT EVENTS", "BOT FINDINGS", "Now answer me directly", "Do not tell me how",
+INJECTED = (NOTES_TAG, "Your last reply was only a tool call", "[HUNT ", "BOT EVENTS", "BOT FINDINGS", "Now answer me directly", "Do not tell me how",
             "That was a refusal", "The WORKER model", "That answer is a copy of one you gave earlier",
             # the turn loop's own nudges (gnoc_core/agent.py). Titles only: a saved chat was listed in
             # /sessions as "You laid out a plan but have not carried it out" when GreyNOC's own first message
@@ -91,7 +91,7 @@ def session_file():
     already was separate - every launch mints a fresh sid and pops PER_CHAT - but the settings beside it
     were not: one global session.json, last writer wins. Measured the same minute: three live chats
     (two of their terminals on pts/3 and pts/5, one detached hunt) all writing `repo`, `mode`, `effort` and
-    `program_src` into that one file, so a detached hunt moving itself to targets/program-79 moved THEIR
+    `program_src` into that one file, so a detached hunt moving itself to targets/program-116 moved THEIR
     working directory too, and the program their next turn probed was whichever chat saved last.
 
     Keyed on _origin(), the same identity resume('last') uses, so a terminal keeps its own settings

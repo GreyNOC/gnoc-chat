@@ -71,9 +71,12 @@ jobs:
         run: |
           python -m pip install --require-hashes -r requirements.txt
           python -m pip install "$(grep '^pytest==' ci/requirements-dev.txt)"
+          python -m pip install --only-binary=:all: -r ci/requirements-lab.txt
       - name: Test suite
         working-directory: scripts
         shell: bash
+        env:
+          PYTHONUTF8: "1"   # the launcher sets it on Windows, so the suite reads text the way the product does
         # A fresh HOME, so no test can read or write a real ~/.config/gnoc, and no machine state leaks in.
         run: |
           export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"

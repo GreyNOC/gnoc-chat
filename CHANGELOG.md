@@ -5,6 +5,44 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Simple sums are answered
+
+- **"what is the square root of 40275" gets an answer.** It was treated as something to look up, with web tools
+  only: the chat made 25 calls, looked up a domain nobody named, and ended with no answer. gnoc now works out a
+  message that is only a sum itself, exactly, and the model just says it.
+- **A `calc` tool for maths and physics**, offline. It keeps track of units (5 kg * 9.81 m/s^2 is 49.05 N, and adding
+  kilograms to metres is refused), converts between them, knows the physical constants, solves equations and linear
+  systems, and does integrals, derivatives at a point, sums, statistics, vectors and matrices.
+- A unit conversion, an equation, an integral or a derivative asked on its own is worked out by gnoc too.
+- **Formulas.** `calc` gives derivatives and integrals as formulas, and rearranges an equation for any letter. It has
+  116 named formulas (mechanics, electricity, heat, waves, chemistry, geometry, finance, computing): name one, give the
+  values you have, and it works out the missing one and refuses a value in the wrong unit.
+- **Sums in an answer are checked.** A sum the model writes out with the wrong result is worked out again and sent back
+  to be corrected, a problem with quantities in it goes through `calc`, and "saved" is only said of a saved formula.
+- **Your own formulas.** Ask the chat to save one and it is kept on this computer, after its units are checked.
+- A general question is offered domain lookups only when a domain is part of it.
+- When all that comes back is a tool call written as text and no tool can run any more, the chat asks once more
+  for the answer in words instead of ending there.
+
+- **Second-leg scope works on Windows.** A leg file was always refused there as "writable by group or other",
+  because Windows has no such permission bits.
+- **On Windows, a file on another drive opens.** `read_file` on a protected program, a code review and any long
+  result failed with "path is on mount 'C:', start on mount 'D:'" when gnoc's workspace was on a different drive.
+- **The reverse-engineering lab is tested on every change.** Its optional packages are installed in CI; without
+  them those tests now skip instead of failing.
+- Updated: curl_cffi 0.17.1, idna 3.22, urllib3 2.8.1, wcwidth 0.9.6.
+
+### Qwen4 fine-tunes load, setup prefers gnoc's engine over an Ollama, and a failed load says why (engine 1.6.1)
+
+- **Models that leave out their engram table load.** Qwen4-35B-A3B fine-tunes are published without an 11-22 GB
+  table they all share, and llama.cpp exits without it. The engine now downloads the matching table with the model
+  and passes it (`--ple`). A model already on disk is offered a repair that fetches only the table:
+  `gnoc engine repair <model>`.
+- **A failed load says why.** The message repeated "failed to load model" three times and cut off the line with the
+  reason.
+- **First-run setup uses gnoc's engine when an Ollama is running**, after one question, and brings Ollama's models
+  over without a second copy. A no keeps Ollama, and so does an address set with `GNOC_LOCAL_OLLAMA`.
+
 ### A full QA/QC before release: scope and approval gates tightened
 
 - **A help word is no longer a free pass.** `gnoc endpoint add <url> help`, `gnoc endpoint revoke <h> help` and
