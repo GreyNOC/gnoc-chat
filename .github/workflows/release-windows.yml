@@ -86,5 +86,8 @@ jobs:
           # gnoc-chat-<v>-windows.zip is also the name of a signed package (manifest.json holds its hash): this build's
           # copy must never replace it. Only the installer and the portable program are attached here.
           rm -f dist/gnoc-chat-*-windows.zip
-          sed -i '/-windows\.zip$/d' dist/SHA256SUMS-windows.txt
+          # Windows writes the list with CRLF endings: strip them first, or `$` never matches and the zip's line stays
+          # (it did in v2026.12.19.4 and v2026.12.24.1). Then check the list against the files, before any upload.
+          sed -i -e 's/\r$//' -e '/-windows\.zip$/d' dist/SHA256SUMS-windows.txt
+          (cd dist && sha256sum --check --strict SHA256SUMS-windows.txt)
           gh release upload "$TAG" -R "$REPO" --clobber dist/*
