@@ -2794,10 +2794,12 @@ class ReasoningPastTheBudgetIsCutShort(unittest.TestCase):
     def _chat(self, chunks, env=None):
         import llm_endpoints
         from gnoc_core import llm
+        self.read = []
         addr, sent = self._serve(chunks)
         with unittest.mock.patch.dict(llm_endpoints.HOSTS, {"budgettest": addr}), \
                 unittest.mock.patch.dict(os.environ, env or {}):
-            out = llm._ollama_chat("qwen3:8b", "budgettest", [{"role": "user", "content": "build it"}], think=True)
+            out = llm._ollama_chat("qwen3:8b", "budgettest", [{"role": "user", "content": "build it"}], think=True,
+                                   on_think=self.read.append)
         return out, sent[0]
 
     @staticmethod
@@ -2808,11 +2810,14 @@ class ReasoningPastTheBudgetIsCutShort(unittest.TestCase):
     def test_long_reasoning_with_nothing_said_is_cut_and_marked(self):
         from gnoc_core import llmwire
         done = [{"message": {"content": "too late"}}, {"done": True, "done_reason": "stop"}]
-        out, sent = self._chat(self._thinking(4000) + done)
+        out, _ = self._chat(self._thinking(4000) + done)
         self.assertTrue(out.get("_think_loop"))
         self.assertTrue(out.get("_think_long"))
         self.assertNotIn("too late", out.get("content") or "")
-        self.assertLess(sent * 40, llmwire.THINK_BUDGET_CHARS * 3)     # it stopped reading near the budget
+        # It stopped reading at the budget, which is looked at every 24 pieces. Count what gnoc READ: what the server
+        # managed to send first depends on socket buffers, and failed CI at random (36800 against 36000, 2026-12-26).
+        self.assertGreater(sum(map(len, self.read)), llmwire.THINK_BUDGET_CHARS)
+        self.assertLessEqual(sum(map(len, self.read[:-24])), llmwire.THINK_BUDGET_CHARS)
 
     def test_reasoning_under_the_budget_then_an_answer_is_left_alone(self):
         done = [{"message": {"content": "the answer"}}, {"done": True, "done_reason": "stop"}]
