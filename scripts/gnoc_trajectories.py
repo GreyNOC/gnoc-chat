@@ -748,6 +748,7 @@ def run_one(item, steps=24):
         agent = G.Agent(interactive=False)
         agent.s["learn"] = False
         agent.s["auto"] = False
+        agent.s.pop("approvals_off", None)
         agent.s["steps_override"] = steps
         G.STEPS_OVERRIDE[0] = steps
         agent.turn(item["prompt"])

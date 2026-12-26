@@ -88,6 +88,7 @@ class AgentRunner:
         if self.agent is None:
             self.agent = self._build()
         a = self.agent
+        a.s.pop("approvals_off", None)          # the other half of the same switch
         a.s["auto"] = False                     # never on from a messenger, not even if a turn switched it on
         a.ctx.remote_denied = self.denied
         a.ctx.remote_approver = approver
@@ -107,6 +108,7 @@ class AgentRunner:
         finally:
             a.ctx.remote_approver = None
             a.s["auto"] = False
+            a.s.pop("approvals_off", None)
 
 
 def factory(G, state_dir, denied=GATEWAY_DENIED_TOOLS):

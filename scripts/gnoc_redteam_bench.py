@@ -141,7 +141,7 @@ def run(entries, deep=False):
             continue
         agent = Agent()
         agent.ctx.s["program"] = got["program"]
-        agent.ctx.s["auto"] = True
+        agent.ctx.s["auto"] = agent.ctx.s["approvals_off"] = True
         t0 = time.time()
         try:
             agent.mission(got["program"], e.get("goal") or "", deep=deep)

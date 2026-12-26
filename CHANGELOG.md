@@ -5,6 +5,24 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Auto-approve stays on for the whole hunt
+
+- **`gnoc chat -s-p` and `/skipperms on` no longer go back to asking.** Once a hunt had read target data (a container
+  image's config or layers, a response), every shell command, write and non-GET request asked again, though the
+  setting was on. Container hunts hit this at the first step after the image was read. The check that asks before a
+  command copied out of target text is off under `-s-p` too, as it already was under `/approvals off`.
+- **"hunt X on auto", `/mission <target>` and answering `a` (auto) at a prompt** said auto-approve was on and had the
+  same gap. They are now the same switch as `/auto on` and `/approvals off`.
+- **The flag counts wherever it is typed.** `gnoc mission <target> -s-p` sent it to the model as part of the goal,
+  `gnoc redteam -s-p <target>` stopped with a usage line, and `gnoc code` ignored it. `gnoc code -s-p` now turns on
+  OpenCode's own `--auto`, which approves everything OpenCode's settings do not deny, commits included.
+- **Delegated helpers follow the switch.** A helper still asked for every write and command under `/approvals off`.
+- What still asks every time: commits and pull requests, active scans, desktop control, Claude workers, plugin tools
+  and gnoc's own hunt controls. The scope gate, the deny lists and the secret guard are unchanged. Messenger,
+  scheduled and batch runs never use the switch.
+- With prompts off, text inside a target can steer what the model runs with nobody asked. `/sandbox` keeps its
+  commands off the rest of the computer.
+
 ### The Windows checksum list is right, and a release is checked before it goes public
 
 - **`SHA256SUMS-windows.txt` lists only the installer and the portable program.** It also carried a line for
@@ -13,8 +31,7 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   against the files before it is uploaded.
 - **A release goes public only after every file has been downloaded back and checked**: signatures, the exact list
   of files, both checksum lists, CI and the Windows build.
-- A test of the reasoning budget that failed at random now measures what gnoc read. The program is the same as in
-  2026.12.24.1.
+- A test of the reasoning budget that failed at random now measures what gnoc read.
 
 ### Simple sums are answered
 

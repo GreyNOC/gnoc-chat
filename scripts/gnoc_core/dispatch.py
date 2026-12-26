@@ -851,7 +851,7 @@ def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
                     grant_desktop(ctx, (args.get("target") or "local").strip(), args.get("reason"))
                 ans = "y"
         if ans == "a":
-            ctx.s["auto"] = True
+            ctx.s["auto"] = ctx.s["approvals_off"] = True   # "auto for this session", as /auto on: no second question
         elif ans != "y":
             run = copies_untrusted(ctx, name, args)
             if run:   # say why, or the model retries the same planted command in another shape

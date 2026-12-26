@@ -291,12 +291,14 @@ def _approval_required(name, args, ctx):
         return True  # stop / resume / pivot / lock / fleet: the whole hunt machinery, asked every time
     if name in ("bash", "bg") and gnoc_defend.scans_remote(args.get("command", "") or args.get("text", "") or ""):
         return True  # the same rule for a scan started in the background (QAQC 2026-11-19: bg skipped it)
-    # /approvals off (s["approvals_off"], also set by /auto on and /redteam: the operator's explicit "no prompts
-    # for this session") covers the two walls below too: a tainted turn and a verbatim copy of response text.
-    # -s-p / /skipperms alone (SKIP_PERMS) does NOT: it is a launch flag and leaves those two guards standing.
+    # The operator's explicit "no prompts" covers the two walls below too: a tainted turn and a verbatim copy of
+    # response text. That is /approvals off (s["approvals_off"], also set by /auto on, /redteam, /mission <target>,
+    # "hunt X on auto" and an [a]uto answer) and -s-p / /skipperms (SKIP_PERMS). Until 2026-12-26 -s-p left both
+    # walls standing, so a container hunt launched with it asked for every step once it had read the image.
     # Always-ask rules above (scan, desktop request, gnoc controls, scans_remote, _DRIVES_A_MACHINE) and
     # commits/pushes/cloud spend/live-repo writes/plugins below still ask either way.
-    _approvals_off = isinstance(getattr(ctx, "s", None), dict) and bool(ctx.s.get("approvals_off"))
+    _approvals_off = bool(SKIP_PERMS[0]) or (
+        isinstance(getattr(ctx, "s", None), dict) and bool(ctx.s.get("approvals_off")))
     if not _approvals_off and ctx.s.get("_tainted") and name in ACTING_TOOLS and not _scoped_read(name, args, ctx) \
             and not (name == "bash" and _bash_readonly(
             args.get("command", ""))) and not (name == "git" and _git_reads(args)) \

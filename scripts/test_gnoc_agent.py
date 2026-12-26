@@ -2141,10 +2141,12 @@ class CodeAndOps(unittest.TestCase):
         G.t_tasks(self.ctx, "done", id="t2")
         self.assertEqual(G.t_tasks(self.ctx, "list"), "T1 [open] Invoice Acme for October  due 2026-10-31  #billing")
 
-    def test_taint_forces_approval_even_under_skip_perms(self):
+    def test_taint_forces_approval_until_the_operator_switches_prompts_off(self):
         G.SKIP_PERMS[0] = True
         self.assertFalse(G._needs_approval("bash", {"command": "rm x"}, self.ctx))
         G.taint(self.ctx, "email")
+        self.assertFalse(G._needs_approval("bash", {"command": "rm x"}, self.ctx))    # -s-p means no prompts (2026-12-26)
+        G.SKIP_PERMS[0] = False
         self.assertTrue(G._needs_approval("bash", {"command": "rm x"}, self.ctx))
         self.assertTrue(G._needs_approval("http_request", {"url": "u"}, self.ctx))
         self.assertFalse(G._needs_approval("bash", {"command": "ls"}, self.ctx))      # read-only stays free
@@ -8741,21 +8743,23 @@ class CdAndSedAreReadOnly(unittest.TestCase):
         for cmd in self.STILL_ASK:
             self.assertFalse(G._bash_readonly(cmd), f"cd laundered a write: {cmd}")
 
-    def test_the_taint_gate_still_honours_skip_perms_for_reads(self):
+    def test_the_taint_gate_lets_reads_through_and_skip_perms_lifts_it(self):
         class Ctx:
             def __init__(self, tainted):
                 self.s = {"_tainted": tainted}
                 self.auto = False
         saved = G.SKIP_PERMS[0]
-        G.SKIP_PERMS[0] = True
+        G.SKIP_PERMS[0] = False
         try:
             read = {"command": self.REPORTED[0]}
             self.assertFalse(G._needs_approval("bash", read, Ctx(["web"])),
-                             "a tainted turn must still let a READ through under -s-p")
+                             "a tainted turn must still let a READ through")
             self.assertTrue(G._needs_approval("bash", {"command": "rm -rf /tmp/x"}, Ctx(["web"])),
                             "a tainted turn must still gate a write")
             self.assertTrue(G._needs_approval("bash", {"command": "sed -i 's/a/b/' f"}, Ctx(["web"])),
                             "a tainted turn must still gate sed -i")
+            G.SKIP_PERMS[0] = True   # the operator's "no prompts" covers the taint gate too (2026-12-26)
+            self.assertFalse(G._needs_approval("bash", {"command": "rm -rf /tmp/x"}, Ctx(["web"])))
         finally:
             G.SKIP_PERMS[0] = saved
 

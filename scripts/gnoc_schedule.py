@@ -999,6 +999,7 @@ def _run_locked(rec, *, G=None, env=None, notify=None, send=None, now=None):
                     agent.s["program"] = snap["scope"]["program"]
                 agent.s["effort"], agent.s["steps_override"] = G.EFFORT[0], G.STEPS_OVERRIDE[0]
                 agent.s["auto"] = False
+                agent.s.pop("approvals_off", None)
                 # no lesson writing: the reflection runs on a thread AFTER the turn, outside both caps, and would write
                 # the user's lesson book from a transcript nobody read (measured: model calls after the run returned)
                 agent.s["learn"] = False
