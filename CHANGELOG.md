@@ -5,6 +5,17 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### The Windows checksum list is right, and a release is checked before it goes public
+
+- **`SHA256SUMS-windows.txt` lists only the installer and the portable program.** It also carried a line for
+  `gnoc-chat-<version>-windows.zip` with the checksum of a different build, so checking a good download of that zip
+  against it failed. The zip's checksum is in `SHA256SUMS.txt`, which was always right. The list is now checked
+  against the files before it is uploaded.
+- **A release goes public only after every file has been downloaded back and checked**: signatures, the exact list
+  of files, both checksum lists, CI and the Windows build.
+- A test of the reasoning budget that failed at random now measures what gnoc read. The program is the same as in
+  2026.12.24.1.
+
 ### Simple sums are answered
 
 - **"what is the square root of 40275" gets an answer.** It was treated as something to look up, with web tools
