@@ -209,7 +209,9 @@ def _log_error(e):
     path = os.path.join(STATE.agent_dir, "last-error.txt")
     try:
         os.makedirs(STATE.agent_dir, exist_ok=True)
-        with open(path, "w") as f:
+        # utf-8 by name: the source lines in a traceback hold the chat's own marks, and Windows' default cannot write
+        # them, so logging one error raised another and that one ended the turn (Windows CI, 2026-12-27)
+        with open(path, "w", encoding="utf-8", errors="replace") as f:
             f.write(f"{_now().isoformat()}\n" + "".join(traceback.format_exception(type(e), e, e.__traceback__)))
         return _rel_home(path)
     except OSError:

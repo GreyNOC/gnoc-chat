@@ -105,6 +105,19 @@ def builtin_command_names(legacy=()):
     return _BUILTIN_CMDS[0] | set(legacy or ())
 
 
+def _think_words():
+    """How long one step may think at the effort set now, as the model server is told it."""
+    from . import llmwire
+    try:
+        ctx_for, resolve = bind("ctx_for", "resolve")
+        model, host = resolve("lead", quiet=True)[:2]
+        ctx = ctx_for(host, model)
+    except Exception:  # noqa: BLE001 - the window only lowers it on a small model
+        ctx = 0
+    n = llmwire._think_budget(ctx) // 4
+    return f"{n / 1000:.0f}k tokens" if n >= 1000 else f"{n} tokens"
+
+
 def _local_stamp(iso):
     """A saved chat's time on the user's clock. They are stored in UTC and were shown as stored, so a chat from a
     minute ago read 14:06 at 09:06 in New York (drive 2026-12-10, turn 549)."""
@@ -1083,7 +1096,8 @@ def handle_slash(agent, line, legacy):
         e = effort()
         from .terms import hang as _hang   # the status line wrapped at column 0 at 160 columns (drive 2026-12-10)
         say(_hang(green("● ") + white("reasoning ") + yellow({"medium": "med"}.get(EFFORT[0], EFFORT[0])) + dim(
-            f"  ·  model thinking {e['think']}  ·  {steps_label(e)} steps a turn  ·  up to {e['fanout']} parallel bot(s)"
+            f"  ·  thinks up to {_think_words()} a step  ·  {steps_label(e)} steps a turn  ·  up to {e['fanout']} parallel "
+            "bot(s)"
             + ("  ·  both GPUs on every message" if e["deep"] else "")
             + ("  ·  the lead fans big work out to bots on both GPUs" if EFFORT[0] == "ultra" else "")), indent=2))
     elif cmd == "effort":
@@ -1117,12 +1131,11 @@ def handle_slash(agent, line, legacy):
         e = effort()
         from .terms import hang as _hang
         say(_hang(green("● ") + white("effort ") + yellow(EFFORT[0]) + dim(
-            # A qwen3 lead reasons on every call while the reasoning display is on (_lead_think), whatever the dial
-            # says; qwen_think only reaches the workers and side calls. "qwen thinking off" at low/medium was
-            # false for the lead: the trace showed think=True on its calls (drive 2026-12-10).
-            f"  ·  reasoning {e['think']} (qwen thinking: "
-            + (f"lead on, workers {'on' if e['qwen_think'] else 'off'}" if THINK_UI[0]
-               else ('on' if e['qwen_think'] else 'off')) + ")  ·  "
+            # The lead reasons on every call while the reasoning display is on (_lead_think); the dial decides how
+            # LONG (think_tokens) and whether workers and side calls reason too (qwen_think). It said "qwen thinking
+            # off" at low and medium while the lead's calls went out with think=True (drive 2026-12-10).
+            f"  ·  thinks up to {_think_words()} a step (lead {'on' if THINK_UI[0] else 'off'}, workers "
+            f"{'on' if e['qwen_think'] else 'off'})  ·  "
             f"{steps_label(e)} lead / {e['worker_steps']} worker steps per turn"
             + (f" (preset {EFFORTS[EFFORT[0]]['steps']}, overridden)" if STEPS_OVERRIDE[0] is not None else "")
             + (f"  ·  per-tool loop guard {_turn_call_cap('http_request') or 'off'}"

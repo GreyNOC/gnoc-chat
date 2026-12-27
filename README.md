@@ -834,6 +834,7 @@ differences between two machines are settings like these.
 | `GNOC_DESKTOP_OLLAMA` | another computer's model server (`host:port`); `gnoc setup` saves one for you | unset |
 | `GNOC_MODELS_DIR` | where the engine keeps downloaded models | `~/.local/share/gnoc-chat/models` |
 | `GNOC_ENGINE_ARGS` | extra `llama-server` arguments for every model, for example `-ngl 99` | unset |
+| `GNOC_ENGINE_DISK_CACHE` | MiB of disk for conversations a model has already read, so it picks a chat up without reading it again after it was unloaded; `0` turns it off and deletes them (not on Windows) | a tenth of the free disk, at most 8192 |
 | `GNOC_ENGINE_KEEP_ALIVE` | how long an idle model stays in memory | `5m` (the chat asks for 10 minutes) |
 | `GNOC_ENGINE_MAX_LOADED` | models kept loaded at the same time | `1` |
 | `GNOC_ENGINE_KEY` | a key that callers on other computers must send (`Authorization: Bearer ...`); set it whenever the engine listens on a network address | unset |

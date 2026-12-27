@@ -15,6 +15,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import pytest  # noqa: E402
 import gnoc_gui  # noqa: E402
 
 
@@ -64,6 +65,16 @@ class FakeAgent:
             self.ctx.stream_sink("Final: " + ("ran" if ok else "not run"))
             return "Final: " + ("ran" if ok else "not run")
         return "echo: " + text
+
+
+@pytest.fixture(autouse=True)
+def _jobs_end_with_their_test():
+    """A window job swaps the process's stdout. One still finishing when its test was over put the real console back in
+    the middle of the next test, and Windows' console cannot print the chat's marks (CI, 2026-12-27)."""
+    yield
+    for t in threading.enumerate():
+        if t.name.startswith("gnoc-gui-") and t is not threading.current_thread():
+            t.join(5)
 
 
 def fake_hub():
@@ -626,6 +637,18 @@ class QaRegressions(unittest.TestCase):
         hub.submit("slow")
         self.assertEqual(hub.setup("local"), "busy")
         hub.stop()
+
+    def test_stop_right_after_send_is_not_lost(self):
+        hub = fake_hub()
+        go, arm = threading.Event(), hub._arm
+        hub._arm = lambda: (go.wait(5), arm())   # the job's thread has started and is not in its try block yet
+        hub.submit("slow")
+        self.assertTrue(hub.stop())
+        go.set()
+        self.assertEqual(wait_for(hub, "error", timeout=3)["text"], "stopped")
+        n = len(hub.events)
+        hub.submit("hi")                         # and the next message is a normal one
+        self.assertEqual(wait_for(hub, "answer", start=n)["text"], "echo: hi")
 
     def test_an_unknown_setup_kind_says_so(self):
         hub = fake_hub()

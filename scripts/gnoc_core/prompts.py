@@ -614,7 +614,7 @@ def _settings_line():
     try:
         import gnoc_agent as _ga
         e = _ga.effort()
-        return (f"\n\nYOUR SETTINGS NOW: effort {_ga.EFFORT[0]} (model thinking {e.get('think')}, "
+        return (f"\n\nYOUR SETTINGS NOW: effort {_ga.EFFORT[0]} (up to {e.get('think_tokens')} tokens of thinking a step, "
                 f"{_ga.steps_label(e)} tool steps per turn, up to {e.get('fanout')} parallel bot(s)). The user sets "
                 "this with /effort low|medium|high|max|ultra (and /effort steps <n>): it decides how hard you think "
                 "and how many steps and bots one turn may use, nothing else. Asked about your effort or these "

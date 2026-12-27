@@ -623,19 +623,46 @@ def _names_only(flat):
 
 
 def shell_reads_secret(cmd, cwd=None):
-    """True when the command reads a credential store or dumps the environment. The TEXT is checked, and so is
+    """True when shell_secret_why has a reason."""
+    return bool(shell_secret_why(cmd, cwd))
+
+
+def _why_text(cmd):
+    """Which part of the command SHELL_SECRET matched, in words: "" when it matches nothing."""
+    m = SHELL_SECRET.search(cmd)
+    if not m:
+        return ""
+    got = " ".join(m.group(0).split())
+    if re.match(r"(?:python3?|perl|ruby|node|php)\b", got):
+        end = re.search(r"\.config|\.ssh|credential|environ|%ENV|process\.env|\.env|bb-h", got)
+        return (f"its inline script names '{end.group(0) if end else 'a credential place'}' (a credential place or the "
+                "whole environment). If it only searches source code for that word, use the grep tool or read_file; for "
+                "one setting, name that one variable")
+    if re.search(r"(?:^|[|;&]\s*)(?:env|printenv|set|export|declare|typeset|compgen|ps)\b|/env$", got):
+        return f"'{got[:60]}' prints the whole environment. For one setting use  printenv NAME"
+    return f"it names '{got[:60].strip()}', a place that holds credentials"
+
+
+def shell_secret_why(cmd, cwd=None):
+    """Why this command is refused, or "" when it is not. One sentence covered a credential file, the environment and
+    gnoc code's own API, so a model that was refused could not tell what to change and tried variations of the same
+    command (a customer's report, 2026-12-27). What is refused has not changed.
+
+    A reason when the command reads a credential store or dumps the environment. The TEXT is checked, and so is
     every path the command names after glob/quote/backslash/~ expansion: `cat ~/.config/[b]b-hunt/*.e*`,
     `cat ~/.s*h/id_ed25519` and `xxd ~/.a?s/credentials` named no store literally (QAQC r2)."""
     cmd = str(cmd or "")
-    if SHELL_SECRET.search(cmd) or reaches_gnoc_code(cmd):
-        return True
+    if SHELL_SECRET.search(cmd):
+        return _why_text(cmd)
+    if reaches_gnoc_code(cmd):
+        return "it talks to gnoc code's own API, which answers approvals; nothing a model runs may use it"
     flat = re.sub(r"\\(.)", r"\1", cmd).replace('"', "").replace("'", "")
     # a function, never the path itself, as the replacement: on Windows the home folder is C:\Users\..., and as a
     # replacement string its "\U" is a bad escape that failed every PowerShell command naming $HOME (2026-12-10)
     home = os.path.expanduser("~")
     flat = re.sub(r"\$\{?HOME\}?", lambda _m: home, flat)
     if flat != cmd and SHELL_SECRET.search(flat):
-        return True
+        return _why_text(flat)
     # a names/sizes listing (find/ls/tree/du into head/sort/...) opens no file: walking ~ is not reading ~/.ssh.
     # A credential directory NAMED in it is still refused by the path check below.
     # The WHOLE line is judged, never one segment: "cd ~ && grep -r PRIVATE ." walks ~ through the cd, and a per-segment
@@ -669,7 +696,7 @@ def shell_reads_secret(cmd, cwd=None):
             literal = re.sub(r"[*?]|\[[^\]]*\]", "", pat)
             if len(literal) >= 3 and any(fnmatch.fnmatch(n, pat) for n in _SECRET_BASENAMES) \
                     and not _names_only(flat):
-                return True
+                return f"the pattern '{pat[:60]}' matches credential files; name the files you want instead"
             with contextlib.suppress(Exception):
                 cands = [g for f in fulls for g in glob.glob(f, recursive=False)][:200] or cands
         for c in cands:
@@ -677,12 +704,14 @@ def shell_reads_secret(cmd, cwd=None):
             # walking a folder that HOLDS a secret place reads it (grep -r x ~/.config). The oracle seal lives IN the
             # workspace, and every "grep -r x ." of a fresh install, which has no seal, was refused for it: the seal
             # counts only when it exists. The credential stores always count (2026-12-14).
-            if is_secret_path(rp) or any(rp == d or rp.startswith(d + os.sep)
-                                         or (recursive and (d.startswith(rp.rstrip(os.sep) + os.sep))
-                                             and (d not in STATE_SECRET_FILES or os.path.exists(d)))
-                                         for d in SECRET_DIRS + EXTRA_SECRET_FILES):
-                return True
-    return False
+            places = SECRET_DIRS + EXTRA_SECRET_FILES
+            if is_secret_path(rp) or any(rp == d or rp.startswith(d + os.sep) for d in places):
+                return f"'{word[:80]}' is, or is inside, a place that holds credentials"
+            if recursive and any(d.startswith(rp.rstrip(os.sep) + os.sep)
+                                 and (d not in STATE_SECRET_FILES or os.path.exists(d)) for d in places):
+                return (f"it reads everything under '{word[:80]}', and a credential store is in there; name the "
+                        "subfolder or the files you need")
+    return ""
 
 
 # T1.7 (spec SPEC-0security-alignment-20261109): child processes get the environment MINUS every credential-shaped

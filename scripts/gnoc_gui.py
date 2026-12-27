@@ -189,7 +189,7 @@ class Hub:
             # walking the whole list on every emit made a long session slower with every line of progress.
             while len(self.events) - self._trimmed > 4000:
                 e = self.events[self._trimmed]
-                if e.get("kind") in ("progress", "stream"):
+                if e.get("kind") in ("progress", "stream", "doing"):
                     e["text"] = ""
                 self._trimmed += 1
             self.cond.notify_all()
@@ -248,6 +248,19 @@ class Hub:
             return
         self._last_progress = now
         self.emit("progress", text=_clean(text)[-6000:])
+
+    def _tell(self, over):
+        """Once a second while a job runs: what the model or the tool is doing, in the terminal's own words ("Reading
+        the conversation 43%", "Writing the write_file call"). The window had a clock and "Thinking" for all of it, and
+        a twelve minute turn could not be told from a stuck one (2026-12-27)."""
+        last = ""
+        while not over.wait(1.0):
+            text = ""
+            with contextlib.suppress(Exception):
+                text = self.G.SPIN.status_text() if self.G is not None else ""
+            if text and text != last and not over.is_set():
+                last = text
+                self.emit("doing", text=text)
 
     # ------------------------------------------------------------------ the agent
     def _load(self):
@@ -311,8 +324,12 @@ class Hub:
 
     # ------------------------------------------------------------------ Stop's window
     def _arm(self):
+        """From here on a Stop interrupts this job. One pressed before (right after Send, the thread not yet in its
+        try block) found nothing to interrupt and was lost: the turn ran on. It takes effect here (2026-12-27)."""
         with self._stop_lock:
-            self._armed = True
+            self._armed = not self._stopped
+        if not self._armed:
+            raise KeyboardInterrupt
 
     def _disarm(self):
         """Close Stop's window for this thread, and drop an interrupt that was raised for it but not delivered yet.
@@ -357,6 +374,8 @@ class Hub:
         before = self.agent
         sid = self._sid()
         slash = text.startswith("/")
+        over = threading.Event()
+        threading.Thread(target=self._tell, args=(over,), daemon=True, name="gnoc-gui-doing").start()
         with contextlib.suppress(Exception):   # outside the try below: a fault here must not kill the job thread
             self.stream(None)   # this turn's draft never continues the last one's
         try:
@@ -390,6 +409,7 @@ class Hub:
         except Exception as e:  # noqa: BLE001 - the window survives; the error is the message
             err = f"{type(e).__name__}: {e}"
         finally:
+            over.set()
             self._disarm()
             for aid in list(self.pending):   # nobody can answer an approval of a turn that ended
                 self.answer(aid, False)
@@ -635,6 +655,7 @@ class Hub:
         if self.busy:
             return "busy"
         self.busy = True
+        self._stopped = False
         self.emit("status", busy=True, note="setting up your model…")
         self.worker = threading.Thread(target=self._setup_run, args=(kind, provider, key), daemon=True,
                                        name="gnoc-gui-setup")
@@ -727,7 +748,7 @@ class Hub:
         with contextlib.suppress(Exception):
             self.G.INTERRUPT.set()
         with self._stop_lock:
-            if not self._armed:   # the job is already past its try block: it is ending by itself
+            if not self._armed:   # past its try block, it is ending by itself; before it, _arm sees _stopped
                 return True
             self._armed = False   # one interrupt per job: a second click must not land in its except handler
             ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(th.ident),

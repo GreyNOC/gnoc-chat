@@ -23,9 +23,12 @@ _NEXT = re.compile(r"(?m)^\W*NEXT:\s*(.+)$")
 _GNOC_NO_ANSWER = "(gnoc: the model "
 
 
+IDLE_STOP = 4      # turns in a row with no tool call at all before the hunt hands back control
+
+
 def fresh():
     """A new hunt's watch state. A plain dict so the session file can hold it."""
-    return {"thin": 0, "noprove": 0, "next": "", "next_reps": 0, "empty": 0}
+    return {"thin": 0, "idle": 0, "noprove": 0, "next": "", "next_reps": 0, "empty": 0}
 
 
 @dataclass
@@ -111,6 +114,23 @@ def after_turn(state, turn, noprove):
             out.nudges.append(f"You ended the last {reps + 1} turns with the same NEXT line ({nxt[:100]!r}) and did "
                               "not do it. This turn: fire that exact request now with http_request and record the "
                               "result, or mark the hypothesis dead/exhausted with its negatives and pick another.")
+
+    # NOTHING RAN, in any phase (2026-12-27): RECON is not a thin phase, so a lead whose tool calls did not arrive as
+    # calls went round on the same directive with zero tools and every turn counted as fine. A turn with a NEXT line
+    # is the check above's.
+    if turn.tools == 0 and ans.strip() and not nxt and not handoff and not turn.ready_draft:
+        state["idle"] = int(state.get("idle") or 0) + 1
+        if state["idle"] >= IDLE_STOP:
+            out.notes.append(("stop", f"{state['idle']} turns in a row in which no tool ran; hunt paused"))
+            out.notes.append(("hint", "this model is writing about the work, not doing it: /model for another lead, "
+                                      "then /hunt"))
+            state["idle"], out.stop = 0, "next"
+        elif state["idle"] >= 2:
+            out.notes.append(("warn", f"{state['idle']} turns in a row in which no tool ran; nudging"))
+            out.nudges.append("No tool ran in your last turns, so nothing happened. This turn: make one tool call for "
+                              "the current phase through the tool interface. Text that describes a call runs nothing.")
+    else:
+        state["idle"] = 0
 
     # NO PROGRESS (2026-10-24): a 3-5-tool, 0-probe turn that re-concludes "still a lead / not proven" and re-tries
     # the refused promotion slips past both checks above. After two, force a decision so the hunt pivots.

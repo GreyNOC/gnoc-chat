@@ -5340,13 +5340,13 @@ class CommandSurface(unittest.TestCase):
         self.addCleanup(lambda: G.THINK_UI.__setitem__(0, True))
         G.THINK_UI[0] = True
         out, _ = self._run("/effort low")
-        self.assertIn("qwen thinking: lead on, workers off", out)
-        self.assertNotIn("(qwen thinking off)", out)
+        self.assertIn("(lead on, workers off)", out)
+        self.assertIn("thinks up to 1k tokens a step", out)
         out, _ = self._run("/effort high")
         self.assertIn("lead on, workers on", out)
         G.THINK_UI[0] = False
         out, _ = self._run("/effort low")
-        self.assertIn("(qwen thinking: off)", out, "with the display off the dial is the whole story")
+        self.assertIn("(lead off, workers off)", out, "with the display off the dial is the whole story")
         self.assertEqual(G.__dict__["_lead_think"]("hf.co/x/Qwen3-8B:Q4"), False)
 
     def test_typing_over_a_prefilled_suggestion_replaces_it(self):

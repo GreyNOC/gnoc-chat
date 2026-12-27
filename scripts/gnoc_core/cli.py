@@ -185,11 +185,13 @@ dashboard; retest/retests schedule and close re-tests; rules lists the operator 
                            status shows the goal+plan; --turns N caps this run; --no-goal plans without a
                            standing goal; --force replaces an unrelated active goal. Ctrl-C hands control back.
   /thoughts [on|off]       the lead's reasoning, live (default OFF: hidden; on is kept for later chats): the status line
-                           shows the live glyph, model@gpu, step n/N, elapsed, tokens, tok/s and a stalled
-                           warning after 25 s of silence, with the thinking as a tail ticker, and the whole
+                           says what is happening (loading, reading 43%, writing calc.py, running bash), the
+                           model@gpu, step, time, tokens and tok/s, and turns red only when the model has sent
+                           nothing at all for a while; with the thinking as a tail ticker, and the whole
                            reasoning stays on screen as a block above the answer or the actions it led to.
                            off only hides it: the model still reasons (/reasoning sets how hard)
-  /reasoning [low|med|high|max|ultra]   how hard it thinks: model reasoning depth, steps per turn and how
+  /reasoning [low|med|high|max|ultra]   how hard it thinks: how long it may think at each step (about
+                           1k/3k/6k/12k/12k tokens, on every local model that thinks), steps per turn and how
                            many worker bots it may run in parallel (1/2/3/4/6). ultra also fans big requests out
                            to parallel bots on BOTH GPUs and merges their findings. Remembered for the session
   /effort [low|medium|high|max|ultra]   the same knob under its older names (max = high + both GPUs every

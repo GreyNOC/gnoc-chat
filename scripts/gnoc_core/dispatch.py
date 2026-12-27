@@ -15,10 +15,20 @@ def _args(call):
     )
     a = ((call.get("function") if isinstance(call, dict) else None) or {}).get("arguments") or {}
     if isinstance(a, str):
+        # Text that does not parse is handed on as {"_raw": text}, which _plan_call repairs or reports as malformed.
+        # It became {} here: the tool ran with no arguments, answered "bash needs command", and the model, which had
+        # sent one, repeated the same call (2026-12-27).
+        raw = a
         try:
             a = json.loads(a)
+            if isinstance(a, str):      # encoded twice
+                a = json.loads(a)
         except ValueError:
-            a = {}
+            a = None if raw.strip() else {}
+        if a is not None and not isinstance(a, dict):
+            a = None
+        if a is None and raw.strip() not in ("", "null"):
+            return {"_raw": raw}
     return a if isinstance(a, dict) else {}
 
 
@@ -1347,6 +1357,7 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
             nm, a = plan[i][0], plan[i][1]
             say(green("● ") + T.bblue(nm) + dim(f"({_brief(a)})"))
         SPIN.start("Running " + (plan[run_idx[0]][0] if n_run == 1 else f"{n_run} tools in parallel"))
+        SPIN.limit = max(_tool_limit(plan[i][0], plan[i][1]) for i in run_idx)
     for i, (n, a, pre) in enumerate(plan):
         if pre is not None and i not in same:  # declined at the prompt or refused by policy: the office says so too
             _activity({"ev": "tool", "phase": "blocked", "name": n, "arg": _act_arg(a, n), "why": str(pre)[:120]})

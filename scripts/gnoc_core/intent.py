@@ -288,6 +288,8 @@ def text_tool_calls(text):
             args = dict(_XML_PARAM.findall(body))
             if args:
                 found.append((name, args))
+    from .calltext import parse
+    found += [(name, args) for name, args in parse(text)[0] if name in TOOLS]   # DeepSeek's own markup
     return found
 
 

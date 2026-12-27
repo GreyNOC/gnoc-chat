@@ -8,6 +8,12 @@ from . import cpumode as _cpumode
 from .runtime import bind
 
 
+def clock(seconds):
+    """45s, 12m 05s, 1h 02m: "Running bash 734s" had to be worked out in the head."""
+    s = int(max(0, seconds))
+    return f"{s}s" if s < 60 else f"{s // 60}m {s % 60:02d}s" if s < 3600 else f"{s // 3600}h {s % 3600 // 60:02d}m"
+
+
 class Spinner:
     """The live status line while a model thinks or tools run. One line, redrawn in place, cleared before anything
     else prints (say() does that), so output never interleaves with it. It shows, left to right:
@@ -34,6 +40,9 @@ class Spinner:
         # (GreyNOC 2026-11-22: "can you make it hide the thoughts on default")
         self.show_thoughts = bool(__import__("os").environ.get("GNOC_SHOW_THOUGHTS"))
         self._gen = 0
+        self.active = False   # work is going on, whether or not this output is a terminal the line can be drawn on
+        self.limit = 0.0      # seconds after which gnoc itself ends the tool that is running (0: not known)
+        self.turn_t0 = 0.0    # when the turn began: a step's own clock starts over with every step
 
     def start(self, label="Thinking", who="", step="", kind=None):
         (
@@ -44,6 +53,8 @@ class Spinner:
         now = time.time()
         self.label, self.t0, self.who, self.step = label, now, who, step
         self.kind = kind or self._kind_for(label)
+        self.active, self.limit = True, 0.0
+        _cpumode.own(threading.get_ident())
         try:
             toks = MON.live_tokens()
         except Exception:
@@ -73,11 +84,12 @@ class Spinner:
         indicator for gnoc chat while its working stopped showing up"). Here, when one is already running, the
         phase relabels it and pop() puts the outer label, step and clock back; when none is, it starts one and
         pop() stops it. Use it for any start/stop pair that can run while something else is spinning."""
-        if not self.on:
+        if not (self.on or self.active):
             self.start(label, who=who, step=step, kind=kind)
             return {"fresh": True}
         tok = {"fresh": False, "gen": self._gen, "bar": self._bar,
-               "saved": (self.label, self.who, self.step, self.kind, self.t0)}
+               "saved": (self.label, self.who, self.step, self.kind, self.t0), "owner": _cpumode._owner[0]}
+        _cpumode.own(threading.get_ident())
         self.label, self.who, self.step = label, who, step
         self.kind = kind or self._kind_for(label)
         self.t0 = _time.time()
@@ -91,7 +103,8 @@ class Spinner:
             self.stop()
             return
         label, who, step, kind, t0 = tok["saved"]
-        if self.on and self._gen == tok["gen"]:
+        _cpumode.own(tok.get("owner"))
+        if (self.on or self.active) and self._gen == tok["gen"]:
             self.label, self.who, self.step, self.kind, self.t0 = label, who, step, kind, t0
             return
         if not self.on:
@@ -146,7 +159,8 @@ class Spinner:
         self.stop()
         if not (BAR.on and sys.stdout.isatty()):
             return
-        self.label, self.kind, self._bar, self.on = label, "write", True, True
+        self.label, self.kind, self._bar, self.on, self.active = label, "write", True, True, True
+        _cpumode.own(threading.get_ident())
         self._gen += 1
         self.th = threading.Thread(target=self._run, args=(self._gen,), daemon=True)
         self.th.start()
@@ -160,15 +174,29 @@ class Spinner:
         )
         now = time.time()
         rate, toks = self._rate()
-        quiet = now - max(self._thought_t, self._token_t)
+        quiet = now - max(self._thought_t, self._token_t, _cpumode.beat())
         stalled = quiet > _cpumode.stall_after(self.STALL_S)
-        bits = [f"{now - self.t0:.0f}s"]
+        what, detail = _cpumode.doing()
+        bits = [clock(now - self.t0)]
         if toks:
             bits.append("↓ " + MON.fmt_n(toks))
         if rate >= 1 and not stalled:
             bits.append(f"{rate:.0f} tok/s")
-        tail = T.red(f"  stalled {quiet:.0f}s") if stalled else ""
-        return _owl(self.kind, now - self.t0, i, stalled) + T.white(self.label) + dim("  " + " · ".join(bits)) + tail
+        if detail and not stalled:
+            bits.insert(0, detail)
+        tail = T.red(f"  no word for {clock(quiet)}") + dim(" · ctrl-c stops it") if stalled else ""
+        return (_owl(self.kind, now - self.t0, i, stalled) + T.white(what or self.label) + dim("  " + " · ".join(bits))
+                + tail)
+
+    def status_text(self):
+        """What is going on right now in one plain line, for a window or a chat app that has no status line of its
+        own; "" when nothing is. The same words the terminal shows."""
+        if not self.active:
+            return ""
+        what, detail = _cpumode.doing() if self.kind != "tool" else ("", "")
+        step = str(self.step or "").split("/")[0]
+        return ((what or self.label) + (f", {detail}" if detail else "")
+                + (f" (step {step})" if step and step != "1" else ""))
 
     def _bar_off(self):
         (
@@ -311,21 +339,31 @@ class Spinner:
         now = time.time()
         rate, toks = self._rate()
         el = now - self.t0
-        quiet = now - max(self._thought_t, self._token_t)
+        quiet = now - max(self._thought_t, self._token_t, _cpumode.beat())
         # on the CPU a long quiet is the prompt being read, not a stall: cpumode knows how long that should take
         stalled = self.kind == "think" and quiet > _cpumode.stall_after(self.STALL_S)
         slow_hint = "" if stalled or self.kind != "think" else _cpumode.quiet_hint(quiet, self.STALL_S)
 
+        # What it is really doing, when that is not "thinking": loading, reading, writing a call (cpumode.doing)
+        what, detail = _cpumode.doing() if self.kind == "think" else ("", "")
+        label = what or self.label
+
         # The eyes carry the phase; only a stall turns them red, so red still means something.
         owl = _owl(self.kind, el, i, stalled)
-        base = "  " + owl + (T.white(self.label) if stalled else _shine(self.label, i, self.kind != "wait"))
+        base = "  " + owl + (T.white(label) if stalled else _shine(label, i, self.kind != "wait"))
+        if detail and not stalled and not slow_hint:
+            base += dim(" " + detail)
         who = dim(" · " + self.who) if self.who else ""
-        step = dim(" · step " + self.step) if self.step else ""
+        # "step 3/unlimited" told nobody anything; the total is worth its room only when there is one
+        step = dim(" · step " + self.step.replace("/unlimited", "")) if self.step else ""
 
         # Stats shed their least useful field before the line drops a word, so a narrow terminal never
         # ends on a half-written number. Layouts stay in priority order: context first, then throughput,
         # then just elapsed time. The row that fits wins.
-        elapsed = f"{el:.0f}s"
+        elapsed = clock(el)
+        turn = now - self.turn_t0 if self.turn_t0 else 0
+        if turn >= 60 and turn - el > 5:   # the step's clock starts over every step: say how long the whole turn is
+            elapsed += f" (turn {clock(turn)})"
         short = elapsed + (f" · ↓ {MON.fmt_n(toks)}" if toks else "")
         full = short + (f" · {rate:.0f} tok/s" if toks and rate >= 1 else "")
         spark = _sparkline(self._rates) if toks and rate >= 1 else ""
@@ -346,7 +384,9 @@ class Spinner:
 
         alert = ""
         if stalled:
-            alert += T.red(f"   stalled {quiet:.0f}s") + dim(" · check gnoc gpus")
+            left = _cpumode.gives_up_in(quiet)
+            alert += T.red(f"   no word for {clock(quiet)}") + dim(
+                (f" · ends by itself in {clock(left)}" if left else "") + " · ctrl-c stops it, your work is kept")
         elif slow_hint:
             alert += dim("   " + slow_hint)
         if note:
@@ -370,7 +410,8 @@ class Spinner:
                 line += dim("   ⎿  " + self._ticker_text(self._thought, room))
         elif self.kind != "think":
             # A shortcut hint is useful, but never at the price of a word cut in half at the edge.
-            hint = "   ctrl-c to interrupt"
+            hint = ("   stops by itself at " + clock(self.limit) + " · ctrl-c to interrupt"
+                    if self.limit and el > 20 else "   ctrl-c to interrupt")
             if _text_cols(line + dim(hint)) <= width - 1:
                 line += dim(hint)
             elif _text_cols(line + dim("   ctrl-c")) <= width - 1:
@@ -417,6 +458,8 @@ class Spinner:
         ) = bind(
             "_print_lock",
         )
+        self.active = False
+        _cpumode.own(None)
         if not self.on:
             return
         self.on = False
