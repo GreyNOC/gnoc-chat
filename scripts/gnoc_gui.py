@@ -324,8 +324,12 @@ class Hub:
 
     # ------------------------------------------------------------------ Stop's window
     def _arm(self):
+        """From here on a Stop interrupts this job. One pressed before (right after Send, the thread not yet in its
+        try block) found nothing to interrupt and was lost: the turn ran on. It takes effect here (2026-12-27)."""
         with self._stop_lock:
-            self._armed = True
+            self._armed = not self._stopped
+        if not self._armed:
+            raise KeyboardInterrupt
 
     def _disarm(self):
         """Close Stop's window for this thread, and drop an interrupt that was raised for it but not delivered yet.
@@ -651,6 +655,7 @@ class Hub:
         if self.busy:
             return "busy"
         self.busy = True
+        self._stopped = False
         self.emit("status", busy=True, note="setting up your model…")
         self.worker = threading.Thread(target=self._setup_run, args=(kind, provider, key), daemon=True,
                                        name="gnoc-gui-setup")
@@ -743,7 +748,7 @@ class Hub:
         with contextlib.suppress(Exception):
             self.G.INTERRUPT.set()
         with self._stop_lock:
-            if not self._armed:   # the job is already past its try block: it is ending by itself
+            if not self._armed:   # past its try block, it is ending by itself; before it, _arm sees _stopped
                 return True
             self._armed = False   # one interrupt per job: a second click must not land in its except handler
             ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(th.ident),

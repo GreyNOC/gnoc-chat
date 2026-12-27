@@ -311,5 +311,20 @@ class ATurnThatDiesKeepsItsWork(Base):
         self.assertEqual(saved[-1], kept, "the save after the failure must not put the old chat back on disk")
 
 
+class AnErrorIsLoggedWhateverTheComputersEncoding(unittest.TestCase):
+    def test_a_traceback_with_the_chats_marks_is_written(self):
+        import builtins
+        import tempfile
+        real = builtins.open
+
+        def windows(file, mode="r", buffering=-1, encoding=None, *a, **k):
+            return real(file, mode, buffering, encoding or (None if "b" in mode else "cp1252"), *a, **k)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(G.STATE, "agent_dir", d):
+            with mock.patch.object(builtins, "open", windows):
+                G._log_error(ValueError("\u23bf"))
+            with open(os.path.join(d, "last-error.txt"), encoding="utf-8") as f:
+                self.assertIn("ValueError: \u23bf", f.read())
+
+
 if __name__ == "__main__":
     unittest.main()

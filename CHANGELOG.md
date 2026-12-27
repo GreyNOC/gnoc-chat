@@ -36,6 +36,8 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ### Tool calls
 
+- **Stop pressed right after Send works in the desktop window.** It was lost when it came before the turn had started,
+  and the turn ran on.
 - **DeepSeek's tool calls run when they arrive as text.** Some servers hand DeepSeek's own call markup
   (`<｜DSML｜invoke name="bash">`, or the older `<｜tool▁calls▁begin｜>`) on as the answer. Nothing ran, and a hunt could go
   round four times that way with every turn reported as fine. gnoc now makes the call, for the tools the model was
