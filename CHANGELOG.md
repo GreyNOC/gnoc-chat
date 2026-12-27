@@ -5,6 +5,45 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### "yes" can start the work again
+
+- **Answering "yes", "ok" or "sure" to an offer no longer ends in "its last call was cut off at the output limit".**
+  Those words were read as small talk, whose replies are held to a few sentences, so the model ran out of room while
+  writing its plan and tried again and again. The limit now applies only to a reply that has no tools to call, such
+  as the answer to "hello", and a "yes" that carries work on thinks as usual.
+
+### The engine holds far more context than a stock llama-server (engine 1.7.0)
+
+gnoc's engine runs llama.cpp, so it is compared with llama.cpp's own server at its default settings: same build (b13521),
+same model file, one RX 7700S with 8 GB on Linux. Speeds are tokens a second; a range is what repeated runs gave.
+
+| Model | | stock | engine 1.6.1 settings | engine 1.7.0 settings |
+|---|---|---|---|---|
+| Qwen3 8B Q4_K_M | context window | 13,056 | 32,768 | 33,792 |
+| | writing | 34-36 | 22 | 34-36 |
+| | repeating code it was shown | 43-46 | 124 | 183-192 |
+| Qwen3 30B-A3B Q2_K_XL | context window | 4,096 | 32,768 | 32,768 |
+| | reading a prompt | 344-345 | 316 | 585-620 |
+| | writing | 18-23 | 23 | 20-24 |
+| | repeating code it was shown | 35 | 56 | 55-58 |
+
+Writing new text is as fast as stock, not faster. Other cards and models will give other numbers.
+
+- **A model that nearly fits the GPU now fits.** The engine left 1 GB of GPU memory free even when that pushed layers of
+  the model into RAM. Such a model now leaves 320 MB (512 MB on Windows, NVIDIA and Mac, where it is not measured yet),
+  and if a load runs out of memory it is tried again with 1 GB.
+- **About twice the context from the same memory.** When a full-precision cache would hold fewer than 64k tokens, the
+  engine uses an 8-bit one. In a test against full precision it chose the same next word 98.7% of the time. Deep in a
+  long chat it writes slower (32 against 38 tokens a second, 12,000 tokens in). `GNOC_ENGINE_KV=f16` turns it off.
+- **A mixture-of-experts model bigger than the GPU reads prompts in bigger batches.**
+- **A chat you come back to starts at once (Linux and Mac).** An idle model is unloaded, and the next message then read
+  the whole conversation again. What the model has read is now kept on disk: a 9,800-token chat with Qwen3 8B was picked
+  up in 2.3 seconds, not 17. It needs a llama.cpp with `--cache-disk` (December 2026 or later; `gnoc engine update`).
+  **These files hold the text of your chats, including chats from computers paired with this one.** They stay on this
+  computer in a folder only your user can open, for 7 days, in at most 8 GB or a tenth of the free disk.
+  `GNOC_ENGINE_DISK_CACHE=0` turns it off and deletes them at the next model load.
+- llama.cpp's new expert cache was tried and is not used: on this card it wrote 20% slower.
+
 ### Auto-approve stays on for the whole hunt
 
 - **`gnoc chat -s-p` and `/skipperms on` no longer go back to asking.** Once a hunt had read target data (a container

@@ -59,15 +59,20 @@ Settings (environment):
     GNOC_ENGINE_HOME         llama.cpp builds, logs, pid file (default ~/.local/share/gnoc-chat/engine)
     GNOC_LLAMA_SERVER        use this llama-server binary instead of an installed build
     GNOC_ENGINE_ARGS         extra llama-server arguments, e.g. "-ngl 99 -ctk q8_0 -ctv q8_0"
-    GNOC_ENGINE_KV           KV cache type: auto (q8_0 when the model and its cache overflow the GPU), f16, q8_0,
-                             q4_0
+    GNOC_ENGINE_KV           KV cache type: auto (q8_0 when a full-precision cache would hold under 64k tokens on the
+                             GPU; it holds about twice as many), f16, q8_0, q4_0
+    GNOC_ENGINE_BATCH        prompt batch in tokens (default 512; 2048 for a mixture-of-experts model bigger than the GPU)
     GNOC_ENGINE_EMBED_BATCH  the longest input an embedding takes at once, in tokens (default 4096); longer is cut
     GNOC_ENGINE_CTX          context window for every GPU: a number, or auto (default: what `gnoc engine context`
                              set for this GPU, else auto; 16384 on the CPU)
-    GNOC_ENGINE_FIT_MARGIN   MiB of GPU memory auto leaves free for the desktop and other programs (default 1024)
+    GNOC_ENGINE_FIT_MARGIN   MiB of GPU memory auto leaves free for the desktop and other programs (default 1024;
+                             320-512 when more would push layers of the model off the GPU)
     GNOC_ENGINE_AUTO_MAX     the largest window auto picks (default 131072)
     GNOC_ENGINE_SPEC         speculative decoding: ngram-mod (default; drafts from text already in the prompt, about
                              1.9x faster when an answer repeats code it was shown), another --spec-type, or none
+    GNOC_ENGINE_DISK_CACHE   MiB of disk for conversations the model has already read, so a model that was unloaded picks
+                             a chat up without reading it again (default: a tenth of the free disk, 8192 at most; 0: off,
+                             and what was kept is deleted). Kept 7 days, on this computer only. Not on Windows
     GNOC_ENGINE_KEEP_ALIVE   how long an idle model stays loaded (default 5m)
     GNOC_ENGINE_AUTO_QUANT   0: never make a too-big model smaller by itself (default 1)
     GNOC_ENGINE_AUTO_UPDATE  0: never fetch a newer llama.cpp for a model too new for this one (default 1)
@@ -118,7 +123,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.6.1"   # 1.6.1: engram tables (--ple), load errors say why; 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
+VERSION = "1.7.0"   # 1.7.0: tuned against stock llama-server (tight margin, MoE batches, q8 cache under 64k); 1.6.1: engram tables (--ple), load errors say why; 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
 HOME = os.environ.get("GNOC_ENGINE_HOME") or os.path.expanduser("~/.local/share/gnoc-chat/engine")
 MODELS = os.environ.get("GNOC_MODELS_DIR") or os.path.expanduser("~/.local/share/gnoc-chat/models")
 BLOBS = os.path.join(MODELS, "blobs")
@@ -152,6 +157,15 @@ with contextlib.suppress(ValueError):
 # where the fixed 16,384 left most of the card idle, and a fixed 131,072 silently put 8 of 33 layers on the CPU.
 # `gnoc engine context` sets a fixed window per GPU instead (context.json, keyed by the GPU's name).
 FIT_MARGIN = int(os.environ.get("GNOC_ENGINE_FIT_MARGIN", "1024") or 1024)
+# ...but 1 GiB left free beside a model that then does not fit is the most expensive GiB there is. Qwen3 8B Q4_K_M with a
+# 32k q8_0 cache on an RX 7700S (7.4 GB free): 33 of 37 layers on the GPU and 22 tokens/s with 1024 MiB free, all 37
+# and 34-36 with 320 (stock llama-server: 34-36 too, with a 13,056 window). So a model that would spill gets a tight margin,
+# and a load that runs out of memory with it is tried again with the full one (llama.cpp b13521, 2026-12-27).
+# 320 where that was measured (Vulkan on Linux), 512 elsewhere. GNOC_ENGINE_FIT_MARGIN sets one margin for every model.
+FIT_MARGIN_SET = bool(os.environ.get("GNOC_ENGINE_FIT_MARGIN"))
+TIGHT_MARGIN, TIGHT_MARGIN_OTHER = 320, 512
+KV_FULL_WINDOW = 65536    # an f16 cache is kept when the GPU holds at least this many tokens of it (see KV_MODE)
+MOE_BATCH = 2048          # see Runner._batch_args
 AUTO_MIN = 32768      # auto never goes below this (the 32k default above): under it llama.cpp moves layers instead
 AUTO_MAX = int(os.environ.get("GNOC_ENGINE_AUTO_MAX", "131072") or 131072)
 # Speculative decoding from n-grams already in the prompt: no draft model, no extra memory. An answer that repeats
@@ -923,6 +937,10 @@ _BUFFER = re.compile(r"(\S+) model buffer size =\s*([\d.]+) MiB")
 # that fits with its cache keeps the full-precision one. Until 2026-12-19 only the model file counted: qwen3 8B (5.0
 # GB) on an RX 7700S (7.4 GB free) fitted, its 4.5 GB cache did not, and it ran 25 of 37 layers on the GPU at 19
 # tokens/s; with q8_0, 33 of 37 at 29 tokens/s (llama.cpp b13521, engine QAQC).
+# Since 1.7.0 also when the f16 cache would hold fewer than KV_FULL_WINDOW tokens: q8_0 holds about twice as many.
+# Measured 2026-12-27 against f16 over 4k-token windows (llama-perplexity, Qwen3 8B): mean KLD 0.0013 and the same top
+# token 98.7% of the time; K q8_0 with V q4_0 was 0.0048 and 96.9%, so q4_0 is never picked. The price is speed deep
+# in a long chat (12k tokens in, Qwen3 4B: 32 tokens/s against 38), so a card with room for 64k keeps f16.
 # GNOC_ENGINE_KV: "auto" (default), "f16" never quantise, "q8_0"/"q4_0" always.
 KV_MODE = (os.environ.get("GNOC_ENGINE_KV", "auto") or "auto").strip().lower()
 # the longest input an embedding runner takes at once (its batch); a longer one is cut to this (Ollama's truncate)
@@ -974,6 +992,88 @@ def overflow_args(exe, size, free_vram_bytes, mode=None, kv_bytes=0):
         return []
     fa = ["-fa", "on"] if server_supports(exe, "-fa") else []
     return fa + ["-ctk", mode, "-ctv", mode]
+
+
+def spills(size, free_vram_bytes, kv_bytes=0):
+    """True when a model of `size` bytes and a cache of `kv_bytes` do not fit the GPU's free memory with the usual
+    margin, so some of it would run from RAM. False when either size is unknown."""
+    return bool(size and free_vram_bytes and size + kv_bytes > free_vram_bytes - FIT_MARGIN * (1 << 20))
+
+
+def fit_margin(spill):
+    """MiB of GPU memory llama.cpp's fit leaves free: the tight margin for a model that would spill."""
+    if FIT_MARGIN_SET or not spill:
+        return FIT_MARGIN
+    measured = sys.platform.startswith("linux") and "vulkan" in str(build_info().get("variant") or "")
+    return min(FIT_MARGIN, TIGHT_MARGIN if measured else TIGHT_MARGIN_OTHER)
+
+
+# An idle model is unloaded, and the next message then read the whole conversation again: 17.0 s for 9,800 tokens (Qwen3
+# 8B, RX 7700S). llama.cpp's disk cache, written as llama-server exits, brings it back in 2.3 s
+# (b13521, 2026-12-27). A cut, overwritten or empty file is noticed there and the conversation is read again. It costs
+# about 75 MB per 1,000 tokens and holds the text of the chat, so it is private to this user, capped and short-lived.
+DISK_CACHE_MAX, DISK_CACHE_DAYS = 8192, 7
+
+
+def disk_cache_dir():
+    return os.path.join(HOME, "prompt-cache")
+
+
+def disk_cache_mib():
+    """MiB the conversations on disk may take; 0 is off. Off on Windows, where ending llama-server gives it no chance
+    to write them."""
+    if os.name == "nt":
+        return 0
+    v = os.environ.get("GNOC_ENGINE_DISK_CACHE", "").strip().lower()
+    if v in ("off", "none", "no", "false"):
+        return 0
+    if v.isdigit():
+        return int(v)
+    try:
+        free = shutil.disk_usage(HOME if os.path.isdir(HOME) else os.path.expanduser("~")).free >> 20
+    except OSError:
+        return 0
+    n = min(DISK_CACHE_MAX, free // 10)
+    return n if n >= 1024 else 0
+
+
+def disk_cache_args(exe):
+    """llama-server's arguments for the disk cache; [] when it is off or this build has none."""
+    n = disk_cache_mib()
+    if not n or not server_supports(exe, "--cache-disk"):
+        return []
+    return ["--cache-disk", disk_cache_dir(), "--cache-disk-max-size", str(n)]
+
+
+def tidy_disk_cache(on):
+    """Before a load: the folder exists, for this user only, without conversations older than DISK_CACHE_DAYS (llama.cpp
+    keeps it under the size). With the cache off, what was kept is deleted. Never raises."""
+    d = disk_cache_dir()
+    with contextlib.suppress(OSError):
+        if on:
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            os.chmod(d, 0o700)
+        elif not os.path.isdir(d):
+            return
+        old = time.time() - DISK_CACHE_DAYS * 86400
+        for fn in os.listdir(d):
+            path = os.path.join(d, fn)
+            with contextlib.suppress(OSError):
+                if fn.endswith(".cache") and (not on or os.path.getmtime(path) < old):
+                    os.remove(path)
+
+
+def is_moe(man):
+    """True for a mixture-of-experts model, read from its GGUF header."""
+    try:
+        md = gguf_meta(blob_path(man["model"]))
+        return int(md.get(f"{md.get('general.architecture')}.expert_count") or 0) > 1
+    except (OSError, ValueError, KeyError, TypeError, struct.error):
+        return False
+
+
+_OUT_OF_MEMORY = re.compile(r"(?i)out of (?:device )?memory|OutOfDeviceMemory|failed to allocate|unable to allocate|"
+                            r"cannot allocate memory|allocation failed")
 
 
 def mmproj_offload_args(exe, man, free_vram_bytes):
@@ -3297,29 +3397,40 @@ class Runner:
 
     def _command(self, exe):
         """The llama-server command line for this model: one slot with the whole window, no web page, no network."""
-        win = (["-c", "0", "--fit-target", str(FIT_MARGIN), "--fit-ctx", str(AUTO_MIN)]
-               if getattr(self, "auto", False) else ["-c", str(self.ctx)])
-        cmd = [exe, "-m", blob_path(self.man["model"]), "--host", "127.0.0.1", "--port", str(self.port),
-               *win, "-np", "1", "--no-webui", "--offline", "--jinja", "-lv", "4",
-               # prompt batch 512, as Ollama runs it: 2048 was ~2-4% slower on long prompts on an RX 7700S (Vulkan),
-               # and 1024/2048 micro-batches slower still (engine QAQC against Ollama, 2026-11-23)
-               *self._batch_args()]
         free = free_vram_mib() if not getattr(self, "cpu_only", False) else None
         free_b = (free << 20) if free is not None else gpu()[1]
-        if self.man.get("mmproj") and not self.text_only():
-            cmd += ["--mmproj", blob_path(self.man["mmproj"])] + mmproj_offload_args(exe, self.man, free_b)
-        if self.man.get("ple") and server_supports(exe, "--ple"):
-            # a build without the flag does not know the architecture either: it says so, and a newer one is fetched
-            cmd += ["--ple", blob_path(self.man["ple"])]
+        auto, size, kv, spill = getattr(self, "auto", False), int(self.man.get("size") or 0), [], False
         if not getattr(self, "cpu_only", False):
             # the cache at the smallest window this runner gets: auto never goes under AUTO_MIN (or the model's own).
             # A runner for vectors too: qwen3:8b asked for them projected 10.2 GB with its f16 cache on 7.4 GB free
             # and ran partly on the CPU (live check 2026-12-19); a q8_0 cache changes vectors by a rounding error
             trained = int((self.man.get("info") or {}).get("context_length") or 0)
-            ctx = AUTO_MIN if getattr(self, "auto", False) else self.ctx
-            ctx = min(ctx, trained) if trained else ctx
-            cmd += overflow_args(exe, int(self.man.get("size") or 0), free_b,
-                                 kv_bytes=kv_cache_bytes(self.man, ctx) if free_b else 0)
+            ctx, full = (AUTO_MIN, KV_FULL_WINDOW) if auto else (self.ctx, self.ctx)
+            if trained:
+                ctx, full = min(ctx, trained), min(full, trained)
+            kv = overflow_args(exe, size, free_b, kv_bytes=kv_cache_bytes(self.man, full) if free_b else 0)
+            need = kv_cache_bytes(self.man, ctx) if free_b else 0
+            if kv:                        # f16 is 16 bits a value, q8_0 8.5 and q4_0 4.5 with their scales
+                need = int(need * (4.5 if "q4_0" in kv else 8.5) / 16)
+            spill = spills(size, free_b, need)
+        self.spill = spill
+        self.margin = FIT_MARGIN if getattr(self, "wide_margin", False) else fit_margin(spill)
+        win = (["-c", "0", "--fit-target", str(self.margin), "--fit-ctx", str(AUTO_MIN)] if auto else
+               ["-c", str(self.ctx)] + (["--fit-target", str(self.margin)]
+                                        if self.margin != 1024 and server_supports(exe, "--fit-target") else []))
+        cmd = [exe, "-m", blob_path(self.man["model"]), "--host", "127.0.0.1", "--port", str(self.port),
+               *win, "-np", "1", "--no-webui", "--offline", "--jinja", "-lv", "4",
+               # prompt batch 512, as Ollama runs it: 2048 was ~2-4% slower on long prompts on an RX 7700S (Vulkan),
+               # and 1024/2048 micro-batches slower still (engine QAQC against Ollama, 2026-11-23)
+               *self._batch_args()]
+        if self.man.get("mmproj") and not self.text_only():
+            cmd += ["--mmproj", blob_path(self.man["mmproj"])] + mmproj_offload_args(exe, self.man, free_b)
+        if self.man.get("ple") and server_supports(exe, "--ple"):
+            # a build without the flag does not know the architecture either: it says so, and a newer one is fetched
+            cmd += ["--ple", blob_path(self.man["ple"])]
+        cmd += kv
+        if not self.embed:
+            cmd += disk_cache_args(exe)
         if SPEC.lower() not in ("", "none", "off", "0") and not getattr(self, "embed", False) \
                 and server_supports(exe, "--spec-type") and server_supports(exe, SPEC):
             cmd += ["--spec-type", SPEC]
@@ -3343,7 +3454,13 @@ class Runner:
         is the longest input it accepts: with 512, a 400-word chunk from a document search failed with "input (1490
         tokens) is too large to process" (engine QAQC 2026-12-19)."""
         if not getattr(self, "embed", False):
-            return ["-b", os.environ.get("GNOC_ENGINE_BATCH", "512")]
+            n = os.environ.get("GNOC_ENGINE_BATCH")
+            if not n and getattr(self, "spill", False) and is_moe(self.man):
+                # Experts in RAM are copied to the GPU for every micro-batch of the prompt, so fewer and bigger ones win:
+                # Qwen3 30B-A3B on an RX 7700S read a prompt at 333 tokens/s with 512, 456 with 1024 and 620 with
+                # 2048, and wrote at the same speed. llama.cpp's MoE expert cache wrote 20% slower there (2026-12-27).
+                return ["-b", str(MOE_BATCH), "-ub", str(MOE_BATCH)]
+            return ["-b", n or "512"]
         self.batch = max(512, min(int(self.ctx or EMBED_BATCH), EMBED_BATCH))
         return ["-b", str(self.batch), "-ub", str(self.batch)]
 
@@ -3363,6 +3480,9 @@ class Runner:
         if not exe:
             raise EngineError("llama.cpp is not installed: run  gnoc engine install", 503)
         cmd = self._command(exe)
+        self.disk_cache = "--cache-disk" in cmd
+        if not self.embed:
+            tidy_disk_cache(self.disk_cache)
         os.makedirs(os.path.dirname(self.log), exist_ok=True)
         t0 = time.time()
         env = dict(os.environ)
@@ -3558,8 +3678,10 @@ class Runner:
         return self.proc is not None and self.proc.poll() is None
 
     def halt(self):
-        """Ask llama-server to exit, without waiting for it (stop() waits)."""
-        if self.proc and self.proc.poll() is None:
+        """Ask llama-server to exit, without waiting for it (stop() waits). Once: a second SIGTERM makes it quit on
+        the spot, with the conversation it was writing to disk lost."""
+        if self.proc and self.proc.poll() is None and getattr(self, "_halted", None) is not self.proc:
+            self._halted = self.proc
             with contextlib.suppress(OSError):
                 self.proc.terminate()
 
@@ -3567,7 +3689,7 @@ class Runner:
         if self.proc and self.proc.poll() is None:
             self.halt()
             try:
-                self.proc.wait(8)
+                self.proc.wait(60 if getattr(self, "disk_cache", False) else 8)   # it may be writing the conversation
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(5)
@@ -3639,7 +3761,7 @@ class Pool:
                     self.cv.notify_all()
         threading.Thread(target=wait, daemon=True, name=f"stop-{r.name}").start()
 
-    def settle(self, timeout=20.0):
+    def settle(self, timeout=65.0):    # a runner may take up to 60 s to write its conversation (Runner.stop)
         """Wait (without the lock held) until the runners being unloaded have exited and given their memory back."""
         with self.cv:
             self.cv.wait_for(lambda: not self.stopping, timeout=timeout)
@@ -3795,6 +3917,21 @@ class Pool:
             return r.start()
         except EngineError as e:
             err, (too_new, proj) = e, r.failure()
+        if getattr(r, "margin", FIT_MARGIN) < FIT_MARGIN and _OUT_OF_MEMORY.search(r.failure_text() + r._log_end()):
+            print(f"gnoc-engine: {shown(r.name)}: out of GPU memory with {r.margin} MiB left free; loading it again with "
+                  f"{FIT_MARGIN}", flush=True)
+            tight = make
+
+            def wide():
+                w = tight()
+                w.wide_margin = True
+                return w
+            make = wide
+            r = make()
+            try:
+                return r.start()
+            except EngineError as e:
+                err, (too_new, proj) = e, r.failure()
         why = (r.failure_text() + "\n" + r._log_end()) if too_new else ""
         if too_new and _TENSOR_ONLY.search(why) and not _NEWER_ONLY.search(why):
             # tensors missing: a newer llama.cpp may expect ones this file lacks, but a part of the file that is
@@ -5442,7 +5579,7 @@ def start(wait=15):
 
 def stop():
     """End the background engine. True when it stopped, None when it was not running, False when it is still
-    answering 10 s later (it said "stopped" then too)."""
+    answering a minute later (a loaded model writes its conversation to disk first) (it said "stopped" then too)."""
     d = running()
     if not d:
         return None
@@ -5451,7 +5588,7 @@ def stop():
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(d["pid"]))], capture_output=True)
         else:
             os.kill(int(d["pid"]), signal.SIGTERM)
-    for _ in range(100):
+    for _ in range(600):
         if not running():
             return True
         time.sleep(0.1)

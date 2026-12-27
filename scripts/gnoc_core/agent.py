@@ -341,7 +341,8 @@ CLOSING_MAX_TOKENS = 3072
 # small talk ("hello", "thanks"): SMALL_TALK_SYSTEM asks for one or two sentences, so the reply is capped here. Without
 # a cap a small local model that starts repeating its introduction keeps going until the repetition check fires, and
 # the check fires late: a pasted "hello" reply ran 576 characters of the same paragraph before it stopped (GreyNOC
-# 2026-12-13). 160 tokens is about four sentences of plain English.
+# 2026-12-13). 160 tokens is about four sentences of plain English, and too few for a tool call: it holds only for a step
+# that is offered no tools.
 SMALL_TALK_MAX_TOKENS = 160
 
 def _spinning(fn, spin, label):
@@ -1696,7 +1697,8 @@ class Agent:
         state = {"streaming": False, "md": None}
         # A greeting or small talk gets no reasoning pass: "hello" with qwen3 thinking on, on one computer with no
         # GPU to spare, sat on "Thinking" past 30 s and was interrupted (GreyNOC 2026-11-22, a public install).
-        state["small_talk"] = bool(is_small_talk(own_text))
+        # "yes" to an offered plan is one of the small-talk words too, but it carries the work on: it thinks as usual.
+        state["small_talk"] = bool(is_small_talk(own_text)) and not self.ctx.s["_turn_continues"]
         if root() != WS:
             # the tree as this turn found it: what "failing before your change" is measured against
             from gnoc_core import intent as _intent_mod
@@ -1815,14 +1817,18 @@ class Agent:
                         # small talk: no reasoning pass, unless this model reasons in its content anyway
                         # (_chat_think, GreyNOC 2026-11-25)
                         _off_once = state.pop("think_off_once", False)
-                        m = llm_chat(model, host, _mark_notices(msgs, _own), tools=_live_tools(tools, self.ctx), on_text=on_text,
+                        _offered = _live_tools(tools, self.ctx)
+                        m = llm_chat(model, host, _mark_notices(msgs, _own), tools=_offered, on_text=on_text,
                                      think=_arm_gate(
                                          False if _off_once
                                          else _chat_think(model, True) if state.get("small_talk")
                                          else (state["think_cap"] if "think_cap" in state and _lead_think(model)
                                                else _chat_think(model))),
                                      on_think=SPIN.thought, retry=False,
-                                     num_predict=SMALL_TALK_MAX_TOKENS if state.get("small_talk") else None)
+                                     # never on a step that can call a tool: "yes" got its tools AND the cap, so
+                                     # every plan call was cut off part-way and refused (GreyNOC 2026-12-27)
+                                     num_predict=SMALL_TALK_MAX_TOKENS if state.get("small_talk") and not _offered
+                                     else None)
                     except _STREAM_ERRORS as e:
                         if state["streaming"] and not _TOOLCALL_PARSE_FAIL.search(str(e)):
                             raise  # half an answer is already on screen: a retry would double it
