@@ -291,10 +291,11 @@ def cap_think(host, model, think):
             return think
     except Exception:  # noqa: BLE001
         return think
-    m = str(model).lower()
-    if "gpt-oss" in m:
+    from .modelkind import think_kind
+    kind = think_kind(model, host)
+    if kind == "level":
         return "low"
-    if "qwen3" in m:
+    if kind == "switch":
         return False
     return think
 
@@ -338,41 +339,180 @@ def stable_tools(store, host, model, candidates, fitted, budget, tokens):
 
 
 # ---- the call in flight, for the spinner --------------------------------------------------------------------------
+#
+# What the model is doing right now, in words. "Thinking 720s" looked the same whether the model was being loaded,
+# was reading a long conversation, or was half way through writing a file, and people wrote in to ask whether it was
+# stuck (GreyNOC 2026-12-27). gnoc's engine says which it is ("progress" rows); with any other server the phases that
+# can be told apart from outside are.
+#
+#   load   the model is not in memory yet        queue  it is answering somebody else (a worker) first
+#   read   reading the prompt                    call   writing a tool call, which has no text to show
+#   wait   sent, nothing back yet                ""     writing or thinking: the words themselves show it
 
-def call_started(host, model, body):
+WATCH_AFTER_S = 1.0     # an answer that starts sooner needs no explaining (and no request to ask about it)
+WATCH_EVERY_S = 2.0
+LOAD_STALL_S = 600.0    # a 20 GB file from a slow disk takes minutes; the engine has its own load timeout
+_owner = [None]         # the thread whose model call the spinner on screen is about (Spinner.start sets it)
+_IDLE = {"until": 0.0, "first": 0.0, "state": None, "expect": 0.0, "phase": "", "since": 0.0, "beat": 0.0, "done": 0,
+         "cached": 0, "total": 0, "name": "", "about": "", "chars": 0, "n": 0, "told": False, "wall": 0.0, "id": None, "thread": None}
+_call.update(_IDLE)
+
+
+def own(thread_id):
+    """The spinner now describes this thread's work: another thread's call is not what it waits for."""
+    _owner[0] = thread_id
+    if thread_id is not None and _call["thread"] not in (None, thread_id):
+        _call.update(_IDLE)
+
+
+def _mine():
+    return _owner[0] in (None, threading.get_ident())
+
+
+def _phase(name):
+    if _call["phase"] != name:
+        _call.update(phase=name, since=time.time())
+
+
+def call_started(host, model, body, wall=0.0):
+    if not _mine():
+        return
+    now = time.time()
+    _call.update(_IDLE, thread=threading.get_ident(), id=object(), phase="wait", since=now, beat=now, wall=float(wall or 0))
     try:
         state = offload(host, model)
         slow = state in ("cpu", "partial")
         expect = expected_read_s(host, model, body, state) if slow else 0.0
-        _call.update(state=state if slow else None, first=0.0, expect=expect, until=time.time() + expect * 1.6)
+        _call.update(state=state if slow else None, expect=expect, until=time.time() + expect * 1.6)
     except Exception:  # noqa: BLE001
-        _call.update(state=None, first=0.0, expect=0.0, until=0.0)
+        pass
+    addr = _addr(host)
+    if addr:
+        threading.Thread(target=_watch, args=(_call["id"], addr, model), daemon=True, name="gnoc-model-watch").start()
+
+
+def _watch(call_id, addr, model):
+    """Until the first word comes back: is the model still being loaded, busy with another request, or reading?"""
+    time.sleep(WATCH_AFTER_S)
+    while _call["id"] is call_id and _call["phase"] in ("wait", "load", "queue"):
+        where = _where(addr, model)
+        if _call["id"] is not call_id or _call["phase"] not in ("wait", "load", "queue"):
+            return
+        if where:
+            _phase(where)
+        time.sleep(WATCH_EVERY_S)
+
+
+def _where(addr, model):
+    """'load' | 'queue' | 'wait' (it is in memory and has this request), or '' when the server does not say."""
+    try:
+        with urllib.request.urlopen("http://" + addr + "/api/ps", timeout=2) as r:
+            d = json.loads(r.read().decode())
+        rows = d.get("models")
+    except Exception:  # noqa: BLE001
+        return ""
+    if not isinstance(rows, list):
+        return ""
+    names = {str(model), str(model) + ":latest"}
+    row = next((x for x in rows if isinstance(x, dict) and names & {x.get("name"), x.get("model")}), None)
+    if row is None:
+        return "load"
+    return "queue" if int(row.get("active") or 0) > 1 else "wait"
+
+
+def progress(row):
+    """A progress row from gnoc's engine: {"phase": "read", done, cached, total} or {"phase": "call", name, chars}."""
+    if not _mine():
+        return
+    _call.update(beat=time.time(), told=True)
+    if row.get("phase") == "read":
+        _phase("read")
+        _call.update(done=int(row.get("done") or 0), cached=int(row.get("cached") or 0), total=int(row.get("total") or 0))
+    elif row.get("phase") == "call":
+        _call["first"] = _call["first"] or time.time()
+        _phase("call")
+        _call.update(name=str(row.get("name") or ""), about=" ".join(str(row.get("about") or "").split())[:40], chars=int(row.get("chars") or 0), n=int(row.get("n") or 1))
 
 
 def first_byte():
+    """A word of the answer or of the reasoning."""
+    if not _mine():
+        return
+    now = time.time()
+    _call["beat"] = now
     if not _call["first"]:
-        _call["first"] = time.time()
+        _call["first"] = now
+    if _call["phase"]:
+        _phase("")
 
 
 def call_ended():
-    _call.update(state=None, first=0.0, expect=0.0, until=0.0)
+    if _mine():
+        _call.update(_IDLE)
+
+
+def beat():
+    """When the model last gave a sign of life in the call in flight (0 when there is none)."""
+    return _call["beat"]
+
+
+def doing():
+    """(what, detail) for the status line while the model has no words to show, else ("", "")."""
+    c = dict(_call)
+    if not c["phase"]:
+        # words came, then nothing: a server that does not report progress holds a tool call until it is whole
+        if c["first"] and not c["told"] and not c["state"] and time.time() - c["beat"] > 8:
+            return "Writing a tool call", "this model server shows it only when it is whole"
+        return "", ""
+    for_s = time.time() - c["since"]
+    if c["phase"] == "load":
+        return "Loading the model", "into memory; only the first message waits for this"
+    if c["phase"] == "queue":
+        return "Waiting for the model", "it is finishing another request first"
+    if c["phase"] == "read":
+        todo, did = c["total"] - c["cached"], c["done"] - c["cached"]
+        if todo <= 0 or for_s < 0.7:
+            return "", ""
+        left = for_s * (todo - did) / did if did > 0 and for_s > 3 else 0
+        return ("Reading the conversation", f"{min(99, max(0, 100 * did // todo))}%"
+                + (f", about {_span(left)} left" if left > 5 else ""))
+    if c["phase"] == "call":
+        name = c["name"] or "tool"
+        size = f"{c['chars'] / 1000:.1f}k" if c["chars"] >= 1000 else str(c["chars"])
+        if name in ("write_file", "edit_file", "apply_patch") and c["about"]:
+            what = f"Writing {c['about']}"      # the file, not the tool: that is what somebody waits for
+        else:
+            what = f"Writing the {name} call"
+        return what, f"{size} characters so far" if c["chars"] >= 200 else ""
+    if for_s > 3 and not c["state"]:
+        return "Reading the conversation", ""
+    return "", ""
 
 
 def stall_after(default):
     """Seconds of quiet before the spinner may call the model stalled. On the CPU the quiet before the first
     token is the prompt being read, and the quiet after it is a tool call the server sends whole."""
-    if _call["state"] and not _call["first"] and time.time() > _call["until"] + 30:
-        call_ended()   # a call that failed before its first byte never said it ended
+    if _call["state"] and not _call["first"] and not _call["told"] and time.time() > _call["until"] + 30:
+        _call.update(_IDLE)   # a call that failed before its first byte never said it ended
+    if _call["phase"] in ("load", "queue"):
+        return max(default, LOAD_STALL_S)
     if not _call["state"]:
+        if _call["phase"] == "wait" or (_call["first"] and not _call["told"]):
+            return max(default, 90.0)     # a server with no progress rows is quiet while it reads, and for a whole call
         return default
     if _call["first"]:
         return max(default, STALL_AFTER_FIRST_TOKEN)
     return max(default, _call["expect"] * 1.6)
 
 
+def gives_up_in(quiet):
+    """Seconds until gnoc itself ends a call that has gone silent, or 0 when it is not known."""
+    return max(0.0, _call["wall"] - quiet) if _call["wall"] else 0.0
+
+
 def quiet_hint(quiet, default=25):
     """What to say instead of 'stalled' while a slow model is quiet for a reason, else ''."""
-    if not _call["state"] or quiet <= default:
+    if not _call["state"] or quiet <= default or _call["told"] or _call["phase"] in ("load", "queue"):
         return ""
     where = "on the CPU" if _call["state"] == "cpu" else "partly on the CPU"
     if _call["first"]:

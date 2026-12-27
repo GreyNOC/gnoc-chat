@@ -9,6 +9,7 @@ import contextlib
 import io
 import os
 import threading
+import time
 
 # The one tool whose arguments name a recipient. Drafting never sends (only a typed /send does, and /send is
 # refused over the gateway), but a gateway session has no business composing mail to anyone from a phone
@@ -44,6 +45,22 @@ class _Capture(io.TextIOBase):
 
     def flush(self):
         return None
+
+
+HEARTBEAT_S = 20.0
+
+
+def _heartbeat(G, cap, on_progress, over):
+    """Between the lines a turn prints there can be minutes of nothing (a long prompt, a long file being written): say
+    what is going on and for how long, so a phone does not show the same "working ..." the whole time (2026-12-27)."""
+    t0 = time.time()
+    while not over.wait(HEARTBEAT_S):
+        try:
+            from gnoc_core.ui import clock
+            what = G.SPIN.status_text() or "Working"
+            on_progress(f"{cap.text}\n[{what} · {clock(time.time() - t0)} so far]")
+        except Exception:  # noqa: BLE001 - progress is a convenience
+            pass
 
 
 def configure(G, state_dir):
@@ -98,6 +115,10 @@ class AgentRunner:
             for t in untrusted:
                 self.G.remember_untrusted(a.ctx, t)    # and an argument copied out of it asks every time
         cap = _Capture(on_progress)
+        over = threading.Event()
+        if on_progress is not None:
+            threading.Thread(target=_heartbeat, args=(self.G, cap, on_progress, over), daemon=True,
+                             name="gnoc-gateway-heartbeat").start()
         try:
             with contextlib.redirect_stdout(cap), contextlib.redirect_stderr(cap):
                 answer = a.turn(text)
@@ -106,6 +127,7 @@ class AgentRunner:
                                if m.get("role") == "assistant" and (m.get("content") or "").strip()), "")
             return (answer or "").strip() or "gnoc returned no answer"
         finally:
+            over.set()
             a.ctx.remote_approver = None
             a.s["auto"] = False
             a.s.pop("approvals_off", None)

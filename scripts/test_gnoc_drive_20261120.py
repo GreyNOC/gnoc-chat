@@ -6021,7 +6021,7 @@ class LocalWindowIsOneKnobDefault32k20261210(unittest.TestCase):
         with unittest.mock.patch.object(G.urllib.request, "urlopen", urlopen):
             with self.assertRaises(Exception):
                 G._llm_chat_once("lead-35b", "local", [{"role": "user", "content": "hi"}])
-        return sent[0]["options"]
+        return sent[-1]["options"]   # before it, gnoc may ask the server what the model can do (/api/show)
 
     def test_a_model_the_engine_holds_under_the_setting_is_asked_for_the_setting(self):
         self.assertEqual(self._sent(16384).get("num_ctx"), 32768, "the wrapper's pinned 16k does not hold it there")

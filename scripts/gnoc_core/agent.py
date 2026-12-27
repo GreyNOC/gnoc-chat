@@ -2,6 +2,7 @@
 from .runtime import bind
 from .approval import APPROVAL_HINT
 from . import mission
+from . import modelkind as _modelkind
 from . import receipts as _receipts
 from .compact import chat_kwargs as _compact_kwargs
 from .lineage import for_session as _lineage_for
@@ -103,8 +104,9 @@ def _raw_call_markup(answer):
     note, the add-a-method request reading as done (drive 2026-12-10, turn 517). An answer that EXPLAINS the
     syntax puts it in a fence."""
     import re
+    from gnoc_core.calltext import has_markup
     bare = re.sub(r"(?s)```.*?```", "", str(answer or ""))
-    return bool(re.search(r"</?tool_call>|<function[=>]\s*\w", bare))
+    return bool(re.search(r"</?tool_call>|<function[=>]\s*\w", bare)) or has_markup(bare)
 
 
 def _asks_picture_questions(answer):
@@ -142,6 +144,8 @@ def _strip_call_markup(answer):
     text = re.sub(r"(?s)<tool_call>.*?(?:</tool_call>|\Z)", "", text)
     text = re.sub(r"(?s)<function=[A-Za-z_]\w*>.*?(?:</function>|\Z)", "", text)
     text = re.sub(r"</?tool_call>|</function>", "", text)
+    from gnoc_core.calltext import strip
+    text = strip(text)
     text = re.sub(r"\x00(\d+)\x00", lambda m: keep[int(m.group(1))], text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
@@ -490,7 +494,8 @@ class Agent:
         the end of a cut-off turn; the live history is left as it is."""
         _close_dangling, contextlib = bind("_close_dangling", "contextlib")
         with contextlib.suppress(Exception):   # a checkpoint that cannot be written must never end the turn
-            self.save(history=_close_dangling(list(msgs[1:])))
+            self._so_far = _close_dangling(list(msgs[1:]))
+            self.save(history=self._so_far)
 
     def reset(self):
         """A new conversation in this window; the old one stays saved for /resume."""
@@ -995,6 +1000,9 @@ class Agent:
                 self.save()
             return answer
         _made_before = len(self.s.get("_images_made") or [])
+        self._so_far = None
+        _outer_t0 = getattr(SPIN, "turn_t0", 0.0)
+        SPIN.turn_t0 = _outer_t0 or t0   # a turn inside a turn keeps the outer clock
         try:
             try:
                 answer = self._turn(user_text, deep)
@@ -1009,6 +1017,7 @@ class Agent:
                     with contextlib.suppress(Exception):
                         self.s.setdefault("history", []).append({"role": "assistant", "content": answer})
             finally:
+                SPIN.turn_t0 = _outer_t0
                 # the prompt bar caches ctx% for 2 s and repaints while the turn streams, when the history
                 # does not hold the turn yet: without this the first prompt after a turn showed the turn's
                 # START (ctx 0% under a footer saying ctx 1%, 2026-11-18 QA/QC)
@@ -1042,6 +1051,10 @@ class Agent:
             partial = TYPED.stop()  # echo back on: the shell must never be left without it
             if partial:
                 TYPED.push(partial)
+        if getattr(self, "_so_far", None):
+            # the turn died outside its own step loop (after its last step, or while tidying up): what it did is in
+            # the checkpoint only, and this save would have written the chat from BEFORE the turn over it (2026-12-27)
+            self.s["history"], self._so_far = self._so_far, None
         try:
             self.save()
             saved = "chat saved"
@@ -1988,9 +2001,9 @@ class Agent:
                     # later hunt step with the greeting it gave to "hello" (gnoc code window, 2026-12-14). Sampled
                     # as its makers publish (llm.sampling, with a presence penalty against repeats), a fresh try with
                     # thinking still on usually gets out of the loop, so only a second loop turns it off.
-                    _keep_think = ("qwen3" in model.lower() and os.environ.get("GNOC_STOCK_SAMPLING") != "1"
+                    _keep_think = (_modelkind.think_kind(model, host) == "switch" and os.environ.get("GNOC_STOCK_SAMPLING") != "1"
                                    and state["think_loops"] < 2)
-                    if "gpt-oss" in model.lower():
+                    if _modelkind.think_kind(model, host) == "level":
                         state["think_cap"] = "low"
                     elif not _keep_think:
                         state["think_cap"] = False
@@ -2451,7 +2464,7 @@ class Agent:
                     say(dim("  ⎿  ") + orange("✻ ") + dim("it wrote a tool call as malformed text; sending it back "
                                                            "to make it"))
                     msgs.append({"role": "user", "content":
-                                 "You wrote a tool call as <tool_call> text, and its markup is malformed, so NOTHING "
+                                 "You wrote a tool call as text, and its markup is malformed, so NOTHING "
                                  "ran. Make the call now with the tool interface, using only the arguments the tool "
                                  "accepts. Do not write calls as text again."})
                     continue
@@ -3809,6 +3822,7 @@ class Agent:
         with contextlib.suppress(Exception):
             self._turn_receipts(msgs, turn_start, _rcpt_from, answer)
         # a refusal left in the history makes the next answer a refusal too: never keep one
+        self._so_far = None   # the live history has the whole turn from here on
         self.s["history"] = _close_dangling([m for m in msgs[1:] if not (
             m["role"] == "assistant" and not m.get("tool_calls") and is_refusal(m.get("content")))])
         _compact(self.s["history"], ctx_for(host, model), overhead=_tool_tokens(tools), **compact_kw)
@@ -3816,7 +3830,9 @@ class Agent:
             say(dim("  ⎿  ") + yellow("compaction could not archive the folded messages "
                                      f"({compact_kw['lineage'].last_error[:120]}); the notes are all that is left"))
         self.save()
-        if self.s.get("learn", True) and (state.get("used_tools") or is_directive) and not self.interrupted \
+        # a hunt turn that ran nothing has nothing to teach: a stalled hunt spent a model call on its lesson book after
+        # every one of its empty turns (a customer's report, 2026-12-27)
+        if self.s.get("learn", True) and state.get("used_tools") and not self.interrupted \
                 and not os.environ.get("GNOC_NO_LEARN"):   # a test drive must not write GreyNOC's lesson book
             start_reflection(msgs[turn_start:], self.ctx.program)
         self._skill_hint = skill_hint   # turn() says it once the done gate has passed

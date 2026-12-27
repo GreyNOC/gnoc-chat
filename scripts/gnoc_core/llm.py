@@ -7,6 +7,8 @@ import gnoc_edition
 import re
 import threading
 
+from . import calltext
+from . import modelkind
 from . import providers as _providers
 from .runtime import bind
 
@@ -798,7 +800,7 @@ def _role_set(role, spec):
 KEEP_ALIVE = os.environ.get("GNOC_KEEP_ALIVE") or "10m"   # D84: Ollama's 5-minute default unloaded the 35B between
 
 
-def sampling(model, think=None):
+def sampling(model, think=None, host=None):
     """The sampling a model family's makers publish, for the local families whose defaults loop; {} for the rest.
 
     Every local call ran at temperature 0.3 and nothing else. The Qwen3 family (Qwen3, 3.5, 3.6 and their distills)
@@ -809,8 +811,7 @@ def sampling(model, think=None):
     penalty of up to 2 for quantized builds, which is what runs here. GNOC_PRESENCE_PENALTY overrides the penalty
     (0 turns it off); GNOC_STOCK_SAMPLING=1 goes back to the plain temperature 0.3.
     """
-    m = str(model or "").lower()
-    if "qwen3" not in m or os.environ.get("GNOC_STOCK_SAMPLING") == "1":
+    if os.environ.get("GNOC_STOCK_SAMPLING") == "1" or not modelkind.qwen3_like(model, host):
         return {}
     try:
         pp = float(os.environ.get("GNOC_PRESENCE_PENALTY", "1.5"))
@@ -825,19 +826,20 @@ def sampling(model, think=None):
     return out
 
 
-def _think_opt(model):
+def _think_opt(model, host=None):
     (
         effort,
     ) = bind(
         "effort",
     )
     m = model.lower()
-    if "gpt-oss" in m:
+    kind = modelkind.think_kind(model, host)
+    if kind == "level":
         t = effort()["think"]
         if "abliterated" in m:  # it reasons 2-4x longer than stock at the same level (23-35 s an answer at medium)
             t = {"high": "medium", "medium": "low"}.get(t, t)
         return t
-    if "qwen3" in m:
+    if kind == "switch":
         return effort()["qwen_think"]
     return None
 
@@ -898,16 +900,16 @@ def _lead_think(model):
     )
     if not THINK_UI[0]:
         return False
-    m = model.lower()
+    kind = modelkind.think_kind(model)
     on_cpu = os.environ.get("GNOC_THINK_ON_CPU") != "1" and runs_on_cpu(model) is True
-    if "qwen3" in m and on_cpu:
+    if kind == "switch" and on_cpu:
         # a computer with no GPU for the model: qwen3's reasoning pass made "hello" wait past 30 s (GreyNOC
         # 2026-11-22, a public install under WSL). It answers directly; GNOC_THINK_ON_CPU=1 keeps reasoning on.
         return False
-    if "gpt-oss" in m:
+    if kind == "level":
         return "low" if on_cpu else effort()["think"]      # a depth word; it cannot be turned off
-    if "qwen3" in m:
-        return True                   # the stream itself, whatever the dial says
+    if kind == "switch":
+        return True                   # the stream itself; how MUCH it may think is the dial's (llmwire._think_budget)
     return _think_opt(model)          # any other family: unchanged
 
 
@@ -1387,6 +1389,12 @@ def _llm_chat_once(model, host, messages, tools=None, on_text=None, num_predict=
         "llm_endpoints", "re",
     )
     messages = _ensure_user_turn(messages)
+    quiet = on_text = calltext.Quiet(on_text) if on_text else None   # DeepSeek's call markup never reaches the screen
+
+    def _made(msg):
+        if quiet:
+            quiet.end()
+        return calltext.lift(msg, tools)   # ... and a call that arrived as text is made a call (lead and workers)
     if llm_endpoints.is_cloud(host) or str(model or "").endswith(":cloud") or "-cloud:" in str(model or ""):
         # his /privacy switch: with cloud off or local-only on, nothing goes to a cloud model (2026-11-24). An Ollama
         # ":cloud" model looks local but Ollama forwards the chat to ollama.com.
@@ -1414,7 +1422,7 @@ def _llm_chat_once(model, host, messages, tools=None, on_text=None, num_predict=
         _econ_llm(f"{mdl}@{host}", _providers.usage_tokens(u) or _approx_tokens(messages, out.get("content") or ""))
         text = re.sub(r"<think>.*?</think>", "", out.get("content") or "", flags=re.S)
         out["content"] = (text.rsplit("</think>", 1)[1] if "</think>" in text else text).strip()
-        return out
+        return _made(out)
     if host == "split":
         out = _openai_chat(messages, tools, on_text, num_predict, on_think, timeout, think=think)
         u = _take_usage(out)   # ECON: usage when present, else len/4
@@ -1423,10 +1431,15 @@ def _llm_chat_once(model, host, messages, tools=None, on_text=None, num_predict=
         if "</think>" in text:
             out["_reasoning"] = text.rsplit("</think>", 1)[0]   # for stalled_call; popped before history
         out["content"] = (text.rsplit("</think>", 1)[1] if "</think>" in text else text).strip()
-        return out
-    out = _ollama_chat(model, host, messages, tools, on_text, num_predict, think, on_think, timeout, fmt)
+        return _made(out)
+    from . import cpumode
+    try:
+        out = _ollama_chat(model, host, messages, tools, on_text, num_predict, think, on_think, timeout, fmt)
+    except BaseException:
+        cpumode.call_ended()   # a call that died is not "still reading": the status line would go on saying so
+        raise
     _take_usage(out)
-    return out
+    return _made(out)
 
 
 def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=None, think=None, on_think=None,
@@ -1466,8 +1479,8 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
         # only: the cloud and split paths above return before this and rely on the prompt.
         body["format"] = fmt
     if think is None:
-        think = _think_opt(model)
-    elif not isinstance(think, bool) and "gpt-oss" not in model.lower():
+        think = _think_opt(model, host)
+    elif not isinstance(think, bool) and modelkind.think_kind(model, host) != "level":
         # a gpt-oss reasoning-DEPTH word ("low"/"medium"/"high") means nothing to another family: off
         think = False
     # An explicit True/False from the caller is honoured for every family. Without this, _lead_think()
@@ -1479,10 +1492,18 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
     think = cpumode.cap_think(host, model, think)
     if think is not None:
         body["think"] = think
-    body["options"].update(sampling(model, think))
+    body["options"].update(sampling(model, think, host))
+    # gnoc's own fields, which gnoc's engine reads and Ollama ignores: rows that say what the model is doing while it
+    # has no text to show, and how many tokens it may think for at this effort (the engine then closes the think
+    # block, so the step goes on to its answer or its call instead of being cut and asked again)
+    from . import llmwire as _wire
+    think_budget = _wire._think_budget(ctx_for(host, model))
+    body["progress"] = True
+    if think is not False and modelkind.think_kind(model, host) == "switch":
+        body["think_budget"] = max(1, think_budget // 4)
     body["keep_alive"] = cpumode.keep_alive(host, model, KEEP_ALIVE)
     wall = cpumode.read_timeout(host, model, timeout, LLM_READ_TIMEOUT, body)
-    cpumode.call_started(host, model, body)
+    cpumode.call_started(host, model, body, wall)
     url = f"http://{llm_endpoints.HOSTS[host]}/api/chat"
     fixes = set()  # each server-side complaint is repaired once, then the call is retried once
     while True:
@@ -1531,10 +1552,11 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
             raise RuntimeError(f"{model}@{host}: HTTP {e.code} {detail}")
     content, calls, thinking, thought = [], [], False, []
     degenerate = False
+    pieces = 0          # tool-call tokens already counted
+    capped = False      # the engine said it holds the thinking to the budget itself
     cut_short = False   # the server stopped it at the output-token limit (done_reason "length")
     think_tail, think_n, think_loop, think_long, think_chars = "", 0, False, False, 0
-    _wire = __import__("gnoc_core.llmwire", fromlist=["_think_loop"])
-    _think_loop, think_budget = _wire._think_loop, _wire._think_budget()
+    _think_loop = _wire._think_loop
     t0, tin, tout = time.time(), 0, 0
     with resp:
         for line in resp:
@@ -1548,6 +1570,16 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
                 raise RuntimeError(f"{model}@{host}: malformed stream chunk from Ollama: {line[:80]!r}")
             if chunk.get("error"):
                 raise RuntimeError(f"{model}@{host}: {chunk['error']}")
+            prog = chunk.get("progress")
+            if isinstance(prog, dict):
+                cpumode.progress(prog)
+                if prog.get("phase") == "call":   # the arguments are tokens too: the counter froze for a whole file
+                    MON.tick(max(0, int(prog.get("pieces") or 0) - pieces))
+                    pieces = int(prog.get("pieces") or 0)
+                if prog.get("think_budget") and "think_budget" in body and not capped:
+                    capped = True
+                    think_budget *= 2   # the engine ends the thinking itself; this stays only as the backstop
+                continue
             cpumode.first_byte()
             if chunk.get("done"):
                 tin, tout = chunk.get("prompt_eval_count") or 0, chunk.get("eval_count") or 0

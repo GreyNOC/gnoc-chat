@@ -4122,7 +4122,26 @@ def to_openai(body, man):
     elif isinstance(think, str) and think:
         req["chat_template_kwargs"] = {"enable_thinking": True, "reasoning_effort": think}
         req["reasoning_effort"] = think
+    budget = think_budget(body)
+    if budget:
+        req["reasoning_budget_tokens"], req["reasoning_budget_message"] = budget, THINK_BUDGET_SAYS
+    if body.get("progress") is True:
+        req["return_progress"] = True
     return req
+
+
+# What the model reads as its own last thought when the thinking budget runs out: the think block is then closed for
+# it and it goes on to the answer or the tool call, with everything it worked out still in front of it.
+THINK_BUDGET_SAYS = "\n\nThat is enough thinking. I will act on what I have now.\n"
+PROGRESS_EVERY_S = 0.4
+
+
+def think_budget(body):
+    """The tokens this request may think for ("think_budget", gnoc's own field; Ollama clients never send it), or 0."""
+    n = body.get("think_budget")
+    if body.get("think") is False or isinstance(n, bool) or not isinstance(n, int):
+        return 0
+    return max(n, 0)
 
 
 def _last_call_id(msgs):
@@ -4157,6 +4176,12 @@ def _dropped(r, e):
                        + (f": {r.log_tail(2)}" if not r.alive() else ""), 502)
 
 
+def _call_about(args):
+    """The file or the command a half-written tool call is about, once the model has written that much of it."""
+    m = re.search(r'"(?:path|file_path|filename|command|url|query)"\s*:\s*"((?:[^"\\]|\\.){1,200})"', args[:2000])
+    return m.group(1)[:60] if m else ""
+
+
 def chat_stream(r, body, man):
     """Yield Ollama /api/chat chunks (dicts) for one request against runner r."""
     images = any(isinstance(m, dict) and m.get("images") for m in body.get("messages") or [])
@@ -4173,6 +4198,11 @@ def chat_stream(r, body, man):
     think = body.get("think")
     pre = think_prefill(body, man)   # a prefilled closed think block comes back at the start of the content: cut it
     held = [""] if pre else None
+    # "progress": true (gnoc's own field): rows with a "progress" object say what the model is doing while there is no
+    # text to show. Reading the prompt and writing a long tool call were both minutes of silence, and people took a
+    # working model for a stuck one (GreyNOC 2026-12-27).
+    tell = body.get("progress") is True
+    told, pieces = 0.0, 0
     t0 = time.time()
     c = r.conn(timeout=float(os.environ.get("GNOC_ENGINE_READ_TIMEOUT", "1800")))
     try:
@@ -4206,6 +4236,11 @@ def chat_stream(r, body, man):
                 raise _upstream_error(500, data)
             usage = d.get("usage") or usage
             timings = d.get("timings") or timings
+            pp = d.get("prompt_progress")
+            if tell and isinstance(pp, dict):
+                yield dict(chunk(), progress={"phase": "read", "done": int(pp.get("processed") or 0),
+                                              "cached": int(pp.get("cache") or 0), "total": int(pp.get("total") or 0),
+                                              "think_budget": think_budget(body)})
             for ch in d.get("choices") or []:
                 delta = ch.get("delta") or {}
                 lp = [{k: t.get(k) for k in ("token", "logprob", "bytes", "top_logprobs") if k in t}
@@ -4231,6 +4266,12 @@ def chat_stream(r, body, man):
                     slot["id"] = tc.get("id") or slot["id"]
                     slot["name"] += fn.get("name") or ""
                     slot["args"] += fn.get("arguments") or ""
+                    pieces += 1
+                    if tell and time.time() - told >= PROGRESS_EVERY_S:
+                        told = time.time()
+                        yield dict(chunk(), progress={"phase": "call", "name": slot["name"], "chars": len(slot["args"]),
+                                                      "n": len(calls), "pieces": pieces,
+                                                      "about": _call_about(slot["args"])})
         if calls:
             out = []
             for i in sorted(calls):
@@ -4590,7 +4631,8 @@ def ps():
         out.append({"name": shown(r.name), "model": shown(r.name), "size": r.man.get("size") or 0,
                     "digest": r.man.get("digest") or "", "details": _details(r.man),
                     "expires_at": exp.isoformat(), "size_vram": r.size_vram(), "context_length": r.ctx,
-                    "context_auto": bool(getattr(r, "auto", False)), "runner": "llamacpp"})
+                    "context_auto": bool(getattr(r, "auto", False)), "runner": "llamacpp",
+                    "active": int(getattr(r, "active", 0) or 0)})
         if r.man.get("mmproj") and r.text_only():
             out[-1]["vision_note"] = (f"text only: llama.cpp {build_info().get('tag') or ''} cannot load its vision "
                                       "projector, so it cannot read images (gnoc engine update)")
@@ -4614,7 +4656,9 @@ def ps():
             for j in QUANT_JOBS.values() if not j.get("finished")]
     jobs += [{"name": shown(k), "target": t, "est": e, "queued": True, "percent": 0}
              for k, (t, e) in list(_QUANT_QUEUE.items())]
-    return {"models": out, "quantizing": jobs} if jobs else {"models": out}
+    # a model being loaded is in no row yet: without its name a client sees "nothing loaded" and cannot say "loading"
+    row = {"models": out, "loading": [shown(k) for k in sorted(POOL.loading)]}
+    return dict(row, quantizing=jobs) if jobs else row
 
 
 def repair_json_args(text):

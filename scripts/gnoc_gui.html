@@ -466,6 +466,7 @@ function handle(e){
  else if(e.kind==="approval_done"){unnotify("gnoc-appr-"+e.id);const d=$("a-"+e.id);if(d){d.classList.add("done");d.removeAttribute("role");
   d.querySelector(".row").outerHTML='<div class="verdict '+(e.yes?"y":"n")+'">'+(e.yes?"\u2713 Allowed":"\u2715 Denied")+"</div>";
   if(d.contains(document.activeElement)||document.activeElement===d)box.focus()}refreshState();setTitle(curTitle)}
+ else if(e.kind==="doing"){if(busy&&e.text)ensureWork().querySelector(".step").textContent=e.text}
  else if(e.kind==="status"){if(busy&&!e.busy)loadUsage();setBusy(e.busy,e.note)}
  else if(e.kind==="note"){add(el("div","msg sys")).textContent=e.text}
  else if(e.kind==="sessions"){refreshSessions()}

@@ -349,9 +349,10 @@ def _bash_gates(ctx, command):
     )
     if BASH_DENY.search(command):
         return "refused: that command is on the agent's deny list"
-    if gnoc_secrets.shell_reads_secret(command, cwd=bind("root")[0]()):
-        return ("refused: that command reads a credential store or dumps the environment. Secrets never enter the "
-                "chat; refer to a credential by its name and let the tool that needs it read it."
+    why = gnoc_secrets.shell_secret_why(command, cwd=bind("root")[0]())
+    if why:
+        return (f"refused before it ran (credential guard): {why}. Secrets never enter the chat; refer to a credential "
+                "by its name and let the tool that needs it read it. The same command in another form is refused too."
                 + _session_hint(ctx))
     why = _sudo_gate(command)
     if why:

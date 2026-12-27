@@ -7,6 +7,8 @@ import socket
 
 import llm_endpoints
 
+from .runtime import bind
+
 
 # How many times anything has been cut out of what the model sees (compaction here or in gnoc_core.compact). read_file
 # answers a re-read of a whole file with "already shown in full" only when nothing was cut since that read: the lead
@@ -420,14 +422,22 @@ THINK_BUDGET_CHARS = 12_000
 THINK_BUDGET_MIN = 4_000
 
 
-def _think_budget():
-    """The reasoning budget for one step: GNOC_THINK_BUDGET (characters, at least THINK_BUDGET_MIN), else the
-    default. A value that is not a number is ignored."""
+def _think_budget(ctx=0):
+    """The reasoning budget for one step, in characters: GNOC_THINK_BUDGET (at least THINK_BUDGET_MIN), else what the
+    effort level gives (gnoc_agent.EFFORTS "think_tokens"; medium is the old fixed 12,000), and never more than a
+    quarter of the context window. A value that is not a number is ignored. Every level used to have the same
+    budget, so low and ultra thought equally long (2026-12-27)."""
     try:
         n = int(os.environ.get("GNOC_THINK_BUDGET") or 0)
     except ValueError:
         n = 0
-    return max(n, THINK_BUDGET_MIN) if n else THINK_BUDGET_CHARS
+    if n:
+        return max(n, THINK_BUDGET_MIN)
+    try:
+        n = int(bind("effort")[0]()["think_tokens"]) * 4
+    except Exception:  # noqa: BLE001 - no dial to read (a module used on its own): the default
+        n = THINK_BUDGET_CHARS
+    return max(THINK_BUDGET_MIN, min(n, int(ctx) or n))   # a quarter of ctx tokens is ctx characters
 
 
 def _think_loop(tail):

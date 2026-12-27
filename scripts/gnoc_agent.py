@@ -349,14 +349,15 @@ def ctx_for(host, model=None):
 # /effort: one knob for how hard the agent works. think = reasoning depth sent to the model (gpt-oss takes
 # low/medium/high; qwen3 and the split server take on/off), steps = tool-loop budget per turn for the lead and the
 # worker, deep = both GPUs work every message (the /deep behaviour). Stored per session in session.json.
+# think_tokens = how long one step may think (llmwire._think_budget): the part of the dial an on/off model can feel.
 EFFORTS = {
-    "low":    {"think": "low",    "qwen_think": False, "steps": 8,  "worker_steps": 6,  "deep": False, "fanout": 1},
-    "medium": {"think": "medium", "qwen_think": False, "steps": 24, "worker_steps": 14, "deep": False, "fanout": 2},
-    "high":   {"think": "high",   "qwen_think": True,  "steps": 40, "worker_steps": 20, "deep": False, "fanout": 3},
-    "max":    {"think": "high",   "qwen_think": True,  "steps": 60, "worker_steps": 28, "deep": True,  "fanout": 4},
+    "low":    {"think": "low",    "qwen_think": False, "think_tokens": 1000, "steps": 8,  "worker_steps": 6,  "deep": False, "fanout": 1},
+    "medium": {"think": "medium", "qwen_think": False, "think_tokens": 3000, "steps": 24, "worker_steps": 14, "deep": False, "fanout": 2},
+    "high":   {"think": "high",   "qwen_think": True,  "think_tokens": 6000, "steps": 40, "worker_steps": 20, "deep": False, "fanout": 3},
+    "max":    {"think": "high",   "qwen_think": True,  "think_tokens": 12000, "steps": 60, "worker_steps": 28, "deep": True,  "fanout": 4},
     # ultra: everything max does, and the lead is told to split big work into parallel worker bots (fan_out)
     # spread across both GPUs
-    "ultra":  {"think": "high",   "qwen_think": True,  "steps": 80, "worker_steps": 28, "deep": True,  "fanout": 6},
+    "ultra":  {"think": "high",   "qwen_think": True,  "think_tokens": 12000, "steps": 80, "worker_steps": 28, "deep": True,  "fanout": 6},
 }
 # /reasoning takes these names; /effort keeps its own
 REASONING_NAMES = {"low": "low", "med": "medium", "medium": "medium", "high": "high", "ultra": "ultra",

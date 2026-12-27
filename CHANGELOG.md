@@ -12,6 +12,42 @@ builder when a release is cut, so "Unreleased" collects the work in between.
   writing its plan and tried again and again. The limit now applies only to a reply that has no tools to call, such
   as the answer to "hello", and a "yes" that carries work on thinks as usual.
 
+### You can see what gnoc is doing
+
+- **The status line names the work.** It said "Thinking" while the model was being loaded, while it read a long
+  conversation and while it wrote a file, and then turned red ("stalled") on a model that was working. It now says
+  "Loading the model", "Waiting for the model" (busy with another request), "Reading the conversation 43%, about 11 s
+  left" and "Writing calc.py 1.2k characters so far". The percentages need gnoc's engine 1.7.0.
+- **The whole turn has a clock**, next to the step's own: "8s (turn 12m 05s)". A tool that has run for 20 seconds
+  says when it stops by itself.
+- **Red means the model has sent nothing at all for a while.** The line says for how long, when gnoc ends the call
+  itself, and that ctrl-c stops it and keeps your work.
+- The desktop window shows the same words, and a chat app gets an update every 20 seconds during a long turn.
+
+### Effort and reasoning
+
+- **The effort level now sets how long the model may think at each step:** about 1k, 3k, 6k and 12k tokens for low,
+  medium, high and max (ultra is the same as max), and never more than a quarter of the context window. Every level
+  had the same limit. gnoc's engine ends the thinking there and the model goes on to its answer or its next tool, where
+  the step used to be cut off and asked again.
+- **It works for every local model that thinks.** Effort, the reasoning switch and the settings that keep Qwen3 out of
+  loops looked for "qwen3" or "gpt-oss" in the model's name, so a model saved under another name got none of them.
+  gnoc now asks the model server what the model can do.
+
+### Tool calls
+
+- **DeepSeek's tool calls run when they arrive as text.** Some servers hand DeepSeek's own call markup
+  (`<｜DSML｜invoke name="bash">`, or the older `<｜tool▁calls▁begin｜>`) on as the answer. Nothing ran, and a hunt could go
+  round four times that way with every turn reported as fine. gnoc now makes the call, for the tools the model was
+  offered, with the same approvals and refusals as any other, and the markup stays off the screen.
+- **A hunt in which no tool runs says so and stops:** a nudge after two such turns, back to you after four. The lesson
+  book no longer spends a model call on a turn that ran nothing.
+- **A refused command says why.** One sentence covered a credential file, a dump of the environment and gnoc code's
+  own API. The refusal now names which it is and what to use instead. What is refused has not changed.
+- **A tool call whose arguments do not parse is repaired, or the model is told so.** With some model servers it ran
+  with no arguments at all, and the model kept sending the same call.
+- **A turn that fails after its last step keeps its work.** The chat was saved as it stood before the turn.
+
 ### The engine holds far more context than a stock llama-server (engine 1.7.0)
 
 gnoc's engine runs llama.cpp, so it is compared with llama.cpp's own server at its default settings: same build (b13521),

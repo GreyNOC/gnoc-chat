@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -511,10 +512,22 @@ def _pick_model(io, m):
     return rec
 
 
+FIRST_TEST_SAYS_S = 10.0
+
+
+def _still_loading(io, over):
+    """A big model from a slow disk loads for minutes: a line every ten seconds, so setup does not look stuck."""
+    t0 = time.time()
+    while not over.wait(FIRST_TEST_SAYS_S):
+        io.say(f"  ... still loading, {time.time() - t0:.0f} s so far (it gives up at 300 s)")
+
+
 def _test_local(io, model):
     io.say(f"  Loading {model} for a first test (the first load takes the longest)...")
     body = json.dumps({"model": model, "stream": False, "think": False, "options": {"num_predict": 8},
                        "messages": [{"role": "user", "content": "Reply with the single word: ready"}]}).encode()
+    over = threading.Event()
+    threading.Thread(target=_still_loading, args=(io, over), daemon=True).start()
     try:
         req = urllib.request.Request(f"http://{llm_endpoints.HOSTS['local']}/api/chat", body,
                                      {"Content-Type": "application/json"})
@@ -524,6 +537,8 @@ def _test_local(io, model):
         io.say(f"  The test call failed ({type(e).__name__}: {str(e)[:120]}). gnoc is set to use {model}; if the "
                "next message fails too, check that this computer has enough memory for it.")
         return False
+    finally:
+        over.set()
     io.say("  ✓ the model answered" if ok else "  the model did not answer cleanly")
     return ok
 
