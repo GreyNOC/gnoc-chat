@@ -462,7 +462,7 @@ def intake_request(line):
 
 
 def public_program_then_hunt(agent, line):
-    """"hunt program-125" (or "intake program-125") when program-125 is not set up here: take its scope from HackerOne's public
+    """"hunt program-126" (or "intake program-126") when program-126 is not set up here: take its scope from HackerOne's public
     program list, no token needed, make it the active program and, for "hunt", hunt it. A fresh install stopped at
     "put your HackerOne token in secrets.env" with the scope in front of it (2026-12-14, two customers)."""
     from gnoc_core import intent as _intent
@@ -1454,9 +1454,12 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
                      + ("the claude CLI is not installed" if shutil.which("claude") is None
                         else "/privacy cloud is off") + "); web and /hf clone work"), indent=4))
     if SKIP_PERMS[0]:
-        say(hang(T.bred("  ⚠ skip-permissions ON: ") + red("writes, shell, non-GET HTTP and live-repo edits run "
-                                                          "without asking")
-                 + dim("  (commits, scans, Claude workers and desktop control still ask; scope gate and deny lists "
+        # -s-p covers all of /approvals off (approval._approval_required reads both). It is not copied into agent.s:
+        # that is saved with the chat, and a later resume without -s-p would open with approvals still off.
+        say(hang(T.bred("  ⚠ skip-permissions ON, approvals off: ")
+                 + red("writes, shell, non-GET HTTP and live-repo edits run without asking")
+                 + dim("  (scanners run on in-scope hosts, 10 a minute; other scans, commits, Claude workers and desktop "
+                       "control still ask; scope gate and deny lists "
                        "still enforced)"), indent=4))
     if here and here != WS and not repo:
         ifile, _ = _repo_instructions(here)

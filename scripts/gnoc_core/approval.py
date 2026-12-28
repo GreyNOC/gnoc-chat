@@ -235,6 +235,24 @@ def _scoped_read(name, args, ctx):
     return name in ("js_mine", "host_sweep", "fingerprint")
 
 
+def _scan_cleared(name, args, ctx):
+    """-s-p only: a scanner whose every target is in the active hunt's scope runs without a question. The run itself is
+    held to gnoc_scan.PER_MINUTE where it starts. Any doubt, or an error in here, leaves the question in place."""
+    (SKIP_PERMS,) = bind("SKIP_PERMS")
+    if not SKIP_PERMS[0]:
+        return False
+    try:
+        import gnoc_scan
+        if name == "scan":
+            from bbtools import lib_scope
+            program = str(args.get("program") or ctx.program or "")
+            return bool(program and program == ctx.program and not gnoc_scan.scanner_ban(program)
+                        and lib_scope.program_allows(str(args.get("url") or ""), program)[0])
+        return gnoc_scan.cleared(str(args.get("command") or args.get("text") or ""), ctx.program)
+    except Exception:  # noqa: BLE001 - a check that breaks never widens the gate
+        return False
+
+
 def _approval_required(name, args, ctx):
     (
         ACTING_TOOLS, SKIP_PERMS, TOOLS, _EDIT_TOOLS, _VERIFY_TOOLS, _approval_target, _bash_readonly, _bg_reads, _defend_reads,
@@ -250,11 +268,12 @@ def _approval_required(name, args, ctx):
     if name == "desktop" and args.get("action") == "request":
         return True  # control of a real screen/mouse/keyboard: asked every time, skip-perms and /auto or not
     if name == "scan":
-        return True  # an aggressive scanner run is GreyNOC's call every time, skip-perms and /auto included
+        return not _scan_cleared(name, args, ctx)  # an aggressive scanner run asks every time, /auto included; only
+        # -s-p with every target in the active hunt's scope does not (GreyNOC, 2026-12-28)
     if name in ("bash", "bg") and _DRIVES_A_MACHINE.search(str(args.get("command", "") or args.get("text", "") or "")):
         return True  # the link key / input script by hand is the desktop tool without its grant: a one-liner calling
         # gnoc_link.run() got a full shell on a linked machine under -s-p with nobody asked (QAQC 2026-11-19)
-    if name == "bash" and gnoc_defend.scans_remote(args.get("command", "")):
+    if name == "bash" and gnoc_defend.scans_remote(args.get("command", "")) and not _scan_cleared(name, args, ctx):
         return True  # nmap / masscan / nuclei ... at anything but this machine: the scan tool's rule, without the
         # bash-shaped hole (masscan of an internet /24 ran unprompted under -s-p with no program, 2026-10-24)
     if name == "defend" and gnoc_defender.needs_approval(ctx.s.get("defender"), args):
@@ -289,7 +308,8 @@ def _approval_required(name, args, ctx):
         # op does nothing but print its usage, and walled it hid that: two bare enforce calls, then no answer (drive)
     if name == "gnoc" and _gnoc_class(args.get("args", ""))[0] == "control":
         return True  # stop / resume / pivot / lock / fleet: the whole hunt machinery, asked every time
-    if name in ("bash", "bg") and gnoc_defend.scans_remote(args.get("command", "") or args.get("text", "") or ""):
+    if name in ("bash", "bg") and gnoc_defend.scans_remote(args.get("command", "") or args.get("text", "") or "") \
+            and not _scan_cleared(name, args, ctx):
         return True  # the same rule for a scan started in the background (QAQC 2026-11-19: bg skipped it)
     # The operator's explicit "no prompts" covers the two walls below too: a tainted turn and a verbatim copy of
     # response text. That is /approvals off (s["approvals_off"], also set by /auto on, /redteam, /mission <target>,
@@ -372,7 +392,7 @@ def _approval_required(name, args, ctx):
 #   - it reads only HIS words for THIS turn (`_turn_text` is set before bot events are prepended), never the
 #     model's, never a directive, never a worker brief;
 #   - the hold phrase must forbid ACTING AS SUCH ("do not do it", "don't run that", "just tell me", "without
-#     running anything", "no lo hagas"); "do not touch program-0, pivot to program-170" is a request, not a hold;
+#     running anything", "no lo hagas"); "do not touch program-0, pivot to program-171" is a request, not a hold;
 #   - a go-word in the same message ("go ahead", "run it", "dale", "I approve") lifts the hold, matched after
 #     the hold phrase itself is cut out so "do not do it" cannot lift itself;
 #   - it holds only ACTING_TOOLS, with the same read exemptions the taint rule uses; every read still runs;
@@ -632,7 +652,7 @@ def _approve(name, args, interactive, approver=None):
                     try:
                         # A question nobody answers must not freeze the hunt. Under /goal with skip-perms on, the
                         # copy gate asked "? allow bash" and the loop sat on it for 12 minutes until a human typed
-                        # y (program-81, 2026-11-10 01:39Z); unattended it would have sat there until the session
+                        # y (program-82, 2026-11-10 01:39Z); unattended it would have sat there until the session
                         # died. No answer in APPROVAL_WAIT_S means no: the safe default, and the lead is told why.
                         sys.stdout.write(yellow(choices))
                         sys.stdout.flush()

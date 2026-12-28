@@ -271,6 +271,11 @@ _HOSTLIKE = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?(?:\[?[0-9a-f:]*:[0-9a-f:.]+\
 _FILELIKE = re.compile(r"\.(txt|lst|list|json|xml|csv|ya?ml|g?nmap|log|out|conf|wordlist|dic|db)$", re.I)
 
 
+# "is it installed, which version": the scanner prints and exits. Only when EVERY word after its name is one of these
+# (or a redirect to nowhere), so `nmap --version host` and `nmap --version $(...)` still count as scans.
+_ONLY_INFO = re.compile(r"-{0,2}(?:version|help)|-V|-h|(?:\d?>)?/dev/null|\d?>")
+
+
 def scanner_targets(cmd):
     """[(scanner, [target tokens], has_target_file)] for every scanner a shell command runs."""
     out = []
@@ -288,6 +293,8 @@ def scanner_targets(cmd):
             continue
         name = os.path.basename(w[0])
         if name not in SCANNERS:
+            continue
+        if w[1:] and all(_ONLY_INFO.fullmatch(x) for x in w[1:]):
             continue
         files = any(x in ("-iL", "-iR", "-l", "-list", "--list", "-u-list", "--input-file", "-L", "-M",
                           "--target-file") or x.startswith(("--input", "-iL")) for x in w[1:])

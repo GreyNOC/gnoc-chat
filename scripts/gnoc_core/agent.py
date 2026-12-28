@@ -1,6 +1,7 @@
 """The Agent state machine, extracted from the gnoc_agent facade."""
 from .runtime import bind
 from .approval import APPROVAL_HINT
+from . import hostround
 from . import mission
 from . import modelkind as _modelkind
 from . import receipts as _receipts
@@ -770,7 +771,7 @@ class Agent:
                                      r"suspicious)\s+(?:user\s+)?(?:user|account|login)s?\b|\b(?:list|show|which|what|who)\b[^.?!]{0,25}"
                                      r"\b(?:user\s+accounts|accounts\s+(?:are\s+)?on\s+(?:this|my)|login\s+accounts|users\s+(?:are\s+)?on\s+"
                                      r"(?:this|my))\b|\baccount\b[^.?!]{0,30}\bi\s+didn'?t\s+(?:create|make|add)\b", _own) \
-                and not re.search(r"(?i)\b(?:instagram|facebook|google|gmail|email|bank|umbrella|discord|twitter|program-152|"
+                and not re.search(r"(?i)\b(?:instagram|facebook|google|gmail|email|bank|umbrella|discord|twitter|program-153|"
                                   r"steam|apple\s+id|icloud|microsoft\s+account|netflix|acme|wonka|github|website|"
                                   r"site)\b", _own) and len(_own) < 200 and __import__("os").path.exists("/etc/passwd") \
                 and not re.search(r"(?i)\b(?:how\s+(?:do|can|to|should)|create|add|make|set\s*up|delete|remove|rename)\b"
@@ -3915,7 +3916,7 @@ class Agent:
         return answer
 
     def _turn_receipts(self, msgs, turn_start, start, answer):
-        """RECEIPTS (program-30 2026-11-25): after the final answer of a turn that probed, print the harness's
+        """RECEIPTS (program-31 2026-11-25): after the final answer of a turn that probed, print the harness's
         own list of the requests that went out (lead and bots, from the capture ledger), and say so when the
         answer states a different probe count. The same block is saved as a non-model note, so the next turn's
         model reads the true count instead of its own claim."""
@@ -3937,7 +3938,7 @@ class Agent:
                 say(dim(("  ⎿  " if i == 0 else "     ") + ln))
         msgs.append({"role": "user", "content": _receipts.note(block)})
 
-    def _probe_round(self, prog, prompt):
+    def _probe_round(self, prog, prompt, focus=""):
         """PROBE phase: the top live hypotheses go to parallel worker bots on both GPUs (one bot per hypothesis, all
         scope-gated and ledger-counted); the lead then gets their digests to verify and decide."""
         (
@@ -3946,7 +3947,7 @@ class Agent:
             "EFFORT", "EFFORTS", "T", "_fan_out_run", "effort", "gnoc_hunt", "say",
         )
         n = max(2, effort()["fanout"])
-        briefs = gnoc_hunt.probe_briefs(prog, n)
+        briefs = gnoc_hunt.probe_briefs(prog, n, focus) if focus else gnoc_hunt.probe_briefs(prog, n)
         if len(briefs) < 2:
             return prompt
         say(T.bred("  ▶ ") + T.byellow(f"fan-out: {len(briefs)} bots probe {', '.join(h for h, _ in briefs)} in "
@@ -3962,6 +3963,39 @@ class Agent:
                 "re-read the raw capture or re-fire the one decisive request. Then set each hypothesis's status "
                 "(lead / candidate with evidence / keep probing), chain anything that grants a capability, and "
                 "say which bot found what:\n\n" + findings)
+
+    def _host_tools(self, prog):
+        """recon, host_sweep and js_mine as the hunt's own code calls them: the same gated tools, with an indicator up
+        (they run between model turns, where the screen would otherwise sit silent)."""
+        (SPIN, t_host_sweep, t_js_mine) = bind("SPIN", "t_host_sweep", "t_js_mine")
+
+        def under(label, fn, *a, **k):
+            with SPIN.phase(label, kind="tool"):
+                return fn(*a, **k)
+        return {
+            "recon": lambda dom: under(f"Finding the hosts of {dom}", __import__("gnoc_agent").TOOLS["recon"][0],
+                                       self.ctx, domain=dom, program=prog),
+            "sweep": lambda hosts: under(f"Checking which of {len(hosts)} host(s) answer", t_host_sweep, self.ctx, hosts,
+                                         program=prog),
+            "mine": lambda url: under(f"Reading the scripts of {str(url)[:80]}", t_js_mine, self.ctx, url, program=prog),
+        }
+
+    def _host_focus(self, prog, goal, first):
+        """The host this hunt turn works on ('' = the whole scope). On the first turn a new target's recon runs here,
+        in code. A fault in here costs the host order, never the hunt."""
+        (_approval_required, dim, say) = bind("_approval_required", "dim", "say")
+        tools = self._host_tools(prog)
+
+        def tell(text):
+            say(dim(str(text)))
+        try:
+            if first:
+                hostround.recon_first(prog, self.ctx, tell, tools, lambda dom: self.ctx.auto or not _approval_required(
+                    "recon", {"domain": dom, "program": prog}, self.ctx))
+            return hostround.step(prog, goal, tell, tools["sweep"], tools["mine"])
+        except Exception as e:  # noqa: BLE001
+            say(dim(f"  (host order skipped this turn: {type(e).__name__}: {str(e)[:100]})"))
+            return ""
 
     def hunt(self, program, goal=""):
         (
@@ -4053,8 +4087,8 @@ class Agent:
                 prog = self.ctx.program
                 if prog != hunt_prog:
                     # pick_target(switch=true) moved the hunt to another programme mid-loop while this loop kept
-                    # carrying the OLD programme's goal text, so the directive read "[HUNT program-21 /
-                    # focus: ... program-81 ... app.example.com ...]" and the lead had to say so
+                    # carrying the OLD programme's goal text, so the directive read "[HUNT program-22 /
+                    # focus: ... program-82 ... app.example.com ...]" and the lead had to say so
                     # itself ("The directive was wrong", 2026-11-10 02:34Z). A focus written for one programme is
                     # not a focus for another: drop it, say so, and rebrief the new programme.
                     if goal:
@@ -4063,16 +4097,19 @@ class Agent:
                         goal = ""
                     self.s.setdefault("briefed", {})[prog] = False
                     hunt_prog = prog
-                prompt = gnoc_hunt.directive(prog, goal, briefed=bool(self.s.get("briefed", {}).get(prog)))
+                focus = self._host_focus(prog, goal, rounds == 0)
+                prompt = gnoc_hunt.directive(prog, goal, briefed=bool(self.s.get("briefed", {}).get(prog)),
+                                             **({"focus": focus} if focus else {}))
                 phase = re.search(r"PHASE (\w+)", prompt).group(1)
                 if phase != last_phase:
                     say(T.bred("  ▶ ") + T.byellow(f"phase {phase}") + dim(f"  ·  {prog}"))
                     last_phase = phase
                 if phase == "PROBE" and self.s.get("hunt_fanout", True):
                     self.s["_receipts_from"] = _receipts.mark()   # the bots' requests belong to this turn
-                    prompt = self._probe_round(prog, prompt)
+                    prompt = self._probe_round(prog, prompt, *([focus] if focus else []))
                 ans = self.turn(prompt)
                 rounds += 1
+                hostround.tick(prog, focus, phase, int(self.s.get("_turn_tools_last") or 0))
                 # The turn watchers (thin turn, stuck NEXT, no progress, READY without a draft, no answer) live in
                 # gnoc_hunt_watch with their receipts; this loop only applies what they conclude. All of a turn's
                 # nudges go into ONE ledger nudge: it holds one string, and two detectors used to overwrite each other.
@@ -4123,6 +4160,10 @@ class Agent:
                     say(line)
         finally:
             self.s["_hunting"] = False   # a /work or team turn after the hunt gets its dev tools back uncapped
+        with contextlib.suppress(Exception):
+            hosts = hostround.summary(self.ctx.program)
+            if hosts:
+                say(dim(f"  hosts: {hosts}"))
         say(dim(f"  {rounds} hunt turn(s)"))
 
     def mission(self, program="", goal="", max_turns=None, resume=False, deep=False, persistent=None):

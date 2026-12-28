@@ -1331,7 +1331,7 @@ misconfigs dupes duplicates mine yours ours their hers theirs please thanks roun
 
 
 def unknown_program_hunt(line):
-    """'hunt program-125' when no program program-125 is set up here -> 'program-125', else None. A fresh install has none, and the
+    """'hunt program-126' when no program program-126 is set up here -> 'program-126', else None. A fresh install has none, and the
     line became a model turn that tried a HackerOne intake with no token and stopped there (2026-12-14, a customer's
     DGX Spark). It is answered in code instead, with the two ways forward. A sentence ('hunt for the bug that broke
     the site') and a host ('hunt api.example.com', the endpoint path) are not names."""
@@ -1368,7 +1368,7 @@ _PUBLIC_INTAKE = re.compile(r"^\s*(?:please\s+)?(?:intake\s+(?:the\s+)?([a-z0-9]
 
 
 def public_intake_request(line):
-    """'intake program-125' typed, for a program not set up here -> 'program-125', else None. A file path, a host or a
+    """'intake program-126' typed, for a program not set up here -> 'program-126', else None. A file path, a host or a
     program already on disk is not this (those have their own paths)."""
     (resolve_program,) = bind("resolve_program")
     m = _PUBLIC_INTAKE.match(line or "")

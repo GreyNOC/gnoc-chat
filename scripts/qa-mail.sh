@@ -143,7 +143,7 @@ for d in "${BUNDLES[@]}"; do
   # the bundle name and the archive hash, plus a Message-ID we mint ourselves, so the audit can
   # match on an exact string in either the header or the body.
   token="QA-HANDOFF-${b}-${tsha}"
-  msgid="<${token}@greynoc.com>"
+  msgid="<${token}@app.example.com>"
   printf '\nTracking token: %s\n' "$token" >> "$body"
 
   if [ "$SEND" -eq 1 ]; then

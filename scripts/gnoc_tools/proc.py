@@ -363,7 +363,17 @@ def _bash_gates(ctx, command):
     why = _bash_target_probe(command, ctx.program)
     if why:
         return why
+    import gnoc_defend
+    if gnoc_defend.scans_remote(command):   # last, so only a command that is about to run uses up a slot
+        return _scan_slot(len(gnoc_defend.scanner_targets(command))) or None
     return None
+
+
+def _scan_slot(n=1):
+    """Hold a scanner run until it fits in gnoc_scan.PER_MINUTE; '' = go. Ctrl-C ends the wait."""
+    (INTERRUPT, _cancelled) = bind("INTERRUPT", "_cancelled")
+    import gnoc_scan
+    return gnoc_scan.take_slot(n, stop=lambda: INTERRUPT.is_set() or _cancelled())
 
 
 def _bash_run(ctx, command, timeout, env):
@@ -385,7 +395,7 @@ def _bash_run(ctx, command, timeout, env):
     # its own process group: on a timeout subprocess.run killed only bash, and every child (a curl loop, a
     # pipeline stage) kept running after we told the model it "was killed" (reproduced 2026-10-22: sleep | cat)
     # errors="replace": a capture from a .cn host is GBK, a binary blob is anything. With the default strict decode
-    # the whole tool call died ("bash failed: UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe8", program-81
+    # the whole tool call died ("bash failed: UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe8", program-82
     # 2026-11-10 01:32Z) and the lead lost the turn's work; a replacement character in one line loses nothing.
     p = be.popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                  errors="replace", stdin=subprocess.DEVNULL, start_new_session=True, **where)

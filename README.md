@@ -246,11 +246,13 @@ Type what you want done. gnoc answers in Markdown, shows each action it takes, a
 writes a file or runs a command that changes something. You do not approve each step: reading files,
 searching and in-scope GET probes run on their own, and only a write, a shell command that changes something
 or a non-GET request asks. `/auto` approves those for the session, including after the turn has read target
-text and when an action copies text from a target response (commits, scans and desktop control still ask);
+text and when an action copies text from a target response (commits, scans and desktop control still ask; with `-s-p`, a scanner runs without asking when every target is in the active hunt's scope, 10 runs a minute at most);
 `/approvals off` is the same switch, and `gnoc chat -s-p` has it on from the start. `/redteam` runs an endpoint hunt with approvals off (the scope gate and
 deny lists still apply). On a domain or endpoint, `gnoc mission https://host/path`
 (or `/mission`, or `/hunt https://host/path` in the chat) writes that host's `SCOPE.txt` for you; a subdomain of
 it that resolves publicly under the same site is added on its first probe, so you do not edit `SCOPE.txt`.
+`/hunt` finds those hosts before the model's first turn and tests the live ones one at a time, moving on when a host has
+no open ideas left. Name one host in the goal to stay on it, or say "exact host only" to keep the others out.
 The same commands take a non-host **asset**: `/endpoint s3://bucket` (or a bucket URL, `gs://bucket`,
 `az://account/container`), `/endpoint ghcr.io/org/app:tag` (a container image), a source repo
 (`https://github.com/org/repo`), `app:<package>`, `ip:<public>`, `cidr:<range>` or `asset:<name>`.

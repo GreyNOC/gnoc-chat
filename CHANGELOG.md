@@ -5,6 +5,16 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+- **`gnoc chat -s-p` says on its start screen that approvals are off.** They already were, for that launch only.
+- **Asking a scanner for its version or help no longer needs an approval** (`nmap --version`). 
+- **`gnoc chat -s-p` runs scanners without asking** when every target is written in the command and is in the active
+  hunt's scope, and the program's rules allow scanning. Anything else still asks, and so do password guessers.
+- **At most 10 scanner runs start per minute** in one chat, approved or not. The next one waits its turn.
+- **`/hunt` finds the target's hosts itself, then tests them one at a time.** Recon and the check for live hosts run
+  before the model's first turn. The hunt starts on the host you named and moves to the next live one when a host has no
+  open ideas left. It says which host it is on, why it moved, and when a host was left without a single test. The place
+  is kept between chats. Name one host in the goal to stay on it. "Exact host only" still keeps every other host out.
+
 ### Hunts no longer stop at "out of scope" when the host is allowed
 
 - **A hunt adds the hosts it may test by itself.** When `/hunt`, `/redteam` or `/mission` finds the app's API on a
