@@ -32,9 +32,12 @@ CATCH = r"""<script>(() => { const e = window.__errors = [], put = (t) => e.leng
 
 DRIVER = r"""<!doctype html><meta charset="utf-8"><body style="margin:0"><script>
 const cfg = __CFG__, wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const out = { errors: [], lost: [], keys: {}, shots: {}, notes: {} };
+const out = { errors: [], lost: [], keys: {}, shots: {}, notes: {}, nan: {}, doing: "", pauses: [] };
+const beat = () => fetch("/__beat", { method: "POST", body: "1" }).catch(() => 0);
+beat();
+setInterval(beat, 2000);
 let f, w;
-const snap = () => { try { const s = w.__game && w.__game.snapshot && w.__game.snapshot(); return s ? JSON.parse(JSON.stringify(s)) : null; } catch (e) { return { snapshot_error: String(e) }; } };
+const snap = () => { try { const s = w.__game && w.__game.snapshot && w.__game.snapshot(); if (!s) return null; const q = JSON.parse(JSON.stringify(s, (k, v) => Number.isNaN(v) ? "NaN" : v)); for (const n in q) if (q[n] === "NaN" && !(n in out.nan)) out.nan[n] = out.doing; return q; } catch (e) { return { snapshot_error: String(e) }; } };
 const playing = (s) => !!s && /^(play|playing|running|game|started)$/i.test(String(s.state));
 const over = (s) => !!s && /over|dead|lost|lose|won|win|end|finish/i.test(String(s.state));
 const canvas = () => [...w.document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0];
@@ -82,9 +85,15 @@ const moved = (a, b, d) => ['x', 'y', 'row', 'col', 'lane'].some((n) => Number.i
     out.started = await begin() || over(snap());
     await wait(200);
     picture('2-play');
+    out.begun = snap();
     let works = null;
+    const ctl = w.__game && w.__game.controls && w.__game.controls(), mapped = ctl ? Object.values(ctl.keys || {}).flat() : null;
+    if (mapped) cfg.keys = cfg.keys.filter((k) => !cfg.own.includes(k) || mapped.includes(k));
+    if (!cfg.keys.length) cfg.keys = ['ArrowLeft', 'ArrowRight'];
+    out.judged = [...cfg.keys];
     // each key alone, then with a direction held: a dash or a kick may need one. gnoc_game._verdict judges the samples
-    if (out.first && out.started) for (const k of cfg.keys) {
+    if (out.first && out.started) for (const k of out.judged) {
+      out.doing = " while holding " + k;
       const tries = out.keys[k] = [];
       for (const hold of [null, works, null, works]) {
         if (hold === k) continue;
@@ -96,11 +105,14 @@ const moved = (a, b, d) => ['x', 'y', 'row', 'col', 'lane'].some((n) => Number.i
         for (let i = 0; i < 4; i++) { await wait(50); after.push(snap()); }
         key('keyup', k);
         if (hold) key('keyup', hold);
+        if (playing(b) && after[3] && /pause/i.test(String(after[3].state))) { out.pauses.push(k); cfg.keys = cfg.keys.filter((x) => x !== k); await tapKey(k); break; }
         if (!playing(b) || !playing(after[3])) continue;
         tries.push([hold, a, b, after]);
         if (moved(a, b, after[3])) { works = works || k; break; }
       }
     }
+    out.doing = '';
+    if (!cfg.keys.length) cfg.keys = ['ArrowLeft', 'ArrowRight'];
     let n = 0, frames = 0, go = true;
     const t0 = performance.now(), count = () => { frames++; if (go) w.requestAnimationFrame(count); };
     w.requestAnimationFrame(count);
@@ -146,8 +158,9 @@ def play(folder, page, shots, keys=None, seconds=8, exe=None, again=True):
     if not exe:
         raise ImportError("no browser")
     wanted = P.key_names(keys) or ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"]
-    got, done, missing = {}, threading.Event(), []
-    cfg = json.dumps({"page": "/" + urllib.parse.quote(page), "keys": wanted, "seconds": seconds}).replace("<", "\\u003c")
+    got, done, missing, beats = {}, threading.Event(), [], []
+    cfg = json.dumps({"page": "/" + urllib.parse.quote(page), "keys": wanted, "seconds": seconds,
+                      "own": P.OWN_KEYS}).replace("<", "\\u003c")
 
     class Handler(P._Quiet):
         def _send(self, text):
@@ -173,6 +186,10 @@ def play(folder, page, shots, keys=None, seconds=8, exe=None, again=True):
 
         def do_POST(self):  # noqa: N802
             size = int(self.headers.get("Content-Length") or 0)
+            if self.path == "/__beat":
+                self.rfile.read(min(size, 100))
+                beats.append(time.monotonic())
+                return self._send("ok")
             if self.path != "/__report" or not 0 < size < 60_000_000:
                 return self.send_error(404)
             with contextlib.suppress(ValueError):
@@ -189,7 +206,7 @@ def play(folder, page, shots, keys=None, seconds=8, exe=None, again=True):
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     profile = tempfile.mkdtemp(prefix="gnoc-play-")
-    proc, died = None, False
+    proc, died, froze = None, False, False
     try:
         proc = subprocess.Popen(
             [exe, "--headless=new", f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
@@ -200,9 +217,11 @@ def play(folder, page, shots, keys=None, seconds=8, exe=None, again=True):
              "http://%s:%d/__play" % (HOST, srv.server_address[1])],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=os.name != "nt")
-        end = time.monotonic() + seconds + 30 + 5 * len(wanted)
+        end = time.monotonic() + P.allowance(keys, seconds)
         while not done.wait(0.5) and time.monotonic() < end and proc.poll() is None:
-            pass
+            if beats and time.monotonic() - beats[-1] > P.FROZEN_S:
+                froze = True        # the game shares its thread with the page that plays it
+                break
         died = proc.poll() is not None
     finally:
         if proc:
@@ -217,6 +236,8 @@ def play(folder, page, shots, keys=None, seconds=8, exe=None, again=True):
         srv.shutdown()
         srv.server_close()
         shutil.rmtree(profile, ignore_errors=True)
+    if froze and not got:
+        return {"bad": [P.FROZEN % "when a run starts, and what the keys do"], "warn": [], "good": [], "shots": []}
     if not got:
         # a browser that closed at once (a memory guard, a crash) gets one more go; one that hung does not
         if again and died and time.monotonic() - began < 25:
@@ -230,7 +251,7 @@ def play(folder, page, shots, keys=None, seconds=8, exe=None, again=True):
             with open(path, "wb") as fh:
                 fh.write(base64.b64decode(data.split(",", 1)[1]))
             files.append(path)
-    return read(got, wanted, bool(keys), seconds, missing, files)
+    return read(got, wanted, bool(P.key_names(keys)), seconds, missing, files)
 
 
 def read(got, wanted, asked, seconds, missing, files):
@@ -248,19 +269,29 @@ def read(got, wanted, asked, seconds, missing, files):
         bad.append("the page is empty: no canvas and no text")
     first, ended, phone = got.get("first"), got.get("ended"), got.get("phone") or {}
     started, keys = got.get("started"), got.get("keys") or {}
+    begun, pauses = got.get("begun"), got.get("pauses") or []
+    bad += [P.NAN % x for x in list((got.get("nan") or {}).items())[:4]]
     if isinstance(first, dict) and first.get("snapshot_error"):
         bad.append(f"window.__game.snapshot() throws: {str(first['snapshot_error'])[:160]}")
+        first = None
+    elif isinstance(begun, dict) and begun.get("snapshot_error"):
+        bad.append(f"window.__game.snapshot() throws once the game runs: {str(begun['snapshot_error'])[:160]}")
         first = None
     if first:
         (good if started else bad).append("Enter, Space or a click starts the game" if started else
                                           "the game did not start with Enter, Space or a click")
         dead, unseen = [], []
-        for k in wanted if started else []:
+        for k in got.get("judged") or wanted if started else []:
             name, tries = k.removeprefix("Arrow").removeprefix("Key").lower(), keys.get(k) or []
+            if k in pauses:
+                good.append(f"{name}: pauses")
+                continue
             did = P._verdict(tries)
             if did:
                 good.append(f"{name}: " + ", ".join(f"{f} {P._show(v[0])} -> {P._show(v[1])}"
                                                     for f, v in list(did.items())[:3]))
+            elif tries and P._drifts(tries):
+                warn.append(P.UNSURE % (name, P._drifts(tries)))
             else:
                 (dead if tries else unseen).append(P._still(name, tries[-1][3][-1]) if tries else name)
         if unseen:
@@ -277,8 +308,7 @@ def read(got, wanted, asked, seconds, missing, files):
             after = (got.get("next") or {}).get("score")
             if not got.get("again"):
                 bad.append("it could not be started again after it ended")
-            elif isinstance(after, (int, float)) and isinstance(ended.get("score"), (int, float)) \
-                    and after >= ended["score"] > 0:
+            elif P._not_reset((begun or {}).get("score"), ended.get("score"), after):
                 bad.append(f"the score was not reset for the next run ({after})")
             else:
                 good.append("it starts again")

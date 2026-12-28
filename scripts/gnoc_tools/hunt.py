@@ -1,4 +1,5 @@
 """Hunt search, ghost paths, program/site, goals, graph, findings and oracle-adjacent tools."""
+import contextlib
 import gnoc_compat  # noqa: E402 - BASH/SH: Git for Windows bash on native Windows
 from gnoc_core.paths import rel_path
 from gnoc_core.runtime import bind
@@ -598,6 +599,12 @@ def web_bytes(source, text, ctx=None):
         "gnoc_comms", "remember_untrusted",
     )
     remember_untrusted(ctx, text)
+    if ctx is not None:
+        # kept beside the conversation: a long chat drops old results, and a link they showed then looked made up
+        with contextlib.suppress(Exception):
+            had = ctx.s.get("shown_links") or []
+            new = __import__("gnoc_research").links_in(text) - set(had)
+            ctx.s["shown_links"] = (had + sorted(new))[-2000:]
     return gnoc_comms.untrusted(source, text)
 
 

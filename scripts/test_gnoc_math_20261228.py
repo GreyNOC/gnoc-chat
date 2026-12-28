@@ -42,6 +42,11 @@ class Answers(unittest.TestCase):
         self.has("limit(sin(x)/x, x, 0)", r"[:=] 1\b")
         self.has("derivative(x^3 + 2x, x)", r"3")
         self.has("integral(x^2, x, 0, 3)", r"\b9\b")
+        self.has("limit(ln(x), x, 0)", r"[:=] -infinity from the right only")
+        self.has("limit(x*ln(x), x, 0)", r"[:=] 0 from the right only")
+        self.has("limit(sqrt(x-1), x, 1)", r"[:=] 0 from the right only")
+        self.has("limit(x^x, x, 0)", r"[:=] 1 from the right only")
+        self.has("limit(ln(x), x, inf)", r"[:=] infinity")
         self.has("factor(x^2-4)", r"x - 2", r"x \+ 2")
         self.has("expand((x+1)^2)", r"2")
         self.has("simplify((x^2-1)/(x-1))", r"x \+ 1")
@@ -59,6 +64,7 @@ class Answers(unittest.TestCase):
 
     def test_money(self):
         self.assertAlmostEqual(float(S.pmt(0.05 / 12, 360, 200000)), 1073.64, places=2)
+        self.has("loan(200000, 5%, 30)", r"1073\.64")
         self.assertAlmostEqual(float(S.irr(-1000, 500, 500, 500)), 0.2337519, places=5)
         self.assertAlmostEqual(float(S.npv(0.1, -1000, 500, 500, 500)), 243.42599, places=4)
 
@@ -68,6 +74,8 @@ class Answers(unittest.TestCase):
 
     def test_what_it_cannot_do_is_refused_not_guessed(self):
         for t in ("limit(1/x, x, 0)", "modinv(2, 4)", "ttest([1], [2])", "corr([1,1,1], [1,2,3])", "limit(sin(1/x), x, 0)",
+                  "limit(1/ln(x), x, 0)", "limit((1-cos(x))/x^2 + sqrt(x), x, 0)", "limit(sin(ln(x)), x, 0)",
+                  "loan(1000, 6, 1)",
                   "irr(100, 100)", "norminv(1.5)", "fib(-1)", "solve(", "expand(__import__('os'))",
                   "taylor(e^x, x, 0, 9999)", "powmod(2, -1, 4)", "eig([[1,2,3]])", "ode(y' = y)"):
             got = ask(t)

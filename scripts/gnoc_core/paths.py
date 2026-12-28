@@ -170,7 +170,7 @@ def rel_path(p, base):
     os.path.relpath raises ValueError: read_file, code review and the spill of a long result all failed on it
     (CI on Windows, 2026-12-22). There the whole path is the answer; it is never inside `base`."""
     try:
-        return os.path.relpath(p, base)
+        return os.path.relpath(p, base).replace(os.sep, "/")     # "/" on Windows too: the fences and the notes are written so
     except ValueError:
         return str(p)
 
@@ -178,7 +178,7 @@ def rel_path(p, base):
 def _rel(p):
     for r in _roots_real(root(), STATE.ws):   # a resolved path is relative to the resolved root (see _roots_real)
         if p == r or p.startswith(r + os.sep):
-            return os.path.relpath(p, r)
+            return os.path.relpath(p, r).replace(os.sep, "/")
     return p
 
 

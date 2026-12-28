@@ -108,12 +108,12 @@ def sandbox(path, image=None, consent="", timeout=60, out_dir=None, rt=None):
 
     Returns {"ok", "argv", "returncode", "stdout", "stderr", "seconds", "artifacts", "note"}.
     """
-    rt = rt or runtime()[0]
-    if not rt:
-        return {"ok": False, "note": runtime()[1]}
     p = os.path.abspath(os.path.expanduser(str(path or "")))
     if not os.path.isfile(p):
         return {"ok": False, "note": f"no such sample: {p}"}
+    rt = rt or runtime()[0]
+    if not rt:
+        return {"ok": False, "note": runtime()[1]}
     if os.path.getsize(p) > MAX_BYTES:
         return {"ok": False, "note": f"sample larger than {MAX_BYTES} bytes"}
     if not str(consent or "").strip():

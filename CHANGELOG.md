@@ -5,6 +5,52 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Fixes after a full check of the games, research and model loading
+
+**Games**
+
+- **A game that is still broken is no longer handed over as working.** If the last test found a fault and it was not
+  fixed, the answer says which. A game changed with a patch is now tested too.
+- **A game that freezes is reported as frozen**, and its test browser is closed. It used to keep running at full load.
+- **A player that vanishes is caught**: a position that turns into "not a number" passed as "the key works".
+- Working games no longer get false faults for: turn-based play, a camera of their own, a score that counts down, the
+  pause and sound keys, `WASD` or `arrows` given as keys, or files kept beside the page's folder.
+- In the kit: Ctrl, Alt, M and P can be game controls, a rising platform carries the player instead of throwing them
+  off, and an error after a restart is shown again.
+- `game action=bundle` keeps deferred scripts, print-only styles and picture paths working, and names every file it
+  could not put inside.
+- "Make a car racing game", "a memory card game" or "a snake clone" now start a game project; "let's start a game" and
+  "scrape Steam game prices" do not. "Works on desktop and mobile" no longer moves the project to your Desktop folder,
+  and a hero "named Bob" no longer names the project.
+
+**Reading the web and research**
+
+- **Research works in Russian, Chinese, Japanese, Korean, Thai and other scripts.** It found nothing on such pages.
+- **A failed lookup is reported as failed**, not as "nothing found".
+- A retraction known to only one of the paper indexes now counts.
+- A page built to be slow to read, a huge page or one that trickles can no longer hang gnoc.
+- **Safer fetching**: gnoc connects to exactly the address it checked, so a site cannot switch to an address on your own
+  network in between.
+- Sites that set a cookie before showing the page can be read. Closing gnoc no longer waits for a slow page.
+- The check for invented links accepts the same link written another way, and no longer takes gnoc's own earlier text
+  as proof that a link exists.
+
+**Opening and closing**
+
+- Two chats closed at the same moment free the model; before, each could leave it loaded for the other. A crashed
+  chat no longer keeps it loaded.
+
+**Maths**
+
+- Limits such as `x*ln(x)` and `x^x` at 0 are worked out, and `loan(amount, rate, years)` was added.
+
+**Windows**
+
+- **Files under `.ssh`, `.aws` and the other credential folders are now kept from the model on Windows too.** The check
+  compared the paths in a form that never matched there.
+- One conversation open in two windows names the process that holds it, `hunt_search` starts, and `/goal` accepts a
+  Windows path.
+
 ### The model is ready when gnoc opens
 
 - **Opening gnoc loads the model.** The terminal chat and the desktop window start loading the lead model at once, in

@@ -23,7 +23,7 @@ _SITE = (r"(?:web\s*sites?|web\s*apps?|sites?|home\s*pages?|landing\s+pages?|web
 # What may follow the noun. "a website logo", "a site map", "a website scraper" are other things, so this is a list
 # of what continues a site order, not a list of everything that does not.
 _AFTER = (r"(?=\s*(?:$|[.,;:!?\n(\"'-])|\s+(?:for|that|with|about|called|named|titled|in|on|at|under|inside|using|where|"
-          r"which|whose|like|and|or|showing|selling|to|please|from\s+scratch|now|i\s+can|we\s+can|by|repo|project)\b)")
+          r"which|whose|like|and|or|but|showing|selling|to|please|from\s+scratch|now|i\s+can|we\s+can|by|repo|project)\b)")
 _VERB = (r"(?:create|build|make|design|develop|code|generate|write|start|set\s*up|spin\s+up|put\s+together|whip\s+up|"
          r"scaffold)")
 _LEAD = r"(?:^|[.!?\n]\s*|,\s*|\b(?:and|then|so|now|ok(?:ay)?|please|hey|hi|gnoc|you|to|just|let'?s|go|ahead)\s+)"
@@ -43,27 +43,39 @@ _BARE = re.compile(r"^\W*(?:please\s+)?(?:" + _VERB + r"\s+(?:me\s+)?(?:new\s+)?
 # has no code in it, unless the message says web, app or code.
 _GAME = (r"(?:(?:video|mini|browser|web|arcade|computer|mobile)?[\s-]*games?|platformers?|rogue-?likes?|tetris|pong|"
          r"flappy\s+bird|pac-?man|space\s+invaders|minesweeper|breakout|asteroids|tower\s+defen[sc]e|endless\s+runner|"
+         r"2048|sudoku|wordle|solitaire|tic[- ]tac[- ]toe|connect\s+four|hangman|(?:snake|chess|checkers)(?=\s+clone\b)|"
          r"(?:space|arcade|top[- ]down|first[- ]person|bullet[- ]hell|side[- ]scrolling)\s+(?:shooter|racer))"
          r"(?:\s+(?:game|clone))?")
 _GAME_ORDER, _GAME_WANT = (re.compile(rx.pattern.replace(_SITE, _GAME), re.I) for rx in (_ORDER, _WANT))
 _GAME_BARE = re.compile(r"^\W*(?:please\s+)?" + _VERB + r"\s+(?:me\s+|us\s+)?(?:new\s+)?" + _GAME + r"\b" + _AFTER, re.I)
-_NO_SCREEN = re.compile(r"\b(?:drinking|party|board|table\s*top|card|dice|trivia|ice\s*breaker|guessing|word|car|road\s+trip|"
+_NO_SCREEN = re.compile(r"\b(?:drinking|party|board|table\s*top|dice|ice\s*breaker|road\s+trip|"
                         r"classroom|outdoor|printable|paper|dnd|d&d|role-?play\w*)\b|\bto\s+play\s+(?:with|at|on|in|during)\b", re.I)
 _SCREEN = re.compile(r"\b(?:browser|web|online|computer|pc|video|mobile|phone|app|html|javascript|js|python|pygame|code[ds]?|"
                      r"canvas|3d|2d|pixel|arcade|clone|multiplayer|keyboard)\b", re.I)
 _HOWTO = re.compile(r"^\W*(?:how|what|why|which|when|where|who|should|is|are|does|do\s+(?:i|we|you)|did)\b", re.I)
-_NOT_NOW = re.compile(r"\b(?:do\s+not|don'?t|dont|never)\s+(?:\w+\s+){0,2}" + _VERB + r"\b", re.I)
+# "don't make it too hard" says how, not that nothing is to be made
+_NOT_NOW = re.compile(r"\b(?:do\s+not|don'?t|dont|never)\s+(?:\w+\s+){0,2}" + _VERB + r"\b(?!\s+(?:it|them|this|that|the\s+\w+)\s+"
+                      r"(?!(?:yet|now|until|till|before|just|right|today|for\s+now|for\s+me)\b)\w)", re.I)
+# "let's start a game" and "a game for my switch" are about playing one
+_TO_PLAY = re.compile(r"\bstart\s+(?:a|an|another|the)\s+(?:new\s+)?game\b(?!\s+(?:called|named|about|where|that|in\s+\w+script))|"
+                      r"\bgames?\s+(?:for|on)\s+(?:my|the|our)\s+(?:\w+\s+)?(?:switch|ps\s?[345]|playstation|xbox|steam\s?deck|console|wii)\b",
+                      re.I)
 # one loose file is what he asked for ("a small website ... saved as an html", 2026-11-23): no repo around it
 _LOOSE = re.compile(r"\b(?:single|one|just\s+an?|standalone|self-contained)\s+(?:\w+\s+)?(?:html|file)\b|"
                     r"\bsaved?\s+(?:it\s+)?(?:as|to|in)\s+(?:an?\s+|one\s+)?(?:\S+\.)?html?\b", re.I)
 _NEW_REPO = re.compile(r"\b(?:new|separate|fresh|own|another)\s+(?:git\s+|github\s+)?(?:repo(?:sitory)?|project|folder)\b",
                        re.I)
 
-_NAME_WORDS = (r"([A-Za-z0-9][\w&'.-]*(?:\s+(?!(?:for|that|with|about|in|on|at|and|which|where|using|to|it|please)\b)"
+_NAME_WORDS = (r"([A-Za-z0-9][\w&'.-]*(?:\s+(?!(?:for|that|with|about|in|on|at|and|which|where|who|whose|when|while|if|has|have|is|"
+               r"are|can|using|to|it|please)\b)"
                r"[\w&'.-]+){0,3})")
 _NAMED = re.compile(r"\b(?:called|named|titled|name\s+it|call\s+it|name\s+the\s+\w+|call\s+the\s+\w+|name\s*(?:is|:|=))\s+"
                     r"(?:[\"'\u201c\u2018]([^\"'\u201d\u2019\n]{1,60})[\"'\u201d\u2019]|" + _NAME_WORDS + ")", re.I)
-_UNNAMED = re.compile(r"^(?:whatever|anything|something|you|up\s+to)\b", re.I)
+_UNNAMED = re.compile(r"^(?:whatever|anything|something|you|your|yourself|up\s+to|what|how|as\s+you|a\s+name|surprise)\b", re.I)
+# a name given to something IN the game or on the site
+_PART = re.compile(r"\b(?:enem(?:y|ies)|hero(?:es|ine)?|characters?|players?|boss(?:es)?|monsters?|villains?|npcs?|levels?|ships?|planets?|"
+                   r"worlds?|weapons?|items?|pets?|dogs?|cats?|(?:sub)?pages?|sections?|buttons?|tabs?|products?|files?|scripts?|"
+                   r"variables?|functions?|class(?:es)?|guy|girl|boy|man|woman|knight|robot|dragon)\s+(?:is\s+|are\s+)?$", re.I)
 
 _STOP = set("""a an the my our your their her their me us i we you it its this that these those for of to in on at by with
 about from into and or but so as is are be was new website websites site sites web page pages webpage homepage home
@@ -74,6 +86,7 @@ uses html css js javascript react next nextjs vue svelte astro tailwind node pyt
 selling sells sell repo repository project folder git called named name them they business company online store shop
 hey hi gnoc ok okay now just go ahead let lets scratch really very looks look looking dark light theme mode color
 colors blue red green black white tracks track lists list blog portfolio stores
+desktop mobile phone phones tablet tablets screen screens works work working hard easy too don dont doesn
 game games video browser mini fun play playable player players clone pygame godot canvas""".split())
 _KEEP_SHAPE = (("portfolio", "portfolio"), ("blog", "blog"), ("shop", "shop"), ("store", "store"))
 _FIRST = ("amber", "bright", "cedar", "clear", "cobalt", "copper", "ember", "golden", "harbor", "indigo", "juniper",
@@ -88,7 +101,10 @@ _MANIFESTS = ("package.json", "pyproject.toml", "requirements.txt", "go.mod", "C
               "index.html", "GNOC.md", "CLAUDE.md", "AGENTS.md")
 _WHERE = re.compile(r"\b(?:in|on|to|under|inside|into|at)\s+(?:the\s+folder\s+)?[\"'`]?((?:~|/|[A-Za-z]:[\\/])[^\s\"'`,;]*)",
                     re.I)
-_WHERE_WORD = re.compile(r"\b(?:in|on|to|under|inside|into)\s+(?:my\s+|the\s+)?(desktop|documents|downloads)\b", re.I)
+# "looks good on desktop and mobile" is about screens, not about the Desktop folder
+_WHERE_WORD = re.compile(r"\b(?:(?:in|to|under|inside|into)\s+(?:my\s+|the\s+)?|on\s+(?:my|the)\s+)(desktop|documents|downloads)\b"
+                         r"(?!\s*(?:,|and|or|&|/)\s*(?:on\s+)?(?:the\s+|my\s+)?(?:mobile|phones?|tablets?|web|laptops?)\b|"
+                         r"\s+(?:browsers?|computers?|pcs?|apps?|users?|screens?|version|sites?)\b)", re.I)
 
 
 def wants_new_site(text):
@@ -104,7 +120,7 @@ def wants_new_site(text):
 def wants_new_game(text):
     """True for an ORDER to create a new game that runs on a screen."""
     t = str(text or "").split("\n\n[gnoc", 1)[0].strip()
-    if not t or len(t) > 6000 or _NOT_NOW.search(t) or _LOOSE.search(t) or (_NO_SCREEN.search(t) and not _SCREEN.search(t)):
+    if not t or len(t) > 6000 or _NOT_NOW.search(t) or _LOOSE.search(t) or _TO_PLAY.search(t) or (_NO_SCREEN.search(t) and not _SCREEN.search(t)):
         return False
     polite = re.sub(r"(?i)^\W*(?:(?:can|could|would|will)\s+you\s+|please\s+)+", "", t)
     if _HOWTO.match(polite):
@@ -124,7 +140,10 @@ def slug(name):
 
 
 def given_name(text):
-    for m in _NAMED.finditer(str(text or "")):
+    text = str(text or "")
+    for m in _NAMED.finditer(text):
+        if _PART.search(text[:m.start()]):
+            continue
         raw = (m.group(1) or m.group(2) or "").strip(" .")
         if raw and not _UNNAMED.match(raw) and slug(raw):
             return slug(raw)
@@ -190,6 +209,9 @@ def _decide(text, root, ws=None, rng=None):
     named = bool(name)
     where = _where(text)
     if where and not os.path.isdir(where):
+        if named and slug(os.path.basename(where)) != name:     # "called Foo in ~/new": Foo goes inside it
+            return {"action": "create", "path": os.path.join(where, name), "name": name, "named": True,
+                    "why": f"{where} does not exist yet"}
         # "in ~/sites/bakery", which is not there yet: that IS the project folder
         return {"action": "create", "path": where, "name": os.path.basename(where), "named": True,
                 "why": f"{where} does not exist yet"}

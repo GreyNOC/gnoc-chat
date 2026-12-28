@@ -294,7 +294,13 @@ _SOURCE_FILE = re.compile(r"\b[\w./-]+\.(?:py|js|mjs|cjs|ts|tsx|jsx|go|rs|java|k
 # a picture, a page or a text ABOUT a game, and games with no screen, are not game code
 _ABOUT_GAME = re.compile(r"\b(?:poster|logo|cover|banner|thumbnail|trailer|icon|wallpaper|web\s?site|landing\s+page|store\s+page|"
                          r"review|essay|story|article|account|refund|cheats?|walkthrough)\b[^.?!\n]{0,30}\bgames?\b|"
-                         r"\bgames?\s+(?:web\s?site|logo|poster|cover|trailer|account|review)\b", re.I)
+                         r"\bgames?\s+(?:web\s?site|logo|poster|cover|trailer|account|review)\b|"
+                         # and data, dates and messages about games other people made or play
+                         r"\b(?:scrap\w+|pars(?:e|es|ing)|predict\w*|steam|nba|nfl|mlb|nhl|ncaa)\b[^.?!\n]{0,30}\bgames?\b|"
+                         r"\b(?:soccer|football|basketball|baseball|hockey|tennis|sports?)\s+games?\s+(?:scores?|stats|results?|schedules?|"
+                         r"tickets?|prices?|data)\b|\b(?:e-?mails?|letter|tweet|invit\w+|schedule|calendar|spreadsheet)\s+(?:about|for|to|of|"
+                         r"with)\b[^.?!\n]{0,40}\bgames?\b|\b(?:leaflet|mapbox|openstreetmap|gis)\b[^.?!\n]{0,40}\btile\s?map\b",
+                         re.I)
 
 
 def _is_game_work(t):
@@ -991,6 +997,11 @@ _WEB_APP_MARKERS = ("index.html", "public/index.html", "src/index.html", "vite.c
                     "vite.config.mjs", "next.config.js", "next.config.mjs", "next.config.ts", "nuxt.config.ts",
                     "svelte.config.js", "astro.config.mjs", "angular.json", "webpack.config.js", "manage.py",
                     "app.py", "server.js", "server.mjs", "index.php")
+
+
+def game_faults(report):
+    """The FIX lines of a playtest report as one short text, "" when it found none."""
+    return "; ".join(ln[3:].strip() for ln in str(report or "").splitlines() if ln.startswith("FIX "))[:400].rstrip(". ")
 
 
 def rendered_file(path):

@@ -434,6 +434,16 @@ def pmt(rate, n, principal):
     return p / n if r == 0 else p * r / -math.expm1(-n * math.log1p(r))
 
 
+def loan(principal, yearly, years):
+    """The monthly payment on a loan: the amount, the yearly rate (6% or 0.06) and the years."""
+    if _num(yearly, "loan") >= 1:
+        raise _no("write the yearly rate as 6% or 0.06")
+    months = _num(years, "loan") * 12
+    if abs(months - round(months)) > 1e-9:
+        raise _no("the years must come to whole months")
+    return pmt(_num(yearly, "loan") / 12, round(months), principal)
+
+
 def npv(rate, *flows):
     """The first amount is today's (period 0), the next one is a period later."""
     flows = flows[0] if len(flows) == 1 and isinstance(flows[0], list) else list(flows)
@@ -511,7 +521,7 @@ FUNCS = {
     "norminv": norminv, "normpdf": normpdf, "tcdf": tcdf, "tinv": tinv, "chi2cdf": chi2cdf, "chi2inv": chi2inv,
     "fcdf": fcdf, "binompdf": binompdf, "binomcdf": binomcdf, "poissonpdf": poissonpdf, "poissoncdf": poissoncdf,
     "percentile": percentile, "corr": corr, "powmod": powmod, "modinv": lambda a, m: powmod(a, -1, m),
-    "totient": totient, "divisors": divisors, "fib": fib, "pmt": pmt, "npv": npv, "irr": irr, "compound": compound,
+    "totient": totient, "divisors": divisors, "fib": fib, "pmt": pmt, "loan": loan, "npv": npv, "irr": irr, "compound": compound,
     "rank": rank, "trace": lambda m: sum(r[i] for i, r in enumerate(_square(m))),
 }
 # answered in words, so they stand alone and are never part of a larger sum
@@ -735,6 +745,34 @@ def _side(g, at):
     if None not in far and len({y > 0 for y in far}) == 1 and all(
             abs(b) >= 3 * abs(a) or math.isinf(b) for a, b in zip(far, far[1:])):
         return math.copysign(math.inf, far[0])
+    return _slow_side(val, at)
+
+
+def _slow_side(val, at):
+    """A side that settles like sqrt(h) or h*ln(h), or runs off like ln(h): too slow for the method above. A tiny h
+    alone proves nothing (1 - cos(h) is 0 there), so the ordinary distances must be heading to the same place."""
+    near = [val(10.0 ** -k) for k in range(2, 8)]
+    if None in near or any(math.isinf(y) for y in near):
+        return None
+    ends = []
+    for a, b, c in zip(near[1:], near[2:], near[3:]):       # Aitken: exact when the gap shrinks by a fixed factor
+        if b == a or not 0 < (c - b) / (b - a) < 0.7:
+            break
+        ends.append(c - (c - b) ** 2 / ((c - b) - (b - a)))
+    if len(ends) == 3 and max(ends) - min(ends) <= 1e-9 * (1 + abs(ends[-1])):
+        return 0.0 if abs(ends[-1]) < 1e-9 else ends[-1]
+    if at(1e-200) == at(1e-100):                            # the point is not 0: h is lost beside it
+        return None
+    deep = [val(10.0 ** -k) for k in (40, 80, 120, 160, 200)]
+    if None in deep or any(math.isinf(y) for y in deep):
+        return None
+    end = deep[-1]
+    gaps = [abs(y - end) for y in near]
+    if max(deep) - min(deep) <= 1e-12 * (1 + abs(end)):
+        return end if all(b < a for a, b in zip(gaps, gaps[1:])) and gaps[-1] < gaps[0] / 1000 else None
+    steps = [(b - a) / 40 for a, b in zip(deep, deep[1:])] + [(near[-1] - near[-3]) / 2]
+    if min(map(abs, steps)) > 1e-6 and max(steps) - min(steps) <= 1e-3 * abs(steps[0]):
+        return math.copysign(math.inf, steps[0])            # the same step for every factor of ten: a logarithm
     return None
 
 

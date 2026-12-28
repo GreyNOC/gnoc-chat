@@ -159,14 +159,14 @@ def _slot(timeout=180):
 
 
 @contextmanager
-def browser(headless=True, proxy=None, state=None):
+def browser(headless=True, proxy=None, state=None, args=()):
     """Stealth Playwright context. `state` = a storage_state.json to reuse a cleared
     session (bot-wall cookies, login). Yields the BrowserContext.
 
     Holds one of BB_MAX_BROWSERS launch slots (see _slot) so a loop over this helper
     cannot swarm the desktop."""
     with _slot(), sync_playwright() as pw:
-        b = pw.chromium.launch(headless=headless, args=STEALTH_ARGS, proxy=_proxy(proxy))
+        b = pw.chromium.launch(headless=headless, args=[*STEALTH_ARGS, *args], proxy=_proxy(proxy))
         ctx = b.new_context(user_agent=UA, ignore_https_errors=True, locale="en-US",
                             viewport={"width": 1366, "height": 768},
                             storage_state=state if state and os.path.exists(state) else None)
