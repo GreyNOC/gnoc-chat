@@ -1353,6 +1353,53 @@ def t_change_dir(ctx, path, task=""):
     return change_dir(ctx, d, task)
 
 
+def t_new_project(ctx, name="", stack="web"):
+    """A new project in a git repo of its own, and the chat moves into it (gnoc_newproject decides where)."""
+    (
+        WS, _mark_seen, change_dir, os, root,
+    ) = bind(
+        "WS", "_mark_seen", "change_dir", "os", "root",
+    )
+    import gnoc_newproject
+    import gnoc_ws
+    stack = str(stack or "web").strip().lower()
+    if stack not in ("web", "node", "python"):
+        return f"bad arguments: stack is web, node or python (got {stack!r})"
+    wanted = gnoc_newproject.slug(name)
+    d = ctx.s.get("_new_site")
+    if not d:   # no website order in his message: "start a new python project called ledger"
+        his = str(ctx.s.get("_turn_text") or "")
+        if wanted and not gnoc_newproject.given_name(his):
+            his += f'\ncalled "{wanted}"'
+        d = gnoc_newproject.decide(his, root(), WS)
+    if d["action"] == "here":
+        return (f"already in a git repo ({d['why']}): build it here, with paths relative to {root()}. Nothing was created; "
+                "a separate repo is made when the user asks for one.")
+    if d["action"] == "init":
+        path = d["path"]
+        ok, lines = gnoc_ws.init_repo(path)
+        if not ok:
+            return "not created: " + "; ".join(lines)
+    else:
+        parent, final = os.path.dirname(d["path"]), d["name"]
+        if wanted and not d["named"] and not os.path.lexists(os.path.join(parent, wanted)):
+            final = wanted   # he gave no name, so the lead may pick a better one
+        path, lines = gnoc_ws.scaffold_project(parent, final, stack)
+        if not path:
+            return (f"not created: {'; '.join(lines)}. If the user means that existing folder, change_dir into it; otherwise "
+                    "ask them for another name.")
+    moved = change_dir(ctx, path, f"new project {os.path.basename(path)}")
+    if os.path.realpath(root()) != os.path.realpath(path):
+        return "; ".join(lines) + f"\nbut the chat could not move there: {moved}"
+    ctx.s.pop("_new_site", None)
+    if d["action"] == "create":
+        for f in ("index.html", "README.md", ".gitignore", "package.json", "index.js", "pyproject.toml"):
+            full = os.path.join(path, f)
+            if os.path.isfile(full):
+                _mark_seen(ctx, full)   # gnoc wrote this starter just now: the lead may replace it without reading it
+    return "; ".join(lines) + f"\n{moved}\nNothing is committed yet. Build it now, with relative paths."
+
+
 def t_site_status(ctx, section="overview", refresh=False):
     """The user's OWN website, read live from its own endpoints. Nothing here touches a bounty program."""
     (

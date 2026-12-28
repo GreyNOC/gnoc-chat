@@ -807,6 +807,11 @@ def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
         return (name, args,
                 "not run: the user asked a question, not for a change. Answer it, and show the change you would make "
                 "as a snippet in your answer; edit files only when the user asks you to (fix, change, add, implement ...).")
+    if s.get("_new_site") and not s.get("_worker"):
+        # "make me a website" outside a repo: the first file waits for the repo it belongs in (gnoc_newproject)
+        _wait = __import__("gnoc_newproject").hold(s["_new_site"], name, args if isinstance(args, dict) else {})
+        if _wait:
+            return (name, args, _wait)
     try:   # a standing deny rule (/permissions deny ...) outranks every approval too, /auto and -s-p included
         import gnoc_perms
         blocked = gnoc_perms.denied(name, args, root())

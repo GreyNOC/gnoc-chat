@@ -7,6 +7,7 @@ when it can, and on one command when it cannot:
     sniff(path)             the stack, the entry points, the build/test/lint/run commands, the layout
     init_workspace(path)    writes GNOC.md (from the sniff, never overwrites one that exists) + a gchat.md session
     scaffold_project(...)   a NEW project from scratch: dir, git init, stack template, README, .gitignore, GNOC.md
+    init_repo(path)         an existing folder becomes a git repo; the files in it are left as they are
 
 Everything here is data: files are only created in the directory the user pointed at, never elsewhere, and an
 existing instruction file is never overwritten.
@@ -290,6 +291,34 @@ console.log("{name} started");
 _PY_INIT = '"""{} package."""\n'
 
 
+def _git_init(path):
+    """"" when `git init` worked, else why not: the caller tells the user what really happened."""
+    try:
+        r = subprocess.run(["git", "-C", path, "init", "-q"], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"git init did not run ({type(e).__name__}): is git installed?"
+    return "" if r.returncode == 0 else f"git init failed: {(r.stderr or '').strip()[:200]}"
+
+
+def init_repo(path):
+    """Make an existing folder a git repo. Adds a .gitignore when there is none; touches nothing else.
+    Returns (ok, summary lines)."""
+    path = os.path.realpath(os.path.expanduser(path))
+    why = _git_init(path)
+    if why:
+        return False, [why]
+    out = [f"git repo created in {path}"]
+    ignore = os.path.join(path, ".gitignore")
+    if not os.path.lexists(ignore):
+        try:
+            with open(ignore, "w", encoding="utf-8") as fh:
+                fh.write(_GITIGNORE)
+            out.append(".gitignore written")
+        except OSError as e:
+            out.append(f".gitignore could not be written: {e}")
+    return True, out
+
+
 def scaffold_project(parent, name, stack=None):
     """A NEW project from scratch: mkdir, git init, a real starter for the stack, README, .gitignore and a
     GNOC.md so the first gnoc chat entry is already a working workspace. Returns (path, summary lines)."""
@@ -302,7 +331,7 @@ def scaffold_project(parent, name, stack=None):
         return None, [f"stack is node, python or web (got {stack!r})"]
     try:
         os.makedirs(path)
-        subprocess.run(["git", "-C", path, "init", "-q"], capture_output=True, timeout=15)
+        no_git = _git_init(path)
         stack = stack or ("web" if name.endswith((".site", ".web", "-web")) else "python")
         readme = f"# {name}\n\nA new {stack} project. See GNOC.md for how to build, run and verify it.\n"
         files = {"README.md": readme, ".gitignore": _GITIGNORE}
@@ -326,6 +355,6 @@ def scaffold_project(parent, name, stack=None):
     except OSError as e:
         return path, [f"scaffold failed: {e}"]
     extra = ", ".join(k for k in files if "/" not in k and k not in ("README.md", ".gitignore"))
-    return path, [f"created {path}", "git init done",
+    return path, [f"created {path}", no_git or "git init done",
                   f"{stack} starter written (README, .gitignore" + (f", {extra}" if extra else "") + ")",
                   out]
