@@ -61,7 +61,9 @@ def _redact_private_keys(t):
 SECRET_FILE = re.compile(r"(^\.env($|\.)|\.env$|\.token$|^id_(rsa|ed25519|ecdsa|dsa)$|\.(pem|key|p12|pfx|keystore|jks|ppk)$|"
                          r"^\.netrc$|^\.pgpass$|^\.?credentials(\.json)?$|^\.git-credentials$|^secrets?\.(env|json|ya?ml)"
                          r"(\.|$)|^identities\.json$|^\.npmrc$|^hosts\.yml$|_history$|^\.pypirc$|^kubeconfig$)")
-SECRET_DIRS = tuple(os.path.expanduser(d) for d in (
+# normpath: on Windows "~" expands to C:\\Users\\x and the rest keeps its "/", which no resolved path ever starts with, so
+# none of these was a secret place there (Windows CI, 2026-12-28)
+SECRET_DIRS = tuple(os.path.normpath(os.path.expanduser(d)) for d in (
     "~/.config/gnoc", "~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh", "~/.docker", "~/.kube",
     "~/.local/share/keyrings", "~/.mozilla", "~/.config/google-chrome", "~/.config/chromium", "~/.password-store",
     "~/.codex", "~/.cloudflared", "~/.pm2", "~/.config/gcloud", "~/.azure", "~/.config/op", "~/.1password"))
@@ -70,8 +72,8 @@ SECRET_DIRS = tuple(os.path.expanduser(d) for d in (
 # write_file refuse them), shell reads of them are refused (SHELL_SECRET), and their VALUES are redacted from every
 # tool result and refused on writes and on the wire (values()).
 _WS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STATE_SECRET_FILES = (os.path.join(_WS, ".claude/state/hunt-loop/oracles/.seal"),
-                      os.path.join(_WS, ".claude/state/economy/.settler"))
+STATE_SECRET_FILES = (os.path.normpath(os.path.join(_WS, ".claude/state/hunt-loop/oracles/.seal")),
+                      os.path.normpath(os.path.join(_WS, ".claude/state/economy/.settler")))
 SECRET_DIRS = SECRET_DIRS + STATE_SECRET_FILES
 _cache = {"sig": None, "vals": []}
 # research-identity values (gnoc_ident): redacted from everything a model reads, but NOT refused on the wire,
@@ -244,7 +246,7 @@ def reaches_gnoc_code(text):
 
 # credential files OUTSIDE the store whose values are redacted too (QAQC r2: Claude Code's own login token; gnoc
 # code's launch token)
-EXTRA_SECRET_FILES = tuple(os.path.expanduser(f) for f in ("~/.claude/.credentials.json",)) + GNOC_CODE_SERVER_FILES
+EXTRA_SECRET_FILES = tuple(os.path.normpath(os.path.expanduser(f)) for f in ("~/.claude/.credentials.json",)) + GNOC_CODE_SERVER_FILES
 
 
 # folders in the store that hold a BROWSER, not credentials: a Chrome profile is thousands of cache, locale and
@@ -643,7 +645,23 @@ def _why_text(cmd):
     return f"it names '{got[:60].strip()}', a place that holds credentials"
 
 
-def shell_secret_why(cmd, cwd=None):
+# PowerShell's way to print every environment variable; `$env:NAME` names one and is fine
+_ENV_DRIVE = re.compile(r"(?i)(?:^|[\s;|&({])(?:get-childitem|gci|dir|ls|get-item|gi|get-content|gc|cat|type)\s+(?:-\w+\s+)*[\"']?"
+                        r"env:[\\/]?\*?[\"']?\s*(?=$|[|;&)}\n])")
+
+
+def shell_secret_why(cmd, cwd=None, windows=os.name == "nt"):
+    """_shell_secret_why, and on Windows once more with "/" for every "\\": there it separates folders. The rules are
+    written with "/" and take a "\\" for a shell escape, so `cat C:\\Users\\me\\.ssh\\id_rsa` passed (Windows CI, 2026-12-28)."""
+    why = _shell_secret_why(cmd, cwd)
+    if why or not windows:
+        return why
+    if _ENV_DRIVE.search(str(cmd or "")):
+        return "it prints the whole environment. For one setting use  $env:NAME"
+    return _shell_secret_why(str(cmd or "").replace("\\", "/"), cwd) if "\\" in str(cmd or "") else ""
+
+
+def _shell_secret_why(cmd, cwd=None):
     """Why this command is refused, or "" when it is not. One sentence covered a credential file, the environment and
     gnoc code's own API, so a model that was refused could not tell what to change and tried variations of the same
     command (a customer's report, 2026-12-27). What is refused has not changed.

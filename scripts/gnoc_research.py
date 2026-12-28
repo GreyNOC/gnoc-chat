@@ -16,7 +16,8 @@ import threading
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, as_completed
+from concurrent.futures import TimeoutError as Late      # its own class before Python 3.11
 
 import gnoc_web
 
@@ -46,30 +47,63 @@ def _stem(w):
     return w if len(w) < 6 else w[:max(5, len(w) - 3)]
 
 
+# scripts written without spaces (Han, kana, Thai), and Hangul, where the ending is joined to the word: a question is
+# matched on its pairs of characters
+_JOINED = re.compile("[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]+")
+_KANA = re.compile("[\u3040-\u309f]+")
+
+
+def _stems(words):
+    out = set()
+    for w in words:
+        runs = _JOINED.findall(w)
+        for run in runs:
+            out |= {p for p in (run[i:i + 2] for i in range(max(1, len(run) - 1))) if not _KANA.fullmatch(p)}
+        out |= {_stem(p) for p in (_JOINED.split(w) if runs else [w]) if p}
+    return out
+
+
 def _hits(text, stems):
     low = text.lower()
-    return {s for s in stems if re.search(r"(?<![^\W_])" + re.escape(s), low)}
+    return {s for s in stems if (s in low if _JOINED.match(s) else re.search(r"(?<![^\W_])" + re.escape(s), low))}
+
+
+def _says(block):
+    """True for text that says something; a menu or a list of links has the words but no sentence."""
+    if len("".join(_JOINED.findall(block))) >= 20:
+        return True
+    return len(block) > 60 and bool(re.search(r"[^\W\d_]{2,}\s+[^\W\d_]{2,}\s+[^\W\d_]{2,}", block))
+
+
+def _pieces(line, size):
+    """A line as sentences, none longer than size: a longer one is split between words, not cut off."""
+    for part in re.split(r"(?<=[.!?])\s+(?=[^\sa-z])|(?<=[。！？])", line.strip()):
+        while len(part) > size:
+            at = part.rfind(" ", size // 2, size)
+            at = at if at > 0 else size
+            yield part[:at]
+            part = part[at:].lstrip()
+        if part:
+            yield part
 
 
 def passages(text, question, most=2, size=PASSAGE):
     """The parts of a page that bear on the question, in page order: rare words of the question count for more."""
-    stems = {_stem(w) for w in terms(question)}
+    stems = _stems(terms(question))
     blocks, cur = [], ""
     for line in str(text or "").splitlines():
-        for part in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])", line.strip()):
+        for part in _pieces(line, size):
             if len(cur) + len(part) > size and cur:
                 blocks.append(cur)
                 cur = ""
-            cur = (cur + " " + part).strip()[:size * 2]
+            cur = (cur + " " + part).strip()
     blocks = (blocks + [cur] if cur else blocks)[:4000]
     if not blocks or not stems:
         return []
     found = [_hits(b, stems) for b in blocks]
     weight = {s: math.log(1 + len(blocks) / (1 + sum(s in f for f in found))) for s in stems}
     ranked = sorted(range(len(blocks)), key=lambda i: (-sum(weight[s] for s in found[i]), i))
-    # a menu or a list of links has the words but says nothing
-    good = [i for i in ranked if found[i] and len(blocks[i]) > 60 and re.search(r"[a-z]{2,}\s+[a-z]{2,}\s+[a-z]{2,}",
-                                                                             blocks[i])]
+    good = [i for i in ranked if found[i] and _says(blocks[i])]
     if good:
         floor = 0.4 * sum(weight[s] for s in found[good[0]])
         good = [i for i in good if sum(weight[s] for s in found[i]) >= floor]
@@ -91,7 +125,20 @@ def _wait(name, gap):
 
 
 def _clean(s, cap=300):
-    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", str(s or ""))).split())[:cap]
+    return " ".join(html.unescape(gnoc_web._TAG.sub(" ", str(s or ""))).split())[:cap]
+
+
+def _each(rows, make):
+    """make(row) for each row; a row of an odd shape is left out, not the whole answer."""
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        try:
+            p = make(row)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            continue
+        p["retracted"] = p["retracted"] or bool(re.match(r"(?i)\W*(?:retracted|withdrawn)\b", p["title"]))
+        out.append(p)
+    return out
 
 
 def _abstract(index):
@@ -106,18 +153,18 @@ def _openalex(query, n):
     r = gnoc_web._api_get("https://api.openalex.org/works", {"search": query, "per-page": str(n)})
     if r.status_code != 200:
         return None, f"OpenAlex answered HTTP {r.status_code}"
-    out = []
-    for w in (r.json() or {}).get("results") or []:
+
+    def row(w):
         where = w.get("primary_location") or {}
-        out.append({
+        return {
             "title": _clean(w.get("title") or w.get("display_name")), "year": w.get("publication_year"),
-            "authors": [_clean((a.get("author") or {}).get("display_name"), 60) for a in w.get("authorships") or []],
+            "authors": [_clean((a.get("author") or {}).get("display_name"), 60) for a in w.get("authorships") or [] if a],
             "venue": _clean((where.get("source") or {}).get("display_name"), 80),
             "url": w.get("doi") or where.get("landing_page_url") or w.get("id") or "",
             "open": (w.get("open_access") or {}).get("oa_url") or "", "cited": w.get("cited_by_count"),
             "retracted": w.get("is_retracted") is True, "type": _clean(w.get("type"), 30),
-            "abstract": _abstract(w.get("abstract_inverted_index"))})
-    return out, ""
+            "abstract": _abstract(w.get("abstract_inverted_index"))}
+    return _each((r.json() or {}).get("results"), row), ""
 
 
 def _crossref(query, n):
@@ -125,19 +172,19 @@ def _crossref(query, n):
     r = gnoc_web._api_get("https://api.crossref.org/works", {"query": query, "rows": str(n)})
     if r.status_code != 200:
         return None, f"Crossref answered HTTP {r.status_code}"
-    out = []
-    for w in ((r.json() or {}).get("message") or {}).get("items") or []:
+
+    def row(w):
         parts = ((w.get("issued") or {}).get("date-parts") or [[None]])[0] or [None]
         changed = [str(u.get("type") or "").lower() for u in w.get("updated-by") or [] if isinstance(u, dict)]
-        out.append({
+        return {
             "title": _clean((w.get("title") or [""])[0]), "year": parts[0],
-            "authors": [_clean(f"{a.get('given', '')} {a.get('family') or a.get('name') or ''}", 60)
-                        for a in w.get("author") or []],
+            "authors": [_clean(f"{a.get('given') or ''} {a.get('family') or a.get('name') or ''}", 60)
+                        for a in w.get("author") or [] if a],
             "venue": _clean((w.get("container-title") or [""])[0], 80),
             "url": "https://doi.org/" + str(w["DOI"]) if w.get("DOI") else str(w.get("URL") or ""), "open": "",
-            "cited": w.get("is-referenced-by-count"), "retracted": "retraction" in changed,
-            "type": _clean(w.get("type"), 30), "abstract": _clean(w.get("abstract"), 6000)})
-    return out, ""
+            "cited": w.get("is-referenced-by-count"), "retracted": bool({"retraction", "withdrawal", "removal"} & set(changed)),
+            "type": _clean(w.get("type"), 30), "abstract": _clean(w.get("abstract"), 6000)}
+    return _each(((r.json() or {}).get("message") or {}).get("items"), row), ""
 
 
 _ATOM = "{http://www.w3.org/2005/Atom}"
@@ -156,24 +203,37 @@ def _arxiv(query, n):
         feed = ET.fromstring(r.text.encode("utf-8"))
     except ET.ParseError:
         return None, "arXiv sent something that is not its feed"
-    out = []
-    for e in feed.iter(_ATOM + "entry"):
+
+    def row(e):
         def text(tag, cap=300, e=e):
             return _clean(e.findtext(_ATOM + tag), cap)
         url = text("id").replace("http://", "https://", 1)
         if "/abs/" not in url:
-            continue
-        out.append({"title": text("title"), "year": int(text("published")[:4] or 0) or None,
+            raise ValueError("not a paper")
+        return {"title": text("title"), "year": int(text("published")[:4] or 0) or None,
                     "authors": [_clean(a.findtext(_ATOM + "name"), 60) for a in e.iter(_ATOM + "author")],
                     "venue": "arXiv preprint", "url": url, "open": url.replace("/abs/", "/pdf/"), "cited": None,
-                    "retracted": False, "type": "preprint", "abstract": text("summary", 6000)})
-    return out, ""
+                    "retracted": False, "type": "preprint", "abstract": text("summary", 6000)}
+    return _each(list(feed.iter(_ATOM + "entry")), row), ""
+
+
+def _go(fn, *args):
+    """fn(*args) in a thread that does not hold the program open: a slow site kept gnoc from quitting for 15 seconds."""
+    job = Future()
+
+    def run():
+        try:
+            job.set_result(fn(*args))
+        except BaseException as e:  # noqa: BLE001 - handed to whoever asks for the result
+            job.set_exception(e)
+    threading.Thread(target=run, daemon=True, name="gnoc-research").start()
+    return job
 
 
 def papers(question, n=PAPERS):
     """([paper], [what went wrong]). Papers about something else are dropped, and one listed twice is given once."""
-    words = terms(question)
-    query = " ".join(words[:12])
+    words = terms(question)[:12]
+    query = " ".join(words)
     notes, rows = [], []
 
     def ask(fn):
@@ -188,21 +248,23 @@ def papers(question, n=PAPERS):
             notes.append(why)
             got, why = ask(_crossref)
         return got, why
-    with ThreadPoolExecutor(2) as pool:
-        for job in [pool.submit(indexed), pool.submit(ask, _arxiv)]:
-            got, why = job.result()
-            if got is None:
-                notes.append(why)
-            rows.append(got or [])
-    stems = {_stem(w) for w in words}
-    seen, out = set(), []
+    for job in [_go(indexed), _go(ask, _arxiv)]:
+        got, why = job.result()
+        if got is None:
+            notes.append(why)
+        rows.append(got or [])
+    stems = _stems(words)
+    seen, out = {}, []
     for order, group in enumerate(rows):
         for at, p in enumerate(group):
             key = re.sub(r"\W+", "", p["title"].lower())
             share = len(_hits(p["title"] + " " + p["abstract"], stems)) / max(1, len(stems))
-            if not key or not p["url"].startswith("http") or key in seen or share < 0.5:
+            if key in seen:         # either index knowing of a retraction is enough
+                seen[key]["retracted"] = seen[key]["retracted"] or (p["retracted"] and len(key) >= 20)
                 continue
-            seen.add(key)
+            if not key or not p["url"].startswith("http") or share < 0.5:
+                continue
+            seen[key] = p
             # the index's own order, moved up by how much of the question the paper covers
             out.append((at + order * 0.5 - 6 * share, p))
     return [p for _, p in sorted(out, key=lambda t: t[0])[:n]], notes
@@ -228,7 +290,10 @@ def _paper_lines(i, p, question):
 
 
 def _host(url):
-    return (urllib.parse.urlparse(url).hostname or "").removeprefix("www.")
+    try:
+        return (urllib.parse.urlparse(url).hostname or "").removeprefix("www.")
+    except ValueError:
+        return ""
 
 
 def pick(rows, n):
@@ -246,58 +311,62 @@ def pick(rows, n):
 def research(question, kind="both", in_scope=None, barred=None, seconds=SECONDS):
     """(text, [urls read]) for a question. in_scope / barred(host) name hosts this must not open."""
     end = time.monotonic() + seconds
-    pool = ThreadPoolExecutor(8)
     notes, blocks, read, unread = [], [], [], []
-    try:
-        web = pool.submit(gnoc_web.search, question, 10) if kind != "papers" else None
-        paper = pool.submit(papers, question) if kind != "web" else None
-        rows = []
-        if web:
-            try:
-                rows, note = web.result(timeout=max(1, end - time.monotonic() - 10))
-                notes += [note] if note else []
-            except Exception as e:  # noqa: BLE001
-                notes.append(f"the web search failed: {type(e).__name__}")
-        chosen = []
-        for row in pick(rows, PAGES + 3):
-            h = _host(row[1])
-            if (in_scope and in_scope(h)) or (barred and barred(h)):
-                unread.append(f"{row[1]} (a host of the active program: not opened here)")
-            else:
-                chosen.append(row)
-        jobs = {pool.submit(gnoc_web.fetch, u, in_scope, barred): (t, u, s) for t, u, s in chosen[:PAGES]}
-        pages = {}
+    broke = 0       # searches that did not work, which is not the same as finding nothing
+    web = _go(gnoc_web.search, question, 10) if kind != "papers" else None
+    paper = _go(papers, question) if kind != "web" else None
+    rows = []
+    if web:
         try:
-            for job in as_completed(jobs, timeout=max(1, end - time.monotonic())):
-                pages[jobs[job][1]] = job
-        except TimeoutError:
-            pass
-        for title, url, snippet in chosen[:PAGES]:
-            try:
-                ok, text = pages[url].result() if url in pages else (False, "too slow")
-            except Exception as e:  # noqa: BLE001
-                ok, text = False, type(e).__name__
-            status, _, body = text.partition("\n\n")
-            got = passages(body, question) if ok and status.startswith("200") else []
-            if got:
-                read.append(url)
-                blocks.append((f"{title}\n    {url}", got))
-            else:
-                why = status[:70] if not (ok and status.startswith("200")) else "nothing on the question in its text"
-                unread.append(f"{url} ({why})")
-                if snippet:
-                    blocks.append((f"{title}\n    {url}\n    NOT READ, search snippet only", [snippet[:300]]))
-        found = []
-        if paper:
-            try:
-                found, why = paper.result(timeout=max(1, end - time.monotonic()))
-                notes += why
-            except Exception as e:  # noqa: BLE001
-                notes.append(f"the paper search failed: {type(e).__name__}")
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+            rows, note = web.result(timeout=max(1, end - time.monotonic() - 10))
+            notes += [note] if note else []
+            broke += not rows and (rows is None or gnoc_web.refused(note))
+        except Exception as e:  # noqa: BLE001
+            broke += 1
+            notes.append(f"the web search failed: {type(e).__name__}")
+    chosen = []
+    for row in pick(rows, PAGES + 3):
+        h = _host(row[1])
+        if (in_scope and in_scope(h)) or (barred and barred(h)):
+            unread.append(f"{row[1]} (a host of the active program: not opened here)")
+        else:
+            chosen.append(row)
+    jobs = {_go(gnoc_web.fetch, u, in_scope, barred): (t, u, s) for t, u, s in chosen[:PAGES]}
+    pages = {}
+    try:
+        for job in as_completed(jobs, timeout=max(1, end - time.monotonic())):
+            pages[jobs[job][1]] = job
+    except (TimeoutError, Late):
+        pass
+    for title, url, snippet in chosen[:PAGES]:
+        try:
+            ok, text = pages[url].result() if url in pages else (False, "too slow")
+        except Exception as e:  # noqa: BLE001
+            ok, text = False, type(e).__name__
+        status, _, body = text.partition("\n\n")
+        got = passages(body, question) if ok and status.startswith("200") else []
+        if got:
+            read.append(url)
+            blocks.append((f"{title}\n    {url}", got))
+        else:
+            why = status[:70] if not (ok and status.startswith("200")) else "nothing on the question in its text"
+            unread.append(f"{url} ({why})")
+            if snippet:
+                blocks.append((f"{title}\n    {url}\n    NOT READ, search snippet only", [snippet[:300]]))
+    found = []
+    if paper:
+        try:
+            found, why = paper.result(timeout=max(1, end - time.monotonic()))
+            notes += why
+            broke += not found and bool(why)
+        except Exception as e:  # noqa: BLE001
+            broke += 1
+            notes.append(f"the paper search failed: {type(e).__name__}")
     if not blocks and not found:
-        return "", []
+        if not broke and not unread:
+            return "", []
+        why = "; ".join(dict.fromkeys(notes + ["not read: " + u for u in unread[:4]]))
+        return f"{DID_NOT_WORK} {why}"[:1500], []
     out = [f"RESEARCH on: {question[:300]}  (looked up {time.strftime('%Y-%m-%d')}; {len(read)} page(s) read, "
            f"{len(found)} paper(s) found)"]
     i = 0
@@ -321,34 +390,57 @@ def research(question, kind="both", in_scope=None, barred=None, seconds=SECONDS)
     return text + "".join("\n" + t[:900] for t in tail), read
 
 
+DID_NOT_WORK = ("the lookup did not work, which says nothing about what exists. Say that it could not be looked up; do not "
+                "say that nothing was found.")
 HOW = ("Answer from these sources: put [n] after each claim and list the links you used. Say what they do not settle, and "
        "say so when they disagree. A retracted paper supports nothing. An abstract or a snippet is not the full text: "
        "web_fetch a source before resting an important claim on it.")
 
 
 # ---------------------------------------------------------------- links in an answer
-_LINK = re.compile(r"https?://[^\s<>\"'`\]|]+")
+_LINK = re.compile(r"https?://[^\s<>\"'`\]|。、，；：！？」』）】》”’…]+")
+_NOT_WEB = re.compile(r"(?:localhost|127\.[\d.]+|0\.0\.0\.0|10\.[\d.]+|192\.168\.[\d.]+|\[::1\]|[\w.-]+\.(?:local"
+                      r"|example)|(?:[\w-]+\.)*example\.(?:com|org|net))(?::\d+)?(?:/|$)")
+
+
+def _trim(url):
+    """A link without the punctuation of the sentence around it."""
+    while True:
+        cut = url.rstrip(".,;:!?*_")
+        for a, b in ("()", "{}"):
+            if cut.endswith(b) and cut.count(a) < cut.count(b):
+                cut = cut[:-1]
+        if cut == url:
+            return url
+        url = cut
 
 
 def _bare(url):
-    url = url.rstrip(".,;:!?*_")
-    while url.endswith(")") and url.count("(") < url.count(")"):
-        url = url[:-1].rstrip(".,;:!?*_")
-    url = re.sub(r"^https?://(?:www\.)?", "", url.split("#")[0], flags=re.I)
-    return urllib.parse.unquote(url).rstrip("/").lower()
+    url = re.sub(r"^https?://(?:www\.)?", "", _trim(html.unescape(url)).split("#")[0], flags=re.I)
+    url = urllib.parse.unquote(url).rstrip("/").lower()
+    # one paper, whichever way it is linked
+    paper = re.match(r"(?:export\.)?arxiv\.org/(?:abs|pdf|html)/(.+?)(?:v\d+)?(?:\.pdf)?$", url)
+    return "arxiv.org/abs/" + paper.group(1) if paper else url
 
 
-def unseen_links(answer, seen, most=5):
+def links_in(text):
+    """Every link a text shows, in the form links are compared in. A page that answered 404 was not shown."""
+    text = re.sub(r"(?m)^\W*[45]\d\d https?://\S+", "", str(text or ""))
+    return {_bare(u) for u in _LINK.findall(text)}
+
+
+def unseen_links(answer, seen, most=5, known=()):
     """Links in an answer that appear in none of the texts in `seen` (what the user wrote and the tools returned).
-    A site's front page is let through when any page of that site was seen."""
+    `known` is links_in() of texts that are no longer at hand. A site's front page is let through when any page of
+    that site was seen, and so is an address on the user's own machine."""
     links = _LINK.findall(re.sub(r"```.*?(?:```|\Z)", "", str(answer or ""), flags=re.S))
     if not links:
         return []
-    known = {_bare(u) for t in seen for u in _LINK.findall(str(t or ""))}
+    known = set(known).union(*(links_in(t) for t in seen))
     hosts = {k.split("/")[0] for k in known}
     out = []
     for u in links:
         b = _bare(u)
-        if b and b not in known and not ("/" not in b and b in hosts) and b not in map(_bare, out):
-            out.append(u.rstrip(".,;:!?*_)"))
+        if b and not _NOT_WEB.match(b) and b not in known and not ("/" not in b and b in hosts) and b not in map(_bare, out):
+            out.append(_trim(u))
     return out[:most]

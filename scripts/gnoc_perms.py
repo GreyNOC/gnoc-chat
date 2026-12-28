@@ -261,7 +261,7 @@ def _files(name, args, root):
             inside = False
             rel.append(p)
         else:
-            rel.append(os.path.relpath(p, base))
+            rel.append(os.path.relpath(p, base).replace(os.sep, "/"))    # the rules are written with "/"
     return rel, inside
 
 

@@ -19,6 +19,42 @@ def _open_dir():
     return os.path.join(llm_endpoints.WS, ".claude", "state", "orch", "open-windows")
 
 
+def _born(pid):
+    """When a process started, as text that never changes for it; "" when that cannot be told. A crashed chat's number
+    is given to another program sooner or later, and that program then kept the model loaded for good."""
+    with contextlib.suppress(Exception):
+        from gnoc_compat import IS_WINDOWS
+        if IS_WINDOWS:
+            import ctypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)   # type: ignore[attr-defined]
+            k32.OpenProcess.restype = ctypes.c_void_p
+            h = k32.OpenProcess(0x1000, False, int(pid))
+            if not h:
+                return ""
+            try:
+                t = [ctypes.c_ulonglong() for _ in range(4)]
+                ok = k32.GetProcessTimes(ctypes.c_void_p(h), *(ctypes.byref(x) for x in t))
+                return str(t[0].value) if ok else ""
+            finally:
+                k32.CloseHandle(ctypes.c_void_p(h))
+        if os.path.isdir("/proc/self"):
+            with open(f"/proc/{int(pid)}/stat") as fh:
+                return fh.read().rsplit(")", 1)[1].split()[19]
+        import subprocess
+        return " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True,
+                                       timeout=5, env={**os.environ, "LC_ALL": "C"}).stdout.split())
+    return ""
+
+
+def closing():
+    """The process ids of chats that have said they are closing: still running, and no longer a reason to keep a model."""
+    try:
+        names = os.listdir(_open_dir())
+    except OSError:
+        return set()
+    return {int(n[:-8]) for n in names if n.endswith(".closing") and n[:-8].isdigit()}
+
+
 def others_open():
     """True when another chat or window is open. Each writes a file named after its process: the /proc scan this
     adds to sees nothing on Windows and macOS, so closing one chat unloaded the model under the other."""
@@ -29,10 +65,16 @@ def others_open():
     except OSError:
         return False
     for name in names:
-        if not name.isdigit() or int(name) == os.getpid():
+        pid = name.removesuffix(".closing")
+        if not pid.isdigit() or int(pid) == os.getpid():
             continue
-        if pid_alive(int(name)):
-            n += 1
+        was = now = ""
+        if pid_alive(int(pid)):
+            with contextlib.suppress(OSError), open(os.path.join(_open_dir(), name)) as fh:
+                was = fh.read().strip()
+            now = _born(int(pid)) if was else ""
+        if pid_alive(int(pid)) and (not was or not now or was == now):
+            n += pid == name
         else:   # it crashed: its file must not keep the model loaded
             with contextlib.suppress(OSError):
                 os.remove(os.path.join(_open_dir(), name))
@@ -51,6 +93,8 @@ def _load(model, host):
             return False   # another chat is using a different model: do not take the memory from under it
     body = {"model": model, "keep_alive": cpumode.keep_alive(host, model, llm.KEEP_ALIVE),
             "options": {"num_ctx": ctx_for(host, model)}}
+    if not _OPEN[0]:
+        return False       # closed while this was getting ready: nothing would free it again
     req = urllib.request.Request(f"http://{llm_endpoints.HOSTS[host]}/api/generate", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=LOAD_TIMEOUT) as r:
@@ -80,8 +124,10 @@ def opened(ready=True):
     _OPEN[0] = True
     with contextlib.suppress(OSError):
         os.makedirs(_open_dir(), exist_ok=True)
-        with open(os.path.join(_open_dir(), str(os.getpid())), "w"):
-            pass
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(_open_dir(), f"{os.getpid()}.closing"))
+        with open(os.path.join(_open_dir(), str(os.getpid())), "w") as fh:
+            fh.write(_born(os.getpid()))
     return load_lead() if ready else None
 
 
@@ -90,8 +136,9 @@ def closed():
     if not _OPEN[0]:
         return 0
     _OPEN[0] = False
-    with contextlib.suppress(OSError):
-        os.remove(os.path.join(_open_dir(), str(os.getpid())))
+    mine = os.path.join(_open_dir(), str(os.getpid()))
+    with contextlib.suppress(OSError):      # said before looking for others: two chats closing at once saw each other
+        os.replace(mine, mine + ".closing")
     from . import llm
     with contextlib.suppress(Exception):
         return llm.release_local_models()

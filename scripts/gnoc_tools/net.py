@@ -1468,6 +1468,8 @@ def t_research(ctx, question, kind="both"):
     if not text:
         return ("research found nothing it could read on that. Try once with different, plainer words; after that answer "
                 "from what you know and say that the lookup found nothing.")
+    if text.startswith(gnoc_research.DID_NOT_WORK):
+        return text
     taint(ctx, "web")
     ctx.s["fetched_urls"] = ([u for u in ctx.s.get("fetched_urls") or [] if u not in read] + read)[-40:]
     return web_bytes("research results", text, ctx) + "\n" + gnoc_research.HOW

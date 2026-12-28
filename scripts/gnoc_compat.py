@@ -115,6 +115,20 @@ BASH = _find_bash("bash")
 SH = _find_bash("sh")
 
 
+def script_argv(argv):
+    """argv as this system can start it: Windows runs no `#!` line, so a script gets its interpreter in front."""
+    if not IS_WINDOWS or isinstance(argv, str) or not argv:
+        return argv
+    try:
+        with open(argv[0], "rb") as fh:
+            first = fh.readline(200)
+    except OSError:
+        return argv
+    if not first.startswith(b"#!"):
+        return argv
+    return [sys.executable if b"python" in first else BASH, *argv]
+
+
 def kill_tree(pid):
     """End a process and everything it started. POSIX: its process group (it was started in a new session);
     Windows: taskkill /T /F."""
@@ -175,13 +189,15 @@ def _fcntl_module():
     def _fd(f):
         return f if isinstance(f, int) else f.fileno()
 
+    far = 0x7ffffff0     # a Windows lock also stops others READING what it covers; at byte 0 nobody could read who holds it
+
     def flock(f, op):
         import msvcrt
         import time
         fd = _fd(f)
         pos = os.lseek(fd, 0, os.SEEK_CUR)
         try:
-            os.lseek(fd, 0, os.SEEK_SET)
+            os.lseek(fd, far, os.SEEK_SET)
             if op & m.LOCK_UN:
                 try:
                     msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)

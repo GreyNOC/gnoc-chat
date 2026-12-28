@@ -465,7 +465,7 @@ def _run_group(argv, timeout=None, input=None, capture_output=False, **kw):
         kw.setdefault("stderr", subprocess.PIPE)
     if input is not None:
         kw.setdefault("stdin", subprocess.PIPE)
-    p = subprocess.Popen(argv, start_new_session=True, **kw)
+    p = subprocess.Popen(__import__("gnoc_compat").script_argv(argv), start_new_session=True, **kw)
     try:
         out, err = p.communicate(input=input, timeout=timeout)
     except subprocess.TimeoutExpired:

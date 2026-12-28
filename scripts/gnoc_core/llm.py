@@ -288,7 +288,8 @@ def _split_flags(text, value=(), boolean=()):
         "shlex",
     )
     try:
-        toks = shlex.split(text or "")
+        # C:\\Users\\x typed on Windows is a path, not three escapes
+        toks = shlex.split((text or "").replace("\\", "\\\\") if os.name == "nt" else text or "")
     except ValueError:
         toks = (text or "").split()
     vals = {k: [] for k in value}
@@ -595,18 +596,22 @@ def _release_dead_runner(model, host, why):
 
 def _other_chats_open():
     """True when another gnoc chat process runs on this computer (Linux /proc; elsewhere: assume none)."""
-    me, n = os.getpid(), 0
+    from . import warm
+    skip, n = {os.getpid(), os.getppid()} | warm.closing(), 0
     try:
         pids = [p for p in os.listdir("/proc") if p.isdigit()]
     except OSError:
         return False
     for p in pids:
-        if int(p) == me:
+        if int(p) in skip:
             continue
         try:
             with open(f"/proc/{p}/cmdline", "rb") as fh:
                 argv = [a.decode("utf-8", "replace") for a in fh.read().split(b"\0") if a]
         except OSError:
+            continue
+        # `timeout 20 gnoc chat` is not a chat, it is waiting for one
+        if not argv or not re.match(r"(?:gnoc|sh|bash|dash|zsh|python[\d.]*)(?:$|-)", os.path.basename(argv[0]).lstrip("-")):
             continue
         if any(os.path.basename(a) in ("gnoc", "gnoc-launcher.py") for a in argv[:3]) and "chat" in argv[1:4]:
             n += 1

@@ -14,6 +14,7 @@ import ipaddress
 import os
 import re
 import socket
+import threading
 import time
 import urllib.parse
 
@@ -21,44 +22,134 @@ WS = (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.pat
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 
 
+_here = threading.local()   # for the fetch this thread is doing: the addresses checked, and one cookie jar
+
+
 def public_host(host):
-    """True only when every address the host resolves to is public."""
+    """True only when every address the host resolves to is public. What was checked is kept, and _get connects to
+    exactly that: a name looked up again for the request could answer with a private address the second time."""
     try:
         infos = socket.getaddrinfo(host, None)
-    except OSError:
+        ips = list(dict.fromkeys(i[4][0] for i in infos))
+        ok = bool(ips) and all("%" not in ip and _public(ipaddress.ip_address(ip)) for ip in ips)
+    except (OSError, ValueError):     # UnicodeError, for a name like a..example, is a ValueError
         return False
-    cgnat = ipaddress.ip_network("100.64.0.0/10")  # carrier NAT: not "private" to ipaddress, not public either
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast \
-                or ip.is_unspecified or (ip.version == 4 and ip in cgnat) \
-                or (ip.version == 6 and ip.ipv4_mapped is not None and not public_ip4(ip.ipv4_mapped)):
+    if ok:
+        _here.__dict__.setdefault("ips", {})[host] = ips
+    return ok
+
+
+def _public(ip):
+    if ip.version == 6:
+        inner = ip.ipv4_mapped or ip.sixtofour
+        if inner is None and ip in ipaddress.ip_network("64:ff9b::/96"):    # NAT64 carries an IPv4 address
+            inner = ipaddress.ip_address(int(ip) & 0xFFFFFFFF)
+        if inner is not None:
+            return public_ip4(inner)
+        if ip.is_site_local:
             return False
-    return bool(infos)
+    return public_ip4(ip)
 
 
 def public_ip4(ip):
+    # 100.64/10 is carrier NAT: not "private" to ipaddress, not public either
     return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast
-                or ip.is_unspecified or ip in ipaddress.ip_network("100.64.0.0/10"))
+                or ip.is_unspecified or (ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10")))
+
+
+_CUT = {t: re.compile(rf"(?i)</{t}\s*>") for t in ("script", "style", "noscript", "svg", "nav", "footer")}
+_CUT["!--"] = re.compile("-->")
+
+
+def _without(body):
+    """The page without scripts, styles, menus and comments. One pass: a closing tag that is missing is looked for
+    once, where a pattern for the pair started over at every opening one and could hold the whole app for minutes."""
+    out, at, gone = [], 0, set()
+    for m in re.finditer(r"(?i)<(?:(script|style|noscript|svg|nav|footer)\b|!--)", body):
+        tag = (m.group(1) or "!--").lower()
+        if m.start() < at or tag in gone:
+            continue
+        end = _CUT[tag].search(body, m.end())
+        if not end:
+            gone.add(tag)
+            continue
+        out.append(body[at:m.start()])
+        at = end.end()
+    return " ".join(out + [body[at:]])
+
+
+_TAG = re.compile(r"</?[a-zA-Z!?][^<>]*>")       # a "<" that opens no tag stays: p < 0.05
 
 
 def to_text(body, ctype=""):
     if "html" not in (ctype or "").lower() and not re.search(r"(?i)<html|<body|<div", body[:2000]):
         return body
-    body = re.sub(r"(?is)<(script|style|noscript|svg|nav|footer)\b.*?</\1>", " ", body)
-    body = re.sub(r"(?i)<(br|/p|/div|/li|/h\d|/tr|/pre)\s*/?>", "\n", body)
-    body = re.sub(r"(?i)<li\b[^>]*>", "\n- ", body)
-    body = re.sub(r"(?s)<[^>]+>", " ", body)
-    body = html.unescape(body)
+    body = _without(body)
+    body = re.sub(r"(?i)<(?:br|/p|/div|/li|/h\d|/tr|/pre)\b[^<>]*>", "\n", body)
+    body = re.sub(r"(?i)<li\b[^<>]*>", "\n- ", body)
+    body = html.unescape(_TAG.sub(" ", body))
     lines = [" ".join(ln.split()) for ln in body.splitlines()]
     return "\n".join(ln for ln in lines if ln)
 
 
-def _get(url, timeout=25):
+MAX_PAGE, MAX_PDF = 5_000_000, 40_000_000        # bytes read of one page; the rest is not asked for
+
+
+class _Page:
+    """What came back, read up to the limit."""
+
+    def __init__(self, r, data):
+        self.status_code, self.headers, self.url, self.content = r.status_code, r.headers, r.url, data
+
+    @property
+    def text(self):
+        data, ctype = self.content, str(self.headers.get("content-type") or "")
+        m = re.search(r"(?i)charset=[\"']?([\w.:-]+)", ctype) or re.search(
+            r"(?i)<meta[^<>]{0,300}?charset=[\"']?([\w.:-]+)", data[:4096].decode("latin-1"))
+        for name in ([m.group(1)] if m else []) + ["utf-8-sig", "cp1252"]:
+            try:
+                return data.decode(name, "replace" if m and name == m.group(1) else "strict")
+            except (LookupError, UnicodeDecodeError):
+                continue
+        return data.decode("utf-8", "replace")
+
+
+def _session():
     from curl_cffi import requests as creq
+    return creq.Session()
+
+
+def _get(url, timeout=25):
+    from curl_cffi import CurlOpt
     # redirects are NOT followed here: the destination of a hop would only be checked after it had been fetched.
     # fetch() follows them one at a time, each destination checked like a first URL before it is asked for.
-    return creq.get(url, impersonate="chrome124", timeout=timeout, allow_redirects=False, headers={"User-Agent": UA})
+    u = urllib.parse.urlsplit(url)
+    kept = getattr(_here, "session", None)
+    s = kept or _session()
+    ips = getattr(_here, "ips", {}).get(u.hostname)
+    s.curl_options = {}
+    if ips and u.hostname not in ips:
+        to = ",".join(f"[{ip}]" if ":" in ip else ip for ip in ips)
+        s.curl_options = {CurlOpt.RESOLVE: [f"{u.hostname}:{u.port or (443 if u.scheme == 'https' else 80)}:{to}"]}
+    end = time.monotonic() + timeout
+    try:
+        r = s.get(url, impersonate="chrome124", timeout=timeout, allow_redirects=False, stream=True,
+                  headers={"User-Agent": UA})
+        try:
+            most = MAX_PDF if "application/pdf" in str(r.headers.get("content-type") or "").lower() else MAX_PAGE
+            data = bytearray()
+            for chunk in r.iter_content():
+                data += chunk
+                if len(data) > most:
+                    break
+                if time.monotonic() > end:
+                    raise TimeoutError(f"still arriving after {timeout} seconds")
+            return _Page(r, bytes(data[:most]))
+        finally:
+            r.close()
+    finally:
+        if not kept:
+            s.close()
 
 
 MAX_HOPS = 5
@@ -68,12 +159,45 @@ def fetch(url, in_scope=None, barred=None):
     """(ok, text), after up to MAX_HOPS redirects. in_scope(host) says the host belongs to the active program,
     barred(host) that the program put it out of bounds; neither is opened, at the start or at the end of a redirect."""
     first = url
-    for _ in range(MAX_HOPS + 1):
-        ok, got = _fetch_one(url, in_scope, barred)
-        if ok != "redirect":
-            return (ok, got) if ok or url == first else (False, f"{first} redirects to {url[:300]}: {got}")
-        url = got
-    return False, f"{first} redirects more than {MAX_HOPS} times; not read"
+    _here.ips, _here.session = {}, None
+    try:
+        for _ in range(MAX_HOPS + 1):
+            ok, got = _fetch_one(url, in_scope, barred)
+            if ok != "redirect":
+                return (ok, got) if ok or url == first else (False, f"{first} redirects to {url[:300]}: {got}")
+            if _here.session is None:       # a site may set a cookie on the way and send you round again without it
+                _here.session = _session()
+            url = got
+        return False, f"{first} redirects more than {MAX_HOPS} times; not read"
+    finally:
+        if _here.session is not None:
+            _here.session.close()
+        _here.ips, _here.session = {}, None
+
+
+def _plain(url):
+    """The URL with its host spelled the one way every parser reads alike, or None: the host that is checked has to
+    be the host that is connected to."""
+    url = str(url or "").strip()
+    if re.search(r"[\\\x00-\x20\x7f]", url.split("?")[0].split("#")[0]):
+        head, sep, rest = url.partition("://")
+        host, slash, path = rest.partition("/")
+        if re.search(r"[\\\x00-\x20\x7f]", host):
+            return None
+        url = head + sep + host + slash + urllib.parse.quote(path, safe="/%:?#[]@!$&'()*+,;=~\\|{}^`\"<>")
+    try:
+        u = urllib.parse.urlsplit(url)
+        port = u.port
+        host = u.hostname or ""
+        if u.scheme not in ("http", "https") or not host:
+            return None
+        clean = host if ":" in host else host.rstrip(".").encode("idna").decode("ascii")
+    except ValueError:
+        return None
+    if clean == host and "@" not in u.netloc:
+        return url
+    clean = f"[{clean}]" if ":" in clean else clean
+    return urllib.parse.urlunsplit((u.scheme, clean + (f":{port}" if port else ""), u.path, u.query, u.fragment))
 
 
 def pdf_text(data):
@@ -84,6 +208,8 @@ def pdf_text(data):
         import pypdf
         pages = pypdf.PdfReader(io.BytesIO(data)).pages
         text = "\n".join((pages[i].extract_text() or "") for i in range(min(len(pages), 60)))
+        if len(pages) > 60 and text.strip():
+            text += f"\n(60 of the {len(pages)} pages were read)"
         return (text, "") if text.strip() else (None, "the PDF has no text in it (scanned pages?)")
     except ImportError:
         pass
@@ -105,9 +231,10 @@ def pdf_text(data):
 
 def _fetch_one(url, in_scope, barred):
     """(ok, text), or ("redirect", the next URL)."""
-    u = urllib.parse.urlparse(url or "")
-    if u.scheme not in ("http", "https") or not u.hostname:
+    url = _plain(url)
+    if not url:
         return False, "only http(s) URLs"
+    u = urllib.parse.urlparse(url)
     if in_scope and in_scope(u.hostname):
         return False, (f"{u.hostname} is in the active program's scope: use http_request (captured, rate-limited, "
                        "identified) instead of web_fetch")
@@ -138,6 +265,8 @@ def _fetch_one(url, in_scope, barred):
             return False, f"{url}: {why}"
         return True, f"{r.status_code} {r.url}\n\n{text}"
     text = to_text(r.text or "", ctype)
+    if isinstance(data, bytes) and len(data) >= MAX_PAGE:
+        text += f"\n(the page is longer: only its first {MAX_PAGE // 1_000_000} MB were read)"
     return True, f"{r.status_code} {r.url}\n\n{text}"
 
 
@@ -155,7 +284,7 @@ def _post(url, data, timeout=25):
 
 
 def _strip(fragment):
-    return " ".join(html.unescape(re.sub(r"(?s)<[^>]+>", "", fragment)).split())
+    return " ".join(html.unescape(_TAG.sub("", fragment)).split())
 
 
 def _results(text, n):

@@ -14,14 +14,23 @@ import hashlib
 import html
 import http.server
 import os
+import posixpath
 import re
+import subprocess
 import threading
 import time
 import urllib.parse
 
 import gnoc_game_kit as K
 
-DEADLINE = 100
+FROZEN_S = 25        # nothing in a game that works keeps the page from answering for this long
+FROZEN = ("the game froze: the page stopped answering, which is what a loop that never finishes does (a while or for whose "
+          "condition stays true, a function that calls itself). Look at what runs %s")
+NAN = "%s became NaN (not a number)%s: something was divided by zero, or used before it was given a value"
+UNSURE = "could not tell what %s does: %s moves by itself all the time. Say what the key changes in watch() (speed, lane), then play again"
+STILL = "the picture stopped changing while the game was being played"
+STILL_OK = STILL + ": right for a game that waits for the player, otherwise something stopped"
+OWN_KEYS = ("KeyP", "KeyM", "Escape")      # the kit's own: pause and sound
 SCROLLS = "the page scrolls under the game: fit the canvas to the window and call preventDefault on the keys it uses"
 NO_HOOK = ("window.__game.snapshot() is missing, so controls and rules could not be checked: add window.__game = "
            "{snapshot: () => ({state: 'title' | 'play' | 'over', score, x, y})}")
@@ -36,7 +45,10 @@ _LOCAL = ("127.0.0.1", "localhost", "::1")
 # words the lead uses -> the browser's key names
 KEYS = {"left": "ArrowLeft", "right": "ArrowRight", "up": "ArrowUp", "down": "ArrowDown", "space": "Space", "jump": "Space",
         "enter": "Enter", "return": "Enter", "esc": "Escape", "escape": "Escape", "shift": "ShiftLeft", "ctrl": "ControlLeft",
-        "tab": "Tab"}
+        "tab": "Tab", "backspace": "Backspace", "alt": "AltLeft"}
+_SETS = {"wasd": ("KeyW", "KeyA", "KeyS", "KeyD"), "arrows": ("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown")}
+_SETS["arrow"] = _SETS["arrowkeys"] = _SETS["arrows"]
+_CODE = re.compile(r"Arrow(?:Left|Right|Up|Down)|Key[A-Z]|Digit\d|(?:Shift|Control|Alt)(?:Left|Right)|Space|Enter|Escape|Tab|Backspace")
 
 HOOK = r"""(() => {
   const seen = window.__probe = { listeners: {}, frames: 0, worst: 0, last: 0, soundEarly: 0, scrolls: 0, used: false };
@@ -54,7 +66,7 @@ HOOK = r"""(() => {
 })();"""
 
 SNAP = """() => { try { const s = window.__game && window.__game.snapshot && window.__game.snapshot();
-  return s ? JSON.parse(JSON.stringify(s)) : null; } catch (e) { return { snapshot_error: String(e) }; } }"""
+  return s ? JSON.parse(JSON.stringify(s, (k, v) => Number.isNaN(v) ? "NaN" : v)) : null; } catch (e) { return { snapshot_error: String(e) }; } }"""
 LOOK = """() => { const p = window.__probe, d = document.documentElement, q = [...document.querySelectorAll('canvas')];
   const c = q.sort((a, b) => b.width * b.height - a.width * a.height)[0], r = c && c.getBoundingClientRect();
   const on = ['keydown','keyup','keypress','touchstart','pointerdown','mousedown','click'].filter(t => p.listeners[t]
@@ -68,10 +80,18 @@ LOOK = """() => { const p = window.__probe, d = document.documentElement, q = [.
 class _Quiet(http.server.SimpleHTTPRequestHandler):
     """Serves one folder: no dot files, nothing outside it through a link, no caching."""
 
+    # said here because Windows reads them from its registry, where .js can be text/plain and a module then never loads
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript", ".mjs": "text/javascript",
+                      ".css": "text/css", ".html": "text/html", ".json": "application/json", ".wasm": "application/wasm",
+                      ".svg": "image/svg+xml"}
+
     def send_head(self):
         path = os.path.realpath(self.translate_path(self.path))
         base = os.path.realpath(self.directory)
-        rel = os.path.relpath(path, base)
+        try:
+            rel = os.path.relpath(path, base)
+        except ValueError:      # Windows: a link to another drive has no relative path
+            rel = ".."
         if path != base and (rel.startswith("..") or any(p.startswith(".") for p in rel.split(os.sep))):
             self.send_error(404)
             return None
@@ -99,22 +119,64 @@ def served(folder):
 
 def key_names(text):
     out = []
-    for w in re.split(r"[\s,;]+", str(text or "").strip()):
+    text = " ".join(map(str, text)) if isinstance(text, (list, tuple)) else str(text or "")
+    for w in re.split(r"[\s,;/+|\[\]\"']+", re.sub(r"(?i)\barrow\s+keys\b", "arrows", text)):
         if not w:
             continue
-        k = KEYS.get(w.lower()) or (f"Key{w.upper()}" if re.fullmatch(r"[A-Za-z]", w) else f"Digit{w}" if re.fullmatch(
-            r"\d", w) else w if re.fullmatch(r"(?:Arrow|Key|Digit|Shift|Control)?[A-Z][A-Za-z0-9]{1,14}", w) else None)
-        if k and k not in out:
-            out.append(k)
+        low = w.lower()
+        one = KEYS.get(low) or (f"Key{w.upper()}" if re.fullmatch(r"[A-Za-z]", w) else f"Digit{w}" if re.fullmatch(
+            r"[0-9]", w) else w if _CODE.fullmatch(w) else None)
+        for k in _SETS.get(low) or ((one,) if one else ()):
+            if k not in out:
+                out.append(k)
     return out[:10]
 
 
 def _changed(a, b):
-    """The fields of a snapshot that differ, as {name: (before, after)}."""
+    """The fields of a snapshot that differ, as {name: (before, after)}. A number that broke is not an effect."""
     if not isinstance(a, dict) or not isinstance(b, dict):
         return {}
-    return {k: (a.get(k), b.get(k)) for k in b if k != "time" and a.get(k) != b.get(k)
+    return {k: (a.get(k), b.get(k)) for k in b if k != "time" and a.get(k) != b.get(k) and b.get(k) != "NaN"
             and not isinstance(b.get(k), (dict, list))}
+
+
+def _paused(s):
+    return isinstance(s, dict) and "pause" in str(s.get("state", "")).lower()
+
+
+def _not_reset(began, ended, now):
+    """True when a new run's score carries on from the last one's instead of from where the first began."""
+    if not all(isinstance(x, (int, float)) for x in (ended, now)) or ended == now == 0:
+        return False
+    began = began if isinstance(began, (int, float)) else 0
+    return began != ended and abs(now - ended) < abs(now - began)
+
+
+def _kill_marked(mark):
+    """Ends the browser started with `mark` on its command line, and what it started. A page in an endless loop answers
+    nothing, so it cannot be closed by asking."""
+    if os.name == "nt":
+        ps = ("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*" + mark + "*' -and $_.Name -notlike 'powershell*' }"
+              " | ForEach-Object { taskkill /T /F /PID $_.ProcessId }")
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=20)
+        return
+    import signal
+    rows = [ln.split(None, 2) for ln in subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,args="], capture_output=True, text=True,
+                                                       errors="replace", timeout=10).stdout.splitlines()]
+    doomed = {r[0] for r in rows if len(r) == 3 and mark in r[2]}
+    grew = bool(doomed)
+    while grew:
+        more = {r[0] for r in rows if len(r) > 1 and r[1] in doomed} - doomed
+        doomed |= more
+        grew = bool(more)
+    for pid in doomed:
+        with contextlib.suppress(OSError, ValueError):
+            os.kill(int(pid), signal.SIGKILL)
+
+
+def allowance(keys, seconds):
+    """How long one playtest may take: it holds every key it was given, several times."""
+    return 65 + int(seconds) + 5 * (len(key_names(keys)) or 5)
 
 
 def _show(v):
@@ -133,9 +195,37 @@ def playtest(url, shots, keys=None, seconds=8, browser=None):
     """Plays the page. {"bad": [...], "warn": [...], "good": [...], "shots": [paths]}"""
     if browser is None:
         from bbtools import lib_browser
-        browser = lib_browser.browser
+        mark = f"--gnoc-play={os.getpid()}-{time.monotonic_ns()}"
+        beat = {"at": time.monotonic(), "froze": False, "done": threading.Event(), "doing": "when the page opens"}
+
+        def watch():
+            end = time.monotonic() + allowance(keys, seconds) - 5
+            while not beat["done"].wait(1):
+                late = time.monotonic() - beat["at"] > FROZEN_S
+                if late or time.monotonic() > end:
+                    beat["froze"] = late
+                    with contextlib.suppress(Exception):
+                        _kill_marked(mark)
+                    return
+        threading.Thread(target=watch, daemon=True, name="gnoc-play-watch").start()
+        try:
+            return _playtest(url, shots, keys, seconds, functools.partial(lib_browser.browser, args=[mark]), beat)
+        except Exception:
+            if not beat["froze"]:
+                raise
+            return {"bad": [FROZEN % beat["doing"]], "warn": [], "good": [], "shots": []}
+        finally:
+            beat["done"].set()
+    return _playtest(url, shots, keys, seconds, browser, {})
+
+
+def _playtest(url, shots, keys, seconds, browser, beat):
     bad, warn, good, files = [], [], [], []
-    errors, outside, missing = [], [], []
+    errors, outside, missing, broke = [], [], [], {}
+
+    def doing(what=None):
+        beat["at"] = time.monotonic()
+        beat["doing"] = what or beat.get("doing")
     origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(url))
     os.makedirs(shots, exist_ok=True)
     stamp = time.strftime("%H%M%S") + f"-{os.getpid() % 10000}-{threading.get_ident() % 10000}"
@@ -167,12 +257,20 @@ def playtest(url, shots, keys=None, seconds=8, browser=None):
 
         def shot(page, name):
             path = os.path.join(shots, f"{stamp}-{name}.png")
+            doing()
             data = page.screenshot(path=path)
+            doing()
             files.append(path)
             return hashlib.sha256(data).hexdigest()
 
         def snap(page):
-            return page.evaluate(SNAP)
+            doing()
+            s = page.evaluate(SNAP)
+            doing()
+            for f in s if isinstance(s, dict) else ():
+                if s[f] == "NaN":
+                    broke.setdefault(f, f" {beat['doing']}" if "holding" in str(beat.get("doing")) else "")
+            return s
 
         def begin(page, first):
             """Gets from a title or result screen into play, the ways a player would."""
@@ -181,6 +279,7 @@ def playtest(url, shots, keys=None, seconds=8, browser=None):
                 s = snap(page)
                 if _playing(s):
                     return True
+                doing("when a run starts")
                 act()
                 page.wait_for_timeout(250)
             return _playing(snap(page)) if first is not None else True
@@ -189,7 +288,9 @@ def playtest(url, shots, keys=None, seconds=8, browser=None):
         page.set_viewport_size({"width": 1280, "height": 720})
         listen(page)
         try:
+            doing()
             page.goto(url, wait_until="load", timeout=20000)
+            doing()
         except Exception as e:  # noqa: BLE001
             return {"bad": [f"the page did not open: {type(e).__name__}: {str(e).splitlines()[0][:200]}"], "warn": [],
                     "good": [], "shots": []}
@@ -205,18 +306,29 @@ def playtest(url, shots, keys=None, seconds=8, browser=None):
             bad.append("the page is empty: no canvas and no text")
         started = begin(page, first) or _over(snap(page))       # over already: it did start
         page.wait_for_timeout(200)
+        begun = snap(page)
+        if first is not None and isinstance(begun, dict) and begun.get("snapshot_error"):
+            bad.append(f"window.__game.snapshot() throws once the game runs: {begun['snapshot_error'][:160]}")
+            first = None
         if first is not None:
             (good if started else bad).append("Enter, Space or a click starts the game" if started else
                                               f"the game did not start with Enter, Space or a click (state: "
                                               f"{(snap(page) or {}).get('state')!r})")
         shot(page, "2-play")
-        wanted = key_names(keys) or ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"]
+        keys = key_names(keys)
+        wanted = keys or ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"]
+        # pause and sound are the kit's own work: pressing them says nothing about the game
+        taken = page.evaluate("() => { const c = window.__game && window.__game.controls && window.__game.controls(); "
+                              "return c ? Object.values(c.keys || {}).flat() : null; }")
+        own = [k for k in wanted if taken is not None and k in OWN_KEYS and k not in taken]
+        wanted = [k for k in wanted if k not in own] or ["ArrowLeft", "ArrowRight"]
         if not {"keydown", "keyup", "keypress"} & set(look["on"]):
             (bad if keys else warn).append("nothing listens for keys")
         elif first is not None and started:
-            dead, unseen, works, idle = [], [], None, []
-            for k in wanted:
-                tries = []
+            dead, unseen, works, idle, unsure = [], [], None, [], []
+            for k in list(wanted):
+                tries, stops = [], False
+                doing(f"while holding {k}")
                 # alone, then with a direction held: a dash or a kick may need one
                 for hold in (None, works, None, works):
                     if hold == k:
@@ -237,27 +349,40 @@ def playtest(url, shots, keys=None, seconds=8, browser=None):
                     page.keyboard.up(k)
                     if hold:
                         page.keyboard.up(hold)
+                    if _playing(b) and _paused(after[-1]):
+                        stops = True
+                        page.keyboard.press(k)          # and on again
+                        break
                     if not (_playing(b) and _playing(after[-1])):
                         continue        # the run ended meanwhile: this press was not judged
                     tries.append([hold, a, b, after])
                     if _verdict(tries) or (len(tries) > 2 and not any(_did(*t[1:]) for t in tries)):
                         break
-                did = _verdict(tries)
                 name = k.removeprefix("Arrow").removeprefix("Key").lower()
+                if stops:
+                    good.append(f"{name}: pauses")
+                    wanted.remove(k)
+                    continue
+                did = _verdict(tries)
                 idle += [t[1:3] for t in tries[:1]]
                 if did:
                     works = works or (k if _moved(did) else None)
                     good.append(f"{name}: " + ", ".join(f"{f} {_show(v[0])} -> {_show(v[1])}" for f, v in list(did.items())[:3]))
+                elif did is not None and _drifts(tries):
+                    unsure.append(UNSURE % (name, _drifts(tries)))
                 else:
                     (unseen if did is None else dead).append(name if did is None else _still(name, tries[-1][3][-1]))
             if unseen:
                 (bad if len(unseen) > 1 else warn).append(TOO_SHORT % ", ".join(unseen))
+            warn.extend(unsure)
             if _idle_score(idle):
                 warn.append(_idle_score(idle))
             if dead:
                 fields = [f for f in (snap(page) or {}) if f not in ("state", "score", "time")]
                 (bad if keys and fields else warn).append(
                     f"no effect seen from: {', '.join(dead)}" + ("" if fields else NO_FIELDS))
+        wanted = wanted or ["ArrowLeft", "ArrowRight"]
+        doing("while the game is being played")
         # play on, the way someone new to it does: keys at random, until it ends or the time is up
         p0 = page.evaluate(LOOK)
         t0, last_hash, still, ended = time.monotonic(), None, 0, None
@@ -274,6 +399,7 @@ def playtest(url, shots, keys=None, seconds=8, browser=None):
                 ended = s
                 break
             if n % 6 == 0:
+                doing()
                 now = hashlib.sha256(page.screenshot()).hexdigest()
                 still = still + 1 if now == last_hash else 0
                 last_hash = now
@@ -282,7 +408,9 @@ def playtest(url, shots, keys=None, seconds=8, browser=None):
         shot(page, "3-later")
         bad.extend(page.evaluate("() => (window.__game && window.__game.faults && window.__game.faults()) || []"))
         if still >= 2:
-            (warn if first is None else bad).append("the picture stopped changing while the game was being played")
+            ticks = _snap_time(begun)
+            stuck = isinstance(ticks, (int, float)) and _snap_time(snap(page)) == ticks and not ended
+            (bad if stuck else warn).append(STILL if stuck or first is None else STILL_OK)
         fps = (p1["frames"] - p0["frames"]) / max(0.1, spent)
         (good if fps >= 50 else warn).append(f"{fps:.0f} frames a second here (no graphics card in this test)")
         if p1["scrolls"] or p1["tall"] > p1["vh"] + 4:
@@ -296,8 +424,7 @@ def playtest(url, shots, keys=None, seconds=8, browser=None):
             s = snap(page) or {}
             if not again:
                 bad.append("it could not be started again after it ended")
-            elif isinstance(s.get("score"), (int, float)) and isinstance(ended.get("score"), (int, float)) \
-                    and s["score"] >= ended["score"] > 0:
+            elif _not_reset((begun or {}).get("score"), ended.get("score"), s.get("score")):
                 bad.append(f"the score was not reset for the next run ({s['score']})")
             else:
                 good.append("it starts again")
@@ -305,12 +432,15 @@ def playtest(url, shots, keys=None, seconds=8, browser=None):
             warn.append(NO_END % seconds)
         page.close()
 
+        doing("when a run starts on a phone")
         phone = ctx.new_page()
         listen(phone)
         phone.set_viewport_size({"width": 390, "height": 844})
         cdp = ctx.new_cdp_session(phone)
         cdp.send("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5})
+        doing()
         phone.goto(url, wait_until="load", timeout=20000)
+        doing()
         phone.wait_for_timeout(400)
         m = phone.evaluate(LOOK)
         cv = m["canvas"] or {"x": 0, "y": 0, "w": 390, "h": 844}
@@ -342,6 +472,7 @@ def playtest(url, shots, keys=None, seconds=8, browser=None):
             warn.append("the canvas is blurry on sharp screens: size it by devicePixelRatio")
         phone.close()
 
+    bad += [NAN % x for x in list(broke.items())[:4]]
     for text, n in _count(errors):
         bad.insert(0, f"error: {text}" + (f" ({n} times)" if n > 1 else ""))
     for text, _ in _count(missing):
@@ -418,6 +549,15 @@ def _verdict(tries):
             return again
         before.update(did)
     return {} if tries else None
+
+
+def _drifts(tries):
+    """The position field that moves by itself in every one of these presses, or "": there a key that only changes the
+    speed cannot be told from one that does nothing."""
+    for f in ("x", "y", "lane", "row", "col", "angle"):
+        if tries and all(f in _changed(t[1], t[2]) for t in tries):
+            return f
+    return ""
 
 
 def _still(name, s):
@@ -510,15 +650,16 @@ _STYLE = re.compile(r"<link\b[^>]*\brel=[\"']stylesheet[\"'][^>]*>", re.I)
 def bundle(page):
     """(html, [what could not be put inside])."""
     base, left = os.path.realpath(os.path.dirname(page)), []
-    with open(page, encoding="utf-8") as fh:
+    with open(page, encoding="utf-8", errors="replace") as fh:
         text = fh.read()
+    later = []      # scripts marked defer: they run once the page is there, so they go to its end
 
     def read(ref):
         path = os.path.realpath(os.path.join(base, urllib.parse.unquote(ref.split("?")[0].split("#")[0])))
         if re.match(r"[a-z]+:|//", ref, re.I) or not path.startswith(base + os.sep) or not os.path.isfile(path):
             left.append(ref)
             return None
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             return fh.read()
 
     def script(m):
@@ -530,16 +671,37 @@ def bundle(page):
             left.append(m.group(2) + " (it imports other files)")
             return m.group(0)
         code = re.sub(r"</(script)", r"<\\/\1", code, flags=re.I)
+        late = bool(re.search(r"\bdefer\b", attrs)) and "module" not in attrs
         attrs = re.sub(r"\b(?:defer|async)\b(?:=[\"'][^\"']*[\"'])?", "", attrs).strip()
-        return f"<script{' ' + attrs if attrs else ''}>\n{code}\n</script>"
+        tag = f"<script{' ' + attrs if attrs else ''}>\n{code}\n</script>"
+        if late:
+            later.append(tag)
+            return ""
+        return tag
 
     def style(m):
         ref = re.search(r"\bhref=[\"']([^\"']+)", m.group(0))
         css = read(ref.group(1)) if ref else None
-        return m.group(0) if css is None else f"<style>\n{css}\n</style>"
+        if css is None:
+            return m.group(0)
+        folder = posixpath.dirname(ref.group(1).split("?")[0])
+
+        def rebase(u):
+            """A url() in a style sheet is read from the sheet's own folder; inside the page, from the page's."""
+            to = u.group(2)
+            return u.group(0) if not folder or re.match(r"[a-z]+:|/|#", to, re.I) else \
+                f"url({u.group(1)}{posixpath.normpath(posixpath.join(folder, to))}{u.group(1)})"
+        css = re.sub(r"url\(\s*([\"']?)([^\"')]+?)\1\s*\)", rebase, css, flags=re.I)
+        css = re.sub(r"</(style)", r"<\\/\1", css, flags=re.I)
+        media = re.search(r"\bmedia=([\"'])(.*?)\1", m.group(0), re.I)
+        return f"<style{' ' + media.group(0) if media else ''}>\n{css}\n</style>"
     text = _STYLE.sub(style, _SCRIPT.sub(script, text))
+    if later:
+        at = text.lower().rfind("</body>")
+        at = at if at >= 0 else len(text)
+        text = text[:at] + "\n".join(later) + "\n" + text[at:]
     # pictures and sounds named in the code stay outside, and he is told
-    left += [x for x in dict.fromkeys(re.findall(r"[\"'(]([\w./-]+\.(?:png|jpe?g|gif|webp|svg|mp3|ogg|wav|json))[\"')]", text))
+    left += [x for x in dict.fromkeys(re.findall(r"[\"'(]([\w./-]+\.(?:png|jpe?g|gif|webp|svg|mp3|ogg|wav|m4a|mp4|webm|woff2?|ttf|otf|json))[\"')]", text))
              if os.path.isfile(os.path.join(base, x))]
     return text, left
 
@@ -559,12 +721,28 @@ def page_for(root, edited):
         while d == root or d.startswith(root + os.sep):
             if any(os.path.isfile(os.path.join(d, f)) for f in ("package.json", "vite.config.js", "vite.config.ts")):
                 return ""       # its own dev server or build decides what runs
-            own = [full] if full.lower().endswith((".html", ".htm")) else []
-            for page in own + [os.path.join(d, "index.html"), os.path.join(d, "game.html")]:
+            own = [full] if full.lower().endswith((".html", ".htm")) else _loads(d, full)
+            for page in own + [os.path.join(d, f) for f in ("index.html", "game.html", "public/index.html")]:
                 if os.path.isfile(page) and _is_game(page):
                     return os.path.relpath(page, root)
             d = os.path.dirname(d)
     return ""
+
+
+def _loads(d, script):
+    """The pages in folder d that load this script or style sheet: snake.js belongs to snake.html, not to index.html."""
+    out = []
+    try:
+        pages = sorted(f for f in os.listdir(d) if f.lower().endswith((".html", ".htm")))[:30]
+    except OSError:
+        return out
+    for f in pages:
+        page = os.path.join(d, f)
+        with contextlib.suppress(OSError), open(page, encoding="utf-8", errors="replace") as fh:
+            refs = re.findall(r"\b(?:src|href)=[\"']([^\"':?#]+)", fh.read(400_000), re.I)
+            if any(os.path.realpath(os.path.join(d, urllib.parse.unquote(r))) == script for r in refs):
+                out.append(page)
+    return out
 
 
 def _is_game(page):
@@ -572,15 +750,17 @@ def _is_game(page):
     try:
         with open(page, encoding="utf-8", errors="replace") as fh:
             text = fh.read(400_000)
+        up = os.path.realpath(os.path.dirname(page))
+        up = os.path.dirname(up) if os.path.basename(up) == "public" else up
         for ref in re.findall(r"<script\b[^>]*\bsrc=[\"']([^\"':]+)[\"']", text, re.I)[:12]:
             path = os.path.realpath(os.path.join(os.path.dirname(page), ref.split("?")[0]))
-            if path.startswith(os.path.realpath(os.path.dirname(page)) + os.sep) and os.path.isfile(path):
+            if path.startswith(up + os.sep) and os.path.isfile(path):
                 with open(path, encoding="utf-8", errors="replace") as fh:
                     text += fh.read(400_000)
     except OSError:
         return False
     return bool("__game" in text or (_GAME_PAGE.search(text) and re.search(r"keydown|keyup|pointerdown|touchstart|mousedown|onclick", text)
-                                     and re.search(r"\b(?:score|lives|level|player|game)\b", text, re.I)))
+                                     and re.search(r"\b(?:score|lives|game\s?over|enem(?:y|ies))\b|\bplayer\s*[.=:]", text, re.I)))
 
 
 def t_game(ctx, action, path=None, url=None, keys=None, seconds=8):
@@ -653,6 +833,10 @@ def t_game(ctx, action, path=None, url=None, keys=None, seconds=8):
         if url:
             return playtest(str(url), shots, keys, seconds)
         folder, page = os.path.split(file)
+        with open(file, encoding="utf-8", errors="replace") as fh:
+            if re.search(r"""(?:src|href)=["']\.\./""", fh.read(400_000)) and folder != here:
+                # its files are beside its folder (public/index.html loading ../src/game.js)
+                folder, page = here, os.path.relpath(file, here).replace(os.sep, "/")
         try:
             with served(folder) as base:
                 return playtest(f"{base}/{urllib.parse.quote(page)}", shots, keys, seconds)
@@ -662,7 +846,7 @@ def t_game(ctx, action, path=None, url=None, keys=None, seconds=8):
             import gnoc_game_plain
             return gnoc_game_plain.play(folder, page, shots, keys, seconds)
     try:
-        r = _deadline(go, DEADLINE, "the playtest")
+        r = _deadline(go, allowance(keys, seconds) + 15, "the playtest")
     except ImportError:
         return ("the playtest found no browser to play in (Chrome, Edge or Chromium" + (
             "; a dev server's page needs Playwright" if url else "") + "). Say plainly that the game has not been played, and "

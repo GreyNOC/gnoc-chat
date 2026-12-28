@@ -38,7 +38,7 @@ jobs:
         run: ci/check.sh --fast
 
   test:
-    name: Tests (Python ${{ matrix.python }}, ${{ matrix.os }})
+    name: Tests (Python ${{ matrix.python }}, ${{ matrix.os }}${{ matrix.part && format(', part {0} of 4', matrix.part) || '' }})
     runs-on: ${{ matrix.os }}
     # Advisory on macOS until the suite is ported: the first full run there (2026-11-29, #8) failed ~30
     # Linux-assumption tests in its first 15% and then hung until the job timeout. Linux is the gate; the
@@ -54,8 +54,12 @@ jobs:
         include:
           - os: macos-latest   # the label GitHub keeps current; a pinned macos-NN is retired and cancels at once
             python: "3.12"
-          - os: windows-latest   # native Windows, advisory like macOS until the suite's Linux assumptions are ported
-            python: "3.12"
+          # Native Windows, advisory like macOS until the suite's Linux assumptions are ported. In four parts: as one
+          # job it ran out of its 30 minutes before printing which tests failed.
+          - {os: windows-latest, python: "3.12", part: 1}
+          - {os: windows-latest, python: "3.12", part: 2}
+          - {os: windows-latest, python: "3.12", part: 3}
+          - {os: windows-latest, python: "3.12", part: 4}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,12 +80,18 @@ jobs:
         working-directory: scripts
         shell: bash
         env:
+          PART: ${{ matrix.part }}
           PYTHONUTF8: "1"   # the launcher sets it on Windows, so the suite reads text the way the product does
         # A fresh HOME, so no test can read or write a real ~/.config/gnoc, and no machine state leaks in.
         run: |
           export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
           # Windows (advisory): a test module that assumes Linux at import must not stop the rest from running
-          python -m pytest -q -p no:cacheprovider ${{ startsWith(matrix.os, 'windows') && '--continue-on-collection-errors' || '' }}
+          if [ -n "$PART" ]; then
+            python -m pytest -q -p no:cacheprovider -p no:faulthandler --tb=short --continue-on-collection-errors \
+              $(ls test_*.py | awk -v p="$PART" 'NR % 4 == p % 4')
+          else
+            python -m pytest -q -p no:cacheprovider
+          fi
 
   windows:
     name: Native Windows (install, CLI, window)

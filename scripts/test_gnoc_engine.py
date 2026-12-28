@@ -3288,7 +3288,8 @@ class EngineGapsClosed20261219(ApiCase):
         with mock.patch("platform.machine", return_value="x86_64"), mock.patch.object(E.os, "name", "posix"), \
                 mock.patch.object(E.sys, "platform", "linux"):
             self.assertEqual((E._variant_alias("cpu"), E._variant_alias("vulkan")), ("ubuntu-x64", "ubuntu-vulkan-x64"))
-        with mock.patch("platform.machine", return_value="AMD64"), mock.patch.object(E.os, "name", "nt"):
+        with mock.patch("platform.machine", return_value="AMD64"), mock.patch.object(E.os, "name", "nt"), \
+                mock.patch.object(E.sys, "platform", "win32"):
             self.assertEqual((E._variant_alias("rocm"), E._variant_alias("cpu")), ("win-rocm-10.0-x64", "win-cpu-x64"))
 
     def test_an_older_nvidia_card_on_windows_gets_a_build_it_can_run(self):

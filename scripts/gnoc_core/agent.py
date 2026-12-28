@@ -2257,13 +2257,16 @@ class Agent:
                             state["edit_count"] = state.get("edit_count", 0) + 1  # progress gauge for the finish-through nudge
                             if a.get("path"):
                                 state.setdefault("edited_names", set()).add(os.path.basename(str(a["path"])))
-                                if str(a["path"]) not in state.setdefault("edited_paths", []):
-                                    state["edited_paths"].append(str(a["path"]))
+                            # a patch names its files inside it: a game changed that way was never played
+                            _paths = [str(a["path"])] if a.get("path") else __import__("re").findall(
+                                r"(?m)^(?:\+\+\+ (?:b/)?|\*\*\* (?:Update|Add) File: )([^\t\r\n]+)", str(a.get("patch") or ""))
+                            for _p in _paths:
+                                if _p != "/dev/null" and _p not in state.setdefault("edited_paths", []):
+                                    state["edited_paths"].append(_p)
                             # a file a BROWSER renders is not verified by a passing unit test: the page is the
                             # test. Tracked separately because run_tests clears unverified_edit and must not
                             # clear this (2026-10-26).
-                            if gnoc_modes.rendered_file(a.get("path")) or \
-                                    gnoc_modes.rendered_file(a.get("patch")):
+                            if any(gnoc_modes.rendered_file(_p) for _p in _paths):
                                 state["web_unverified"] = state["game_dirty"] = True
                             hit = HARNESS_FILE.search(a.get("path") or "") or HARNESS_FILE.search(a.get("patch") or "")
                             if hit:
@@ -2290,6 +2293,7 @@ class Agent:
                                 state["unverified_edit"] = state["web_unverified"] = False
                                 state["tests_ran"] = True
                                 state["game_dirty"] = "to FIX" in _out.split("PLAYTEST:", 1)[1].split("\n", 1)[0]
+                                state["game_bad"] = gnoc_modes.game_faults(_out)
                         elif nm in gnoc_modes.WEB_RUNNERS:
                             state["web_unverified"] = False
                         elif nm == "code_review":
@@ -3198,6 +3202,7 @@ class Agent:
                                        "ok": True, "out": rv[:120], "s": round(time.time() - _t0, 1)})
                             state["unverified_edit"] = state["web_unverified"] = False
                             state["tests_ran"] = True
+                            state["game_bad"] = gnoc_modes.game_faults(rv)
                         if "to FIX" in rv.split("\n", 1)[0]:
                             msgs.append({"role": "user", "content": "I played the game as it stands now. This is what "
                                          "happened:\n\n" + rv + "\n\nFix every FIX line in the source, look at every "
@@ -3206,6 +3211,10 @@ class Agent:
                         # kept for the final answer: a later check may ask for a new one, and the note would go with this
                         state["game_note"] = "" if rv.startswith("PLAYTEST:") else (
                             "(gnoc: the game was not played: " + rv.split(". ")[0][:200] + ".)")
+                if state.get("game_bad"):
+                    # answered without fixing it, or changed again after the last play: the answer must not hide it
+                    state["game_note"] = ("(gnoc: when the game was last played this was still wrong: " + state["game_bad"] + (
+                        ". It was changed after that and not played again" if state.get("game_dirty") else "") + ".)")
                 # (not after an approval wall: its own check, `python3 -c "from numbers import ..."`, had just been
                 # held; "verify first" sent it into two more held commands and a review of a correct file. The
                 # "unverified:" line under the answer already says nothing ran. Big-file drive 2026-11-21.)
@@ -3534,7 +3543,9 @@ class Agent:
                 # LINKS ARE CHECKED: a local model that had searched still cited pages it made up (2026-12-28)
                 if {"research", "web_search", "web_fetch"} & set(state.get("tools_used") or ()):
                     _made_up = __import__("gnoc_research").unseen_links(
-                        answer, [x.get("content") for x in msgs if x is not m])
+                        # not what gnoc itself wrote: a made-up link in one draft vouched for itself in the next
+                        answer, [x.get("content") for x in msgs if x.get("role") != "assistant"],
+                        known=self.ctx.s.get("shown_links") or ())
                     if _made_up:
                         note = ("(gnoc: nothing looked up in this chat showed these links, so check them before you rely "
                                 "on them: " + " , ".join(_made_up) + ")")

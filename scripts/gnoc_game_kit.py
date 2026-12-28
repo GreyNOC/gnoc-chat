@@ -40,7 +40,7 @@ KIT_JS = r"""/* kit.js - small 2D game kit, no dependencies. Your game lives in 
                 camera: { x: 0, y: 0, zoom: 1 }, muted: false };
   window.Kit = Kit;
   let cfg = {}, canvas, g, scale = 1, acc = 0, last = 0, frozen = 0, shake = 0, flash = null, sinceEnd = 0, ended = null,
-    newBest = false, touchUsed = false, failed = null, pointerAt = -1, frames = 0;
+    newBest = false, touchUsed = false, failed = null, pointerAt = -1, frames = 0, drawing = false, ownCamera = false;
   let bits = [], words = [], tweens = [];
   const calm = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -84,14 +84,16 @@ KIT_JS = r"""/* kit.js - small 2D game kit, no dependencies. Your game lives in 
     Kit.pointer.down = false;
   };
   addEventListener('keydown', (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const used = Object.keys(MAP).filter((a) => MAP[a].includes(e.code));
+    // Ctrl+R stays the browser's, unless the game uses Ctrl itself
+    const mod = (on, code) => on && !Object.values(MAP).some((l) => l.includes(code + 'Left') || l.includes(code + 'Right'));
+    if (e.metaKey || mod(e.ctrlKey, 'Control') || mod(e.altKey, 'Alt')) return;
     if (used.length || e.code === 'Enter') e.preventDefault();      // the page must not scroll under the game
     if (e.repeat) return;
     held[e.code] = true;
     wake();
-    if (e.code === 'KeyM') return void Kit.mute(!Kit.muted);
-    if (e.code === 'KeyP' || e.code === 'Escape') return void pause();
+    if (e.code === 'KeyM' && !used.length) return void Kit.mute(!Kit.muted);
+    if (e.code === 'Escape' || (e.code === 'KeyP' && !used.length)) return void pause();
     if (Kit.state !== 'play') { if (used.length || e.code === 'Enter' || e.code === 'KeyR') go(); return; }
     used.forEach(press);
   });
@@ -272,6 +274,12 @@ KIT_JS = r"""/* kit.js - small 2D game kit, no dependencies. Your game lives in 
   // ---------------------------------------------------------------- world
   Kit.move = (b, solids, dt) => {
     b.onGround = b.onWall = false;
+    // something that moved into the body (a lift, a closing door) pushes it out the short way first
+    for (const s of solids) if (Kit.hit(b, s)) {
+      const l = b.x + b.w - s.x, r = s.x + s.w - b.x, t = b.y + b.h - s.y, d = s.y + s.h - b.y;
+      if (Math.min(t, d) <= Math.min(l, r)) { if (t <= d) { b.y = s.y - b.h; b.onGround = true; if (b.vy > 0) b.vy = 0; } else { b.y = s.y + s.h; if (b.vy < 0) b.vy = 0; } }
+      else { b.x = l <= r ? s.x - b.w : s.x + s.w; b.onWall = true; }
+    }
     // short hops, so a fast body never jumps through a thin wall
     const hops = Math.max(1, Math.ceil(Math.max(Math.abs(b.vx), Math.abs(b.vy)) * dt / Math.max(1, Math.min(b.w, b.h) / 2)));
     for (let i = 0; i < hops; i++) {
@@ -295,6 +303,7 @@ KIT_JS = r"""/* kit.js - small 2D game kit, no dependencies. Your game lives in 
     if (Kit.state === 'pause') { letGo(); Kit.state = 'play'; return; }
     if (Kit.state === 'over' && sinceEnd < 0.5) return;       // a key still held from play must not skip the result
     bits = []; words = []; tweens = []; shake = 0; frozen = 0; flash = null; ended = null; newBest = false;
+    failed = null;
     Kit.score = 0;
     Kit.time = 0;
     Kit.camera.x = Kit.camera.y = 0;
@@ -371,7 +380,9 @@ KIT_JS = r"""/* kit.js - small 2D game kit, no dependencies. Your game lives in 
       g.scale(Kit.camera.zoom, Kit.camera.zoom);
       g.translate(-Kit.camera.x, -Kit.camera.y);
       g.save();
+      drawing = true;
       if (Kit.state === 'title') guard(() => cfg.drawTitle(g)); else guard(() => cfg.draw && cfg.draw(g));
+      drawing = false;
       g.restore();
       for (const b of bits) { g.globalAlpha = Kit.clamp(b.t / b.of, 0, 1); g.fillStyle = b.color; g.fillRect(b.x - b.size / 2, b.y - b.size / 2, b.size, b.size); }
       for (const w of words) { g.globalAlpha = Kit.clamp(w.t * 2, 0, 1); Kit.text(w.text, w.x, w.y, cfg.height * 0.04, w.color, 'center', 800); }
@@ -427,6 +438,8 @@ KIT_JS = r"""/* kit.js - small 2D game kit, no dependencies. Your game lives in 
     canvas.setAttribute('role', 'img');
     canvas.setAttribute('aria-label', (cfg.title || 'Game') + '. ' + (cfg.help || ''));
     g = canvas.getContext('2d');
+    const shift = g.translate.bind(g);      // a game that scrolls its own picture is not judged by the kit's camera
+    g.translate = (x, y) => { if (drawing && (x < -1 || y < -1)) ownCamera = true; shift(x, y); };
     Kit.canvas = canvas;
     Kit.width = cfg.width;
     Kit.height = cfg.height;
@@ -440,9 +453,11 @@ KIT_JS = r"""/* kit.js - small 2D game kit, no dependencies. Your game lives in 
   };
 
   // what a playtest reads (gnoc: game action=playtest)
-  const seen = { all: 0, out: 0, at: '', score: '' };
+  const seen = { all: 0, out: 0, at: '', score: '', broke: '' };
   const snapshot = () => {
-    const live = Kit.state !== 'title' && Kit.state !== 'error' && cfg.watch ? cfg.watch() : {}, c = Kit.camera;
+    let live = {};
+    const c = Kit.camera;
+    if (Kit.state !== 'title' && Kit.state !== 'error' && cfg.watch) try { live = cfg.watch() || {}; } catch (e) { seen.broke = String(e); }
     if (Kit.state === 'play' && Number.isFinite(live.x) && Number.isFinite(live.y)) {
       seen.all++;
       const x = live.x - c.x, y = live.y - c.y;
@@ -451,11 +466,13 @@ KIT_JS = r"""/* kit.js - small 2D game kit, no dependencies. Your game lives in 
         seen.at = `x ${Math.round(live.x)}, y ${Math.round(live.y)}`;
       }
     }
-    if (Number.isFinite(live.score) && live.score !== Kit.score) seen.score = `${live.score}, but Kit.score is ${Kit.score}`;
-    return Object.assign({ state: Kit.state, score: Kit.score, time: Math.round(Kit.time * 100) / 100 }, live);
+    if (Number.isFinite(live.score) && Math.abs(live.score - Kit.score) >= 1) seen.score = `${live.score}, but Kit.score is ${Kit.score}`;
+    // the state and the clock are the kit's: a watch() with a `state` of its own hid that the game had started
+    return Object.assign({ score: Kit.score }, live, { state: Kit.state, time: Math.round(Kit.time * 100) / 100 });
   };
   const faults = () => [
-    seen.out > 2 && seen.out * 3 > seen.all && `the player is outside the picture (${seen.at}; it shows ${cfg.width} x ${cfg.height}): fit the level into it, or follow the player with Kit.follow`,
+    seen.broke && `watch() throws: ${seen.broke}`,
+    seen.out > 2 && !ownCamera && seen.out * 3 > seen.all && `the player is outside the picture (${seen.at}; it shows ${cfg.width} x ${cfg.height}): fit the level into it, or follow the player with Kit.follow`,
     seen.score && `the game keeps its own score (${seen.score}): count in Kit.score, which the end screen and the best score use`
   ].filter(Boolean);
   window.__game = { snapshot, faults, controls: () => ({ touch: cfg.touch || [], keys: cfg.keys || {} }) };

@@ -418,8 +418,13 @@ class Vba(unittest.TestCase):
 class EmulationHook(unittest.TestCase):
     @unittest.skipUnless(_have("elftools", "unicorn"), "needs elftools, unicorn")
     def test_analyze_can_emulate_an_elf_entry(self):
-        if not os.path.exists("/usr/bin/true"):
-            self.skipTest("no /usr/bin/true")
+        try:
+            with open("/usr/bin/true", "rb") as fh:
+                elf = fh.read(4) == b"\x7fELF"
+        except OSError:
+            elf = False
+        if not elf:
+            self.skipTest("no ELF /usr/bin/true here")
         res = R.analyze("/usr/bin/true", disasm=False, dynamic=True)
         em = res["detail"].get("emulation") or {}
         self.assertTrue(em.get("ok"), em)
