@@ -42,7 +42,7 @@ SESSIONS = os.path.join(WS, ".claude/state/hunt-loop/sessions")
 OVERRIDE_ENV = "GNOC_HUNT_NO_SESSION"
 
 _MINE = [None]        # path of the session file this process owns
-ON_CLOSE = []         # called when this chat ends, by whichever exit route it takes (gnoc_core.warm.closed)
+ON_CLOSE: list = []   # called when this chat ends, by whichever exit route it takes (gnoc_core.warm.closed)
 _CLOSING = [False]    # re-entrancy guard: the exit handler and a signal can both land
 
 _TERM = signal.SIGTERM
