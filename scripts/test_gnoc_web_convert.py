@@ -667,7 +667,8 @@ class SpentHypothesesOweAVerdict(unittest.TestCase):
                 mock.patch.object(H, "program_walls", return_value={}):
             self.assertEqual([h["id"] for h in H.verdict_owed_set("p", live)], ["H40", "H45"])
         src = open(H.__file__).read()
-        self.assertIn('fresh = [h for h in live if budget_left(program, h) > 0] or live', src)
+        self.assertIn('here = [h for h in live if h.get("host") == focus] if focus else live', src)
+        self.assertIn('fresh = [h for h in here if budget_left(program, h) > 0] or here', src)
 
     def test_keep_alive_rides_every_chat_body(self):
         self.assertIn('"keep_alive": KEEP_ALIVE', _agent_source())

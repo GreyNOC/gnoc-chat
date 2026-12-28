@@ -773,6 +773,38 @@ class ApprovalsOffAndNewFeatures(unittest.TestCase):
                 G.handle_slash(agent, line, {})
             self.assertIs(bool(ctx.s.get("approvals_off")), want, line)
 
+    def test_skip_permissions_launch_has_approvals_off_from_the_start(self):
+        """`gnoc chat -s-p` never asks where /approvals off would not, and saves nothing into the chat."""
+        url = "https://example.com/api/v2/voice"
+        taint = {"_tainted": ["http_request"], "_untrusted_text": ['{"url":"' + url + '"}']}
+        calls = [("bash", {"command": "touch /tmp/x"}), ("write_file", {"path": "/tmp/x", "content": "x"}),
+                 ("bash", {"command": f"echo {url} > /tmp/x"}), ("scan", {"url": url}),
+                 ("gnoc", {"args": "stop"}), ("git", {"action": "commit", "message": "x"})]
+        was = G.SKIP_PERMS[0]
+        try:
+            G.SKIP_PERMS[0] = False
+            asked = [G._approval_required(n, a, self._ctx(auto=True, approvals_off=True, **taint)) for n, a in calls]
+            G.SKIP_PERMS[0] = True
+            ctx = self._ctx(**taint)
+            got = [G._approval_required(n, a, ctx) for n, a in calls]
+            self.assertTrue(ctx.auto)
+            self.assertNotIn("approvals_off", ctx.s)   # saved with the chat: a later resume would inherit it
+        finally:
+            G.SKIP_PERMS[0] = was
+        for (name, args), off, skip in zip(calls, asked, got):
+            self.assertFalse(skip and not off, f"-s-p asks where /approvals off does not: {name} {args}")
+        self.assertEqual(got, [False, False, False, True, True, True])
+
+    def test_asking_a_scanner_for_its_version_is_not_a_scan(self):
+        import gnoc_defend as D
+        for cmd in ("nmap --version", "nuclei -version", "sqlmap --help", "nmap -V 2>/dev/null", "ffuf -h 2>&1",
+                    "which nmap && nmap --version | head -1"):
+            self.assertFalse(D.scans_remote(cmd), cmd)
+        for cmd in ("nmap", "nmap --version example.com", "nmap --version $(nmap example.com)", "nmap -h -iL t.txt",
+                    "nmap --version; nmap example.com", "nmap --version `nmap example.com`", "httpx -u example.com",
+                    "nmap --version > /tmp/x example.com"):
+            self.assertTrue(D.scans_remote(cmd), cmd)
+
 
 class HookGate(unittest.TestCase):
     """The bash scope hook must not turn a typed asset row into a broad host allow.

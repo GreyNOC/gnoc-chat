@@ -242,7 +242,7 @@ def save_state(program, res):
 
 
 # ------------------------------------------------------------------ the deterministic inventory
-def inventory(program, seed="", say=None, sweep=None, mine=None, ctx=None, recon=None):
+def inventory(program, seed="", say=None, sweep=None, mine=None, ctx=None, recon=None, hosts=None):
     """RECON + INVENTORY in code, before any model turn. Best effort, never raising.
 
     sweep(hosts)   -> the liveness text (t_host_sweep)
@@ -253,6 +253,7 @@ def inventory(program, seed="", say=None, sweep=None, mine=None, ctx=None, recon
 
     recon()        -> the recon text (t_recon on an endpoint engagement's host): run FIRST, because on an endpoint
                       hunt it adds the subdomains it finds to the scope, and the sweep below then covers them
+    hosts()        -> the hosts to sweep, asked after recon (default: the literal rows of the scope)
     """
     recon_text = ""
     if recon:
@@ -260,7 +261,7 @@ def inventory(program, seed="", say=None, sweep=None, mine=None, ctx=None, recon
             recon_text = str(recon() or "")
         except Exception as e:  # noqa: BLE001
             recon_text = f"(recon failed: {type(e).__name__}: {e})"
-    hosts = _scope_hosts(program)
+    hosts = hosts() if hosts else _scope_hosts(program)
     routes, sweep_text, mine_text = [], "", ""
     if sweep and hosts:
         try:

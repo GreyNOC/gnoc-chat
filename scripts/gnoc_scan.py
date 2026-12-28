@@ -8,15 +8,20 @@ in code, none is left to the model:
   - the request rate is the program's stated rate (lib_policy rps); the identification header is attached
   - fixed detection-only arguments: nuclei excludes dos/intrusive/fuzz/brute templates; sqlmap runs level 1 risk 1
     with NO data-dump, file, OS or query options reachable; ffuf auto-calibrates and stops on errors
-  - The user approves every run in gnoc chat (skip-perms and /auto included - see gnoc_agent)
+  - every run in gnoc chat is approved by hand, /auto included; `gnoc chat -s-p` runs one without asking when every
+    target is in the active hunt's scope (cleared() below). All runs share one limit, PER_MINUTE
   - output is raw files under targets/<program>/hunts/gnoc-scan-<ts>/; every hit is a LEAD to reproduce by hand
 Bug-bounty programs commonly ban automated scanning; that is why the ban check blocks rather than warns.
 """
+import collections
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
+import threading
+import time
 from datetime import datetime, timezone
 
 WS = (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -60,6 +65,120 @@ def scanner_ban(program):
     except OSError:
         return ["no PROGRAM.md: the policy was never read, so scanning is not cleared"]
     return [" ".join(ln.split())[:200] for ln in text.splitlines() if _ban_line(ln)]
+
+
+# ---- scanners under `gnoc chat -s-p`: no question when every target is in the active hunt's scope, at most 10 a minute
+PER_MINUTE = 10
+_RUNS: collections.deque[float] = collections.deque()  # start times (monotonic) of the scanner runs of the last minute, all workers
+_RUNS_LOCK = threading.Lock()
+# Password guessing and packet floods are not reconnaissance: they ask every time, in scope or not.
+_NEVER_CLEARED = {"hydra", "medusa", "ncrack", "crackmapexec", "nxc", "hping3"}
+# sqlmap / nmap switches that take data, run code or pick targets at random
+_HEAVY = re.compile(r"--?(?:dump|os-|sql-|file-|reg-|passwords|priv-esc|eval|flood|iR|iL|crawl|script|all$|a$)", re.I)
+_URLISH = re.compile(r"[a-z][a-z0-9+.-]*://[^\s'\"]+", re.I)
+# a word that cannot be a target: ports and small numbers, a local file, an HTTP method, a severity, a header
+_PLAIN_VALUE = re.compile(r"\d{1,5}(?:[-,]\d{1,5})*|(?:\d+(?:ms|s|m))|(?:\.{0,2}/|~/)[\w./+-]+|[\w-]+\.(?:txt|lst|json|xml|csv|"
+                          r"ya?ml|g?nmap|log|out)(?::FUZZ)?|GET|POST|HEAD|PUT|OPTIONS|(?:info|low|medium|high|critical)"
+                          r"(?:,(?:info|low|medium|high|critical))*|fqdn|(?!host\b)[A-Za-z][\w-]*: [^\r\n]*", re.I)
+
+
+def _runs(command):
+    """[[scanner, word, ...], ...] for a shell line, or None when what it runs cannot be read off the text."""
+    import gnoc_defend
+    naive = gnoc_defend.scanner_targets(command)
+    out = []
+    for line in str(command or "").splitlines():
+        try:
+            lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lex.whitespace_split, lex.commenters = True, ""
+            words = list(lex)
+        except ValueError:
+            return None
+        seg = []
+        for w in words + [";"]:
+            if w and set(w) <= set("();<>|&"):
+                if set(w) & set("()<"):
+                    return None
+                if ">" in w:             # the word after it is an output file, and a digit before it a descriptor
+                    seg.append(">")
+                    continue
+                if seg:
+                    out.append(seg)
+                seg = []
+            else:
+                seg.append(w)
+    mine = []
+    for seg in out:
+        while seg and re.fullmatch(r"nohup|time|env|timeout|\d+[smh]?|[A-Za-z_]\w*=[\w./-]*", seg[0]):
+            seg = seg[1:]
+        if any(os.path.basename(w) in gnoc_defend.SCANNERS for w in seg[1:]):
+            return None                  # xargs nmap, sh -c, a loop body: not a plain run
+        if seg and os.path.basename(seg[0]) in gnoc_defend.SCANNERS:
+            if not (seg[1:] and all(gnoc_defend._ONLY_INFO.fullmatch(w) for w in seg[1:])):
+                mine.append([os.path.basename(seg[0])] + seg[1:])
+    return mine if len(mine) == len(naive) else None
+
+
+def cleared(command, program):
+    """May this shell line's scanners run under -s-p without a question? Only when every target is written out in the
+    line and is in `program`'s scope, and its policy allows scanning. Anything that cannot be read off the text (a
+    variable, a target file, a pipe of hosts, an unknown word) is False: the approval prompt asks, as it always did."""
+    if not program:
+        return False
+    runs = _runs(command)
+    if not runs or scanner_ban(program):
+        return False
+    from bbtools import lib_scope
+    import gnoc_defend
+
+    def inside(target):
+        return bool(lib_scope.program_allows(target, program)[0])
+
+    for words in runs:
+        if words[0] in _NEVER_CLEARED or (words[0] == "katana" and "fqdn" not in words):
+            return False                 # katana follows links to sibling hosts unless told to keep to one name
+        targets, after_redirect = 0, False
+        for w in words[1:]:
+            if after_redirect:
+                after_redirect = False
+                continue
+            if w == ">":
+                after_redirect = True
+                continue
+            if re.search(r"[$`*{}\\]", w) or _HEAVY.match(w):
+                return False
+            flag, eq, value = w.partition("=") if w.startswith("-") else ("", "=", w)
+            if flag and not eq:
+                if "://" in w or "." in w or flag in ("-l", "-list", "--list", "-L", "-M", "-m", "-r"):
+                    return False         # a target glued to its flag, or a file of targets
+                continue
+            if _URLISH.fullmatch(value) or (gnoc_defend._HOSTLIKE.match(value)
+                                            and not gnoc_defend._FILELIKE.search(value)):
+                if not inside(value):
+                    return False
+                targets += 1
+            elif not _PLAIN_VALUE.fullmatch(value):
+                return False
+        if not targets:
+            return False
+    return True
+
+
+def take_slot(n=1, stop=None, clock=time.monotonic, sleep=time.sleep):
+    """Wait until n more scanner runs fit in PER_MINUTE for the last 60 s. '' = go, else why the call is not run."""
+    if n > PER_MINUTE:
+        return f"refused: {n} scanner runs in one command; the limit is {PER_MINUTE} a minute. Split it up."
+    while True:
+        with _RUNS_LOCK:
+            now = clock()
+            while _RUNS and now - _RUNS[0] >= 60:
+                _RUNS.popleft()
+            if len(_RUNS) + n <= PER_MINUTE:
+                _RUNS.extend([now] * n)
+                return ""
+        if stop and stop():
+            return "not run: stopped while waiting for the scanner limit"
+        sleep(0.25)
 
 
 def _out(program, tool):

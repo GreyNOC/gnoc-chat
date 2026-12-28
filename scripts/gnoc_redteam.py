@@ -630,14 +630,14 @@ def _feed_payload_findings(blob, host):
     for payload in _json_payloads(blob):
         _walk_keys(payload, found)
     # His own address is not a third party's. The site is your-site.example and his support mailbox is at
-    # greynoc.com - the same name with the hyphen dropped - so compare on the letters, not the spelling.
+    # app.example.com - the same name with the hyphen dropped - so compare on the letters, not the spelling.
     def _flat(d):
         return re.sub(r"[^a-z0-9.]", "", (d or "").lower())
 
     own = _flat(host).split(".", 1)[-1] if "." in _flat(host) else _flat(host)
 
     def _is_own(addr):
-        # Boundary match: evilgreynoc.com is NOT greynoc.com, and must not be filtered out as if it were.
+        # Boundary match: evilgreynoc.com is NOT app.example.com, and must not be filtered out as if it were.
         dom = _flat(addr.split("@", 1)[-1])
         return bool(own) and (dom == own or dom.endswith("." + own))
 
