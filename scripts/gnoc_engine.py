@@ -123,7 +123,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.7.0"   # 1.7.0: tuned against stock llama-server (tight margin, MoE batches, q8 cache under 64k); 1.6.1: engram tables (--ple), load errors say why; 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
+VERSION = "1.7.1"   # 1.7.1: an unload asked for during a load is kept; 1.7.0: tuned against stock llama-server (tight margin, MoE batches, q8 cache under 64k); 1.6.1: engram tables (--ple), load errors say why; 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
 HOME = os.environ.get("GNOC_ENGINE_HOME") or os.path.expanduser("~/.local/share/gnoc-chat/engine")
 MODELS = os.environ.get("GNOC_MODELS_DIR") or os.path.expanduser("~/.local/share/gnoc-chat/models")
 BLOBS = os.path.join(MODELS, "blobs")
@@ -3743,6 +3743,7 @@ class Pool:
         self.runners = {}
         self.loading = set()
         self.stopping = set()   # runners told to exit, not gone yet (their GPU memory is not free until they are)
+        self.drop = set()       # models told to unload while they were still loading
         self.queue = collections.deque()   # requests waiting to load a model, first come first
         self.closed = False
 
@@ -3799,6 +3800,7 @@ class Pool:
         deadline = time.time() + LOAD_TIMEOUT
         ticket = object()
         with self.cv:
+            self.drop.discard(key)   # wanted again since that unload was asked for
             try:
                 while True:
                     if self.closed:
@@ -3847,12 +3849,16 @@ class Pool:
         except BaseException:
             with self.cv:
                 self.loading.discard(key)
+                self.drop.discard(key)
                 self.cv.notify_all()
             raise
         with self.cv:
             self.loading.discard(key)
             r.active = 1
             r.expires = time.time() + max(keep_alive_secs(keep_alive), 1)
+            if key in self.drop:   # it goes as soon as the request that loaded it ends (give)
+                self.drop.discard(key)
+                r.unload_pending = True
             r.first_take = True         # the request that loaded it reports the load time; the next ones 0
             self.runners[key] = r
             self.cv.notify_all()
@@ -3982,6 +3988,8 @@ class Pool:
             elif r:
                 r.expires = 0   # in use: goes as soon as the request holding it ends
                 r.unload_pending = True
+            elif key in self.loading:   # gnoc opened and closed again before the model was in: it stayed loaded
+                self.drop.add(key)
             self.cv.notify_all()
 
     def reap(self):

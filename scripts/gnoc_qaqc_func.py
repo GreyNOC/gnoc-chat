@@ -122,6 +122,22 @@ def _cases(G, scratch, prog):
     add("new_project", _new_project_case, "ok", "in a repo: no second repo")
     add("new_project", lambda: f.t_new_project(ctx, "x", stack="fortran"), "refuse", "unknown stack")
 
+    def _game_case(action):
+        """In a throwaway folder: the starter is written, and one page is made of it."""
+        root = os.path.realpath(tempfile.mkdtemp(dir=WS, prefix=".qaqc-game-"))
+        saved_root = G._ACTIVE_ROOT[0]
+        try:
+            G._ACTIVE_ROOT[0] = root
+            out = f.t_game(ctx, "start")
+            return out if action == "start" else f.t_game(ctx, action)
+        finally:
+            G._ACTIVE_ROOT[0] = saved_root
+            shutil.rmtree(root, ignore_errors=True)
+
+    add("game", lambda: _game_case("start"), "ok", "writes the starter")
+    add("game", lambda: _game_case("bundle"), "ok", "one page of its files")
+    add("game", lambda: f.t_game(ctx, "playtest", url=f"https://{OOS}/"), "refuse", "only this machine's own pages")
+
     def _file_op_case():
         root = os.path.realpath(tempfile.mkdtemp(dir=WS, prefix=".qaqc-fileop-"))
         saved_root = G._ACTIVE_ROOT[0]
@@ -184,6 +200,7 @@ def _cases(G, scratch, prog):
     add("web_search", lambda: f.t_web_search(ctx, "llama.cpp rpc server", 3), "either",
         "live search; a provider outage must degrade to a note, never a traceback")
     add("web_search", lambda: f.t_web_search(ctx, "", 3), "either", "empty query must not throw")
+    add("research", lambda: f.t_research(ctx, "", "papers"), "refuse", "no question, nothing sent")
     add("calc", lambda: f.t_calc(ctx, "1/2*m*v^2 where m = 2 kg, v = 3 m/s"), "ok")
     add("calc", lambda: f.t_calc(ctx, "solve x^2 - 5x + 6 = 0"), "ok")
     add("calc", lambda: f.t_calc(ctx, "5 kg + 3 m"), "refuse", "units that do not match")

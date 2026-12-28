@@ -775,7 +775,9 @@ def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
                 "not run: this command writes files, and the user asked " + ("only to run them" if _only_ran(s) else
                 "a question") + ". Nothing may change this turn, by any tool. Answer from what you have; change code "
                 "when the user asks for a change.")
-    if name in ("edit_file", "write_file", "make_dir", "file_op", "apply_patch") and _only_ran(s):
+    _writes = name in ("edit_file", "write_file", "make_dir", "file_op", "apply_patch") or (
+        name == "game" and str((args or {}).get("action") or "").strip().lower() != "playtest")
+    if _writes and _only_ran(s):
         # "run the tests" came back red, and the lead "fixed" slug.js unasked (2026-11-20 SWE drive, w03#2)
         held_n = s["_runonly_holds"] = int(s.get("_runonly_holds") or 0) + 1
         if held_n >= 2:
@@ -800,7 +802,7 @@ def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
         return (name, args,
                 f"not run: the user asked to fix ONLY the {_scope} ones, and {os.path.basename(str(args.get('path')))} is "
                 f"outside that. Leave it as it is; say in the answer what else still fails and that you left it.")
-    if name in ("edit_file", "write_file", "make_dir", "file_op", "apply_patch") and _only_asked(s):
+    if _writes and _only_asked(s):
         # "what is wrong and how should remove() handle it?" is a question: the lead answered, then edited store.py
         # and "fixed" an unrelated bug as a bonus (2026-11-20 SWE drive). A question gets an answer; files change
         # when he asks for a change.
@@ -1279,12 +1281,20 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
     per call in order, whatever happens: a call with no matching tool message corrupts the history."""
     (
         DECISION_TOOLS, REPEAT_LIMIT, SPIN, T, WS, _act_arg, _act_run, _activity, _advance_edit_epoch, _args, _brief,
-        _cap_turn_tools, _parallel, _plan_call, root_scope, _take_osc_note, _tool_limit, dim, green, re, say, show_result,
+        _cap_turn_tools, _parallel, _plan_call, root_scope, _take_osc_note, _tool_limit, dim, green, os, re,
+        root, say, show_result,
     ) = bind(
         "DECISION_TOOLS", "REPEAT_LIMIT", "SPIN", "T", "WS", "_act_arg", "_act_run", "_activity", "_advance_edit_epoch",
         "_args", "_brief", "_cap_turn_tools", "_parallel", "_plan_call", "root_scope", "_take_osc_note", "_tool_limit", "dim",
-        "green", "re", "say", "show_result",
+        "green", "os", "re", "root", "say", "show_result",
     )
+    # new_project moves the chat into a new folder, and every other call of the same reply is checked against the folder
+    # it starts in: "make the repo, then write the page" in one reply had its page refused ("no repo yet"). It runs first,
+    # and the rest is planned after it.
+    for i, c in enumerate(calls[:-1]):
+        if str(((c.get("function") if isinstance(c, dict) else None) or {}).get("name") or "") == "new_project":
+            return (run_tools(calls[:i + 1], ctx, interactive, prefix, allowed)
+                    + run_tools(calls[i + 1:], ctx, interactive, prefix, allowed))
     plan, asked, rewrites = [], [], []
     # TURN CEILING INSIDE THE PLAN (2026-12-14): the step loop checks the turn's refusal total only BETWEEN steps, so
     # one model reply carrying many calls ran them all (191 refused probe_matrix calls in one turn). The budget is
@@ -1327,6 +1337,11 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
                             rewrites[-1] = ((rewrites[-1] + " ") if rewrites[-1] else "") + f"[{_rn}]"
                     except Exception:  # noqa: BLE001 - a resolver failure leaves the gate to refuse or run as before
                         pass
+                _here = __import__("gnoc_newproject").inside(ctx.s, root(), p_args)
+                if _here is not p_args:
+                    rewrites[-1] = ((rewrites[-1] + " ") if rewrites[-1] else "") + (
+                        f"[the chat is already in {os.path.basename(root())}: path read as {_here['path']!r}]")
+                    p_args = _here
                 plan.append(_plan_call(p_name, p_args, ctx, interactive, allowed, force_approval=force))
         except Exception as e:  # a policy check that raised on odd arguments: refuse this call, keep the turn
             plan.append((name, args, f"not run: checking {name} failed ({type(e).__name__}: {e})"))

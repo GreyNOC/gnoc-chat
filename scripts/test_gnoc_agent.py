@@ -9824,7 +9824,9 @@ class DefendAndScanGate20261024(unittest.TestCase):
             # turn that names no swarm drops it, one more irrelevant tool. The pins above still hold.
             # 2026-12-18: bucket_probe and container_probe joined (asset hunts); a reading turn that names no
             # bucket/registry drops both. The pins above still hold.
-            self.assertLessEqual(len(dropped), 38, f"{query!r} dropped too many: {dropped}")
+            # 2026-12-28: game (starter, playtest) and research (several sources at once) joined; a turn that reads one
+            # report drops both. The pins above still hold.
+            self.assertLessEqual(len(dropped), 40, f"{query!r} dropped too many: {dropped}")
 
     def test_core_tools_survive_any_budget(self):
         allt = G.turn_tools(False, False)
@@ -10509,7 +10511,7 @@ class DefendAndScanGate20261024(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
         import inspect
         src = inspect.getsource(G.Agent._turn)
-        self.assertIn('("swe", "review", "design", None)', src, "a code repo with no mode word still gets the review")
+        self.assertIn('("swe", "review", "design", "game", None)', src, "a code repo with no mode word still gets the review")
 
     def test_skip_perms_turns_auto_approve_on_for_the_launch_only(self):
         saved = G.SKIP_PERMS[0]
@@ -12233,7 +12235,8 @@ class GeneralQuestionsAreAnswered(unittest.TestCase):
     def test_a_general_question_gets_only_calc_and_the_web(self):
         names = {x["function"]["name"] for x in G.turn_tools(False, False, world=True)}
         # osint joined 2026-12-10: its lookups go to public services only, like a web search
-        self.assertEqual(names, {"calc", "web_search", "web_fetch", "osint"})
+        # research joined 2026-12-28: public search engines and paper indexes only
+        self.assertEqual(names, {"calc", "web_search", "web_fetch", "osint", "research"})
 
     def test_no_ultra_note_on_a_general_question(self):
         old = G.EFFORT[0]

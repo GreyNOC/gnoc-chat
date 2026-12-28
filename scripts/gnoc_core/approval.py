@@ -330,6 +330,7 @@ def _approval_required(name, args, ctx):
         return False
     live = repo_is_live(root()) and (
         name in ("write_file", "make_dir", "file_op", "edit_file", "apply_patch")
+        or (name == "game" and str(args.get("action") or "").strip().lower() != "playtest")
         or (name == "bash" and not _bash_readonly(args.get("command", "")))
         or (name == "bg" and not _bg_reads(args))
         or (name == "git" and not _git_reads(args)))   # QAQC 2026-11-19: apply_patch, bg and git writes too
@@ -489,7 +490,7 @@ def _told_not_to(ctx, name, args):
 
 # "no network. what should a good impact statement contain" ran web_search and web_fetch (defense batch 5,
 # 2026-11-23). His "no network" holds every tool that sends traffic off this machine for the turn; reads still run.
-NETWORK_TOOLS = frozenset({"web_search", "web_fetch", "osint", "http_request", "graphql", "probe_matrix", "race",
+NETWORK_TOOLS = frozenset({"web_search", "web_fetch", "research", "osint", "http_request", "graphql", "probe_matrix", "race",
                            "browser", "sweep",
                            "escalate", "host_sweep", "provision", "liveness", "site_redteam", "recon", "scan",
                            "fingerprint", "oast", "js_mine", "bucket_probe", "container_probe"})
@@ -512,7 +513,7 @@ def _offline_hold(ctx, name):
     try:
         import gnoc_privacy
         # osint asks public lookup services about a name, the same outbound flow as a web search
-        _flow = "web" if name in ("web_search", "web_fetch", "osint") else ""
+        _flow = "web" if name in ("web_search", "web_fetch", "research", "osint") else ""
         _why = gnoc_privacy.why_not(_flow) if _flow else (
             gnoc_privacy.why_not("web") if gnoc_privacy.local_only() else "")
         if _why:

@@ -1070,7 +1070,7 @@ class Agent:
 
     def _turn(self, user_text, deep=False):
         (
-            BAR, CODE_FILE, EFFORT, HARNESS_FILE, INTERRUPT, MON, SIDE_WORKER_MAX_S, SPIN,
+            _activity, BAR, CODE_FILE, EFFORT, HARNESS_FILE, INTERRUPT, MON, SIDE_WORKER_MAX_S, SPIN,
             T, TEST_CMD, TEXT_CALL_NUDGES, TYPED, WS, _CutIn, _LEARN_NOTES,
             _PERMANENT_FAIL, _QAQC_PASS, _REFUSED, _ROUTE_SEEN, _STREAM_ERRORS,
             _TOOLCALL_PARSE_FAIL, _args, _avoid_busy_card, _cancel_scope, _close_dangling,
@@ -1092,7 +1092,7 @@ class Agent:
             tool_budget, turn_tools, update_stance, wanted_tools, wants_advice,
             wants_plan_only, work_remaining, worth_both_gpus, yellow,
         ) = bind(
-            "BAR", "CODE_FILE", "EFFORT", "HARNESS_FILE", "INTERRUPT", "MON",
+            "_activity", "BAR", "CODE_FILE", "EFFORT", "HARNESS_FILE", "INTERRUPT", "MON",
             "SIDE_WORKER_MAX_S", "SPIN", "T", "TEST_CMD", "TEXT_CALL_NUDGES", "TYPED", "WS",
             "_CutIn", "_LEARN_NOTES", "_PERMANENT_FAIL", "_QAQC_PASS", "_REFUSED",
             "_ROUTE_SEEN", "_STREAM_ERRORS", "_TOOLCALL_PARSE_FAIL", "_args",
@@ -1522,7 +1522,7 @@ class Agent:
         with contextlib.suppress(Exception):
             import gnoc_newproject
             _his_words = self.ctx.s.get("_turn_text") or ""
-            if not is_directive and gnoc_newproject.wants_new_site(_his_words):
+            if not is_directive and gnoc_newproject.wants_new(_his_words):
                 self.ctx.s["_new_site"] = gnoc_newproject.decide(_his_words, root(), WS)
             _site = self.ctx.s.get("_new_site")
             if _site:
@@ -2264,7 +2264,7 @@ class Agent:
                             # clear this (2026-10-26).
                             if gnoc_modes.rendered_file(a.get("path")) or \
                                     gnoc_modes.rendered_file(a.get("patch")):
-                                state["web_unverified"] = True
+                                state["web_unverified"] = state["game_dirty"] = True
                             hit = HARNESS_FILE.search(a.get("path") or "") or HARNESS_FILE.search(a.get("patch") or "")
                             if hit:
                                 state["harness_edit"] = True  # editing its own code: the gate is `gnoc qaqc`
@@ -2284,6 +2284,12 @@ class Agent:
                             # told "code changed but not tested; verify first" and ran the same script again
                             # (data drive 2026-11-21).
                             state["unverified_edit"] = False
+                        elif nm == "game":
+                            _out = str((tm or {}).get("content") or "")
+                            if "PLAYTEST:" in _out:
+                                state["unverified_edit"] = state["web_unverified"] = False
+                                state["tests_ran"] = True
+                                state["game_dirty"] = "to FIX" in _out.split("PLAYTEST:", 1)[1].split("\n", 1)[0]
                         elif nm in gnoc_modes.WEB_RUNNERS:
                             state["web_unverified"] = False
                         elif nm == "code_review":
@@ -3175,6 +3181,31 @@ class Agent:
                     answer = (answer.rstrip() + "\n\n(gnoc: no test ran after the last change in this turn, so "
                               "the test results above were not produced by any run.)")
                     m["content"] = answer
+                if state.get("game_dirty") and state.get("game_plays", 0) < 3 and _has_tools and not self.ctx.s.get("_walls"):
+                    # a game is played before it is called done. The harness plays it itself: a lead that was only told
+                    # to do it answered from the source instead (2026-12-28). What it finds goes back to be fixed.
+                    state["game_dirty"] = False
+                    import gnoc_game
+                    _page = gnoc_game.page_for(root(), state.get("edited_paths") or [])
+                    if _page:
+                        state["game_plays"] = state.get("game_plays", 0) + 1
+                        say(dim("  ⎿  ") + orange("✻ ") + dim("the game changed; playing it before the answer"))
+                        _t0 = time.time()
+                        rv = gnoc_game.t_game(self.ctx, "playtest", path=_page)
+                        say(dim("  ⎿  ") + dim((rv.splitlines() or [""])[0][:160]))
+                        if rv.startswith("PLAYTEST:"):
+                            _activity({"ev": "tool", "phase": "end", "name": "game", "arg": "playtest " + _page,
+                                       "ok": True, "out": rv[:120], "s": round(time.time() - _t0, 1)})
+                            state["unverified_edit"] = state["web_unverified"] = False
+                            state["tests_ran"] = True
+                        if "to FIX" in rv.split("\n", 1)[0]:
+                            msgs.append({"role": "user", "content": "I played the game as it stands now. This is what "
+                                         "happened:\n\n" + rv + "\n\nFix every FIX line in the source, look at every "
+                                         "LOOK line, then answer. It is played again after your change."})
+                            continue
+                        # kept for the final answer: a later check may ask for a new one, and the note would go with this
+                        state["game_note"] = "" if rv.startswith("PLAYTEST:") else (
+                            "(gnoc: the game was not played: " + rv.split(". ")[0][:200] + ".)")
                 # (not after an approval wall: its own check, `python3 -c "from numbers import ..."`, had just been
                 # held; "verify first" sent it into two more held commands and a review of a correct file. The
                 # "unverified:" line under the answer already says nothing ran. Big-file drive 2026-11-21.)
@@ -3343,7 +3374,7 @@ class Agent:
                         continue
                 if (state.get("edited") and state.get("tests_ran") and not state.get("reviewed")
                         and not state.get("review_pushed") and self.s.get("self_review", True) and _has_tools
-                        and effective_mode(self.ctx, own_text) in ("swe", "review", "design", None) and root() != WS):
+                        and effective_mode(self.ctx, own_text) in ("swe", "review", "design", "game", None) and root() != WS):
                     # the change is tested but nobody has read the diff as a reviewer: run the independent review.
                     # None counts: "Make the code match the README: fix the discount bug" has no mode word, and that
                     # task shipped half done because no review ran (SWE gauntlet 2026-10-24)
@@ -3496,6 +3527,20 @@ class Agent:
                     say(yellow("  " + note))
                     answer = answer.rstrip() + "\n\n" + note
                     m["content"] = answer
+                if state.get("game_note") and state["game_note"] not in answer:
+                    say(yellow("  " + state["game_note"]))
+                    answer = answer.rstrip() + "\n\n" + state["game_note"]
+                    m["content"] = answer
+                # LINKS ARE CHECKED: a local model that had searched still cited pages it made up (2026-12-28)
+                if {"research", "web_search", "web_fetch"} & set(state.get("tools_used") or ()):
+                    _made_up = __import__("gnoc_research").unseen_links(
+                        answer, [x.get("content") for x in msgs if x is not m])
+                    if _made_up:
+                        note = ("(gnoc: nothing looked up in this chat showed these links, so check them before you rely "
+                                "on them: " + " , ".join(_made_up) + ")")
+                        say(yellow("  " + note))
+                        answer = answer.rstrip() + "\n\n" + note
+                        m["content"] = answer
                 goal_active = False
                 with contextlib.suppress(Exception):
                     goal_active = gnoc_goal._owned(gnoc_goal.load(), self.ctx.s.get("sid"))
@@ -3524,7 +3569,7 @@ class Agent:
                         # logo idea" -> seven questions -> pushed to "carry out the plan" (image drive, 2026-11-23)
                         and not _asks_him(answer)
                         and needs_plan_push(answer, state.get("used_tools"))
-                        and (root() != WS or effective_mode(self.ctx, own_text) in ("swe", "review", "design")
+                        and (root() != WS or effective_mode(self.ctx, own_text) in ("swe", "review", "design", "game")
                              or goal_active)):
                     # it planned the fix and is ending the turn without carrying it out: the exact stall
                     # GreyNOC reported (2026-10-23). Reading files to plan used to switch the old acting-nudge
@@ -3541,7 +3586,7 @@ class Agent:
                                 "itself; for those, do everything else first, then end with one short list of "
                                 "exactly what is waiting on them and why. Do not end on a heading or an "
                                 "announcement: end on what you found and did.")
-                    elif not (effective_mode(self.ctx, own_text) in ("swe", "review", "design")
+                    elif not (effective_mode(self.ctx, own_text) in ("swe", "review", "design", "game")
                               or set(state.get("tools_used") or ()) & {"edit_file", "write_file", "make_dir",
                                                                       "file_op", "apply_patch", "run_tests", "lint",
                                                                       "typecheck"}):
@@ -3571,7 +3616,7 @@ class Agent:
                         and not getattr(self, "_after_quote", False)
                         and work_remaining(answer)
                         and state.get("edit_count", 0) > state.get("finish_seen_edits", -1)
-                        and (root() != WS or effective_mode(self.ctx, own_text) in ("swe", "review", "design")
+                        and (root() != WS or effective_mode(self.ctx, own_text) in ("swe", "review", "design", "game")
                              or goal_active)):
                     # It did PART of a multi-step task and stopped, its own answer still naming work to do.
                     # The plan nudge above goes quiet once anything is edited, so partial completion used to

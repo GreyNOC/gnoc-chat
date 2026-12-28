@@ -354,8 +354,10 @@ def _write_refusal(p, content=None, whole_file=False):
                 "old -> new replacement), which keeps the rest of the file; a whole-file write would replace the "
                 "rules with whatever this turn produced.")
     if whole_file and content is not None and os.path.isfile(p):
-        old_n = len(_read(p))
-        if old_n > 400 and len(content) < old_n * SHRINK_KEEP:
+        old = _read(p)
+        old_n = len(old)
+        # the game starter is there to be replaced, often by something shorter
+        if old_n > 400 and not (os.path.basename(p) == "game.js" and __import__("gnoc_game_kit").is_starter(old)) and len(content) < old_n * SHRINK_KEEP:
             return (f"refused: that write would cut {_rel(p)} from {old_n} to {len(content)} characters "
                     f"({100 * len(content) // max(old_n, 1)}% of it). If you mean to rewrite it, say so and use "
                     "edit_file for the part that changes; if you mean to truncate it, do it with bash so it is "

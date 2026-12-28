@@ -56,20 +56,63 @@ def to_text(body, ctype=""):
 
 def _get(url, timeout=25):
     from curl_cffi import requests as creq
-    # redirects are NOT followed: the destination of a hop was only checked after it had been fetched. A 3xx
-    # comes back as its status + Location and the caller (or the model) decides whether to fetch that URL,
-    # which then goes through the same public-host check as any other.
+    # redirects are NOT followed here: the destination of a hop would only be checked after it had been fetched.
+    # fetch() follows them one at a time, each destination checked like a first URL before it is asked for.
     return creq.get(url, impersonate="chrome124", timeout=timeout, allow_redirects=False, headers={"User-Agent": UA})
 
 
-def fetch(url, in_scope=None):
-    """(ok, text). in_scope(host) -> bool says whether the host belongs to the active program."""
+MAX_HOPS = 5
+
+
+def fetch(url, in_scope=None, barred=None):
+    """(ok, text), after up to MAX_HOPS redirects. in_scope(host) says the host belongs to the active program,
+    barred(host) that the program put it out of bounds; neither is opened, at the start or at the end of a redirect."""
+    first = url
+    for _ in range(MAX_HOPS + 1):
+        ok, got = _fetch_one(url, in_scope, barred)
+        if ok != "redirect":
+            return (ok, got) if ok or url == first else (False, f"{first} redirects to {url[:300]}: {got}")
+        url = got
+    return False, f"{first} redirects more than {MAX_HOPS} times; not read"
+
+
+def pdf_text(data):
+    """(text or None, why not). pypdf when it is installed, else the pdftotext program."""
+    try:
+        import io
+
+        import pypdf
+        pages = pypdf.PdfReader(io.BytesIO(data)).pages
+        text = "\n".join((pages[i].extract_text() or "") for i in range(min(len(pages), 60)))
+        return (text, "") if text.strip() else (None, "the PDF has no text in it (scanned pages?)")
+    except ImportError:
+        pass
+    except Exception as e:  # noqa: BLE001 - a broken PDF is an answer, not a crash
+        return None, f"the PDF could not be read ({type(e).__name__})"
+    import shutil
+    import subprocess
+    exe = shutil.which("pdftotext")
+    if not exe:
+        return None, ("this is a PDF, and no PDF reader is installed here (`pip install pypdf`, or the poppler-utils "
+                      "package); look for an HTML version")
+    try:
+        r = subprocess.run([exe, "-q", "-l", "60", "-enc", "UTF-8", "-", "-"], input=data, capture_output=True, timeout=25)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, f"the PDF could not be read ({type(e).__name__})"
+    text = r.stdout.decode("utf-8", "replace").replace("\f", "\n")
+    return (text, "") if text.strip() else (None, "the PDF has no text that can be read (scanned pages?)")
+
+
+def _fetch_one(url, in_scope, barred):
+    """(ok, text), or ("redirect", the next URL)."""
     u = urllib.parse.urlparse(url or "")
     if u.scheme not in ("http", "https") or not u.hostname:
         return False, "only http(s) URLs"
     if in_scope and in_scope(u.hostname):
         return False, (f"{u.hostname} is in the active program's scope: use http_request (captured, rate-limited, "
                        "identified) instead of web_fetch")
+    if barred and barred(u.hostname):
+        return False, f"refused: {u.hostname} is listed out of scope for the active program"
     if not public_host(u.hostname):
         return False, f"refused: {u.hostname} does not resolve to public addresses only"
     try:
@@ -84,8 +127,17 @@ def fetch(url, in_scope=None):
         return False, f"fetch failed: {type(e).__name__}: {e}"
     if 300 <= r.status_code < 400:
         loc = r.headers.get("location", "")
-        return True, f"{r.status_code} redirect to {loc[:300]} (not followed; web_fetch that URL if you want it)"
-    text = to_text(r.text or "", r.headers.get("content-type", ""))
+        if not loc:
+            return True, f"{r.status_code} {url} (a redirect to nowhere)"
+        return "redirect", urllib.parse.urljoin(url, loc)
+    ctype = r.headers.get("content-type", "") or ""
+    data = getattr(r, "content", None)
+    if isinstance(data, bytes) and (data[:5] == b"%PDF-" or "application/pdf" in ctype.lower()):
+        text, why = pdf_text(data)
+        if text is None:
+            return False, f"{url}: {why}"
+        return True, f"{r.status_code} {r.url}\n\n{text}"
+    text = to_text(r.text or "", ctype)
     return True, f"{r.status_code} {r.url}\n\n{text}"
 
 

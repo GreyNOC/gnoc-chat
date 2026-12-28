@@ -514,7 +514,7 @@ def _harness_note(ctx, query=""):
     ) = bind(
         "HARNESS_NOTE", "effective_mode",
     )
-    if effective_mode(ctx, query) in ("swe", "review", "design"):
+    if effective_mode(ctx, query) in ("swe", "review", "design", "game"):
         return HARNESS_NOTE
     return ""
 
@@ -668,7 +668,7 @@ def effective_mode(ctx, query=""):
                 # code work carries over too: "fix the failing test" then "now add a docstring" dropped the SWE loop
                 # block and brought it back a turn later, and each flip changed the head of the request, so the
                 # tools and the whole history were read again (engine tuning 2026-11-25)
-                return prev if prev in ("defender", "swe") else None
+                return prev if prev in ("defender", "swe", "game") else None
             if seen >= 4:
                 break
     return got
@@ -1080,7 +1080,7 @@ def _system_core(ctx, query=""):
         # a coding mode, or a cwd inside a git repo outside the workspace. Not "any cwd outside the workspace": a
         # plain question asked from ~/Documents carried the SWE history of whatever rows had no root (QAQC
         # 2026-12-14), and there is no repo there for it to be about.
-        if swe and (effective_mode(ctx, query) in ("swe", "design", "review")
+        if swe and (effective_mode(ctx, query) in ("swe", "design", "review", "game")
                     or (not in_ws and _inside_git_repo(root()))):
             notes = (notes + "\n\n" + swe).strip()
     if in_ws and (convo or not hunt_stance(ctx, query)):

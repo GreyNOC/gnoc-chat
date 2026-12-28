@@ -5,6 +5,48 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### The model is ready when gnoc opens
+
+- **Opening gnoc loads the model.** The terminal chat and the desktop window start loading the lead model at once, in
+  the background, so the first message no longer waits for it. `GNOC_PRELOAD=0` goes back to loading on the first
+  message.
+- **Closing gnoc frees it, however it is closed.** Closing the terminal window or the desktop window left the model in
+  memory until it had been idle for 10 minutes; only leaving the chat with `q` freed it at once. A model still being
+  loaded when gnoc closes is freed too (engine 1.7.1).
+- **Closing one chat no longer unloads the model under another** on Windows and Mac, where gnoc could not see that a
+  second one was open.
+
+### Games that are played before you get them
+
+- **"Make me a game" starts from something that works.** The new `game` tool writes a small kit and a playable starter:
+  steady speed on every screen, keyboard, gamepad, mouse and touch buttons, sound, a title screen, pause, game over,
+  restart and a best score. The game is written on top of that. A new game gets its own repo and a name, like a website.
+- **gnoc plays the game itself.** It opens it in a browser that can reach nothing but your machine, presses the keys, and
+  lists what is broken: errors with their file and line, keys that do nothing, missing files, a run that cannot be
+  restarted, a phone screen it does not fit. What it finds is fixed before the answer. A game that could not be played
+  is reported as not played. It uses the Chrome, Edge or Chromium you already have. It cannot tell whether a game is
+  fun, and does not judge the sound.
+- **A game mode** that settles what the player does, risks and gains before any code is written.
+- **`game action=bundle`** makes one HTML file of a game, to send to someone.
+- The same in the terminal chat and the desktop window.
+
+### More maths, worked out and not guessed
+
+- The `calc` tool now does **statistics** (spread, correlation, regression, t, chi-square, F, binomial and Poisson, with
+  the p-values), **algebra** (expand, factor, simplify), **calculus** (derivatives, integrals, limits, series, simple
+  differential equations, minimum and maximum), **matrices**, **number theory** on whole numbers of any size, and
+  **loans, NPV and IRR**. What it cannot work out it refuses, with the reason.
+
+### Research that reads the sources
+
+- The new `research` tool looks a question up in several places at once, opens the pages, and brings back the passages
+  that bear on it with their links. For studies it asks OpenAlex, arXiv and Crossref, and shows the year, the journal,
+  how often a paper was cited and **whether it was retracted**.
+- It says which pages it could not read, so a search snippet is not passed off as a source.
+- **A link in an answer that nothing in the chat showed is pointed out**: models invent addresses that look right.
+- PDFs are read (with `pdftotext` or `pypdf` installed), and every step of a redirect is checked, not just the first
+  address.
+
 ### "Make me a website" gets a repo and a name
 
 - **gnoc checks where it is before it builds a new website.** In a git repo it builds the site there. Anywhere else it

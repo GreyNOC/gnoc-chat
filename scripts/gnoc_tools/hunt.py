@@ -1392,6 +1392,7 @@ def t_new_project(ctx, name="", stack="web"):
     if os.path.realpath(root()) != os.path.realpath(path):
         return "; ".join(lines) + f"\nbut the chat could not move there: {moved}"
     ctx.s.pop("_new_site", None)
+    ctx.s["_made_repo"] = os.path.realpath(path)
     if d["action"] == "create":
         for f in ("index.html", "README.md", ".gitignore", "package.json", "index.js", "pyproject.toml"):
             full = os.path.join(path, f)
