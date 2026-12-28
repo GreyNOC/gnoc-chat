@@ -5,6 +5,15 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### "Make me a website" gets a repo and a name
+
+- **gnoc checks where it is before it builds a new website.** In a git repo it builds the site there. Anywhere else it
+  makes a repo for it: an empty folder or an existing project folder becomes the repo, and from the home folder,
+  Desktop or the hunt workspace the site gets a new folder of its own. Say "in a new repo" or name a folder to choose.
+- **No name given? It makes one up** from what the site is about ("a website for my bakery" is `bakery-site`), or two
+  plain words. A name you give is always used, and an existing folder is never written over.
+- The new `new_project` tool does this and asks for approval like any other write. The first commit is left to you.
+
 ### "yes" can start the work again
 
 - **Answering "yes", "ok" or "sure" to an offer no longer ends in "its last call was cut off at the output limit".**

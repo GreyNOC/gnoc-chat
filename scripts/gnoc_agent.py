@@ -1254,7 +1254,7 @@ from gnoc_tools.hunt import (  # noqa: E402,F401
     _ghost_path_note, web_bytes, target_bytes, _hit_paths, _unknown_programs, _fts_terms,
     t_hunt_search, _rescue_ops_quoting, _gnoc_class, t_gnoc, resolve_program, clear_program,
     t_set_program, t_intake, t_workspace, _target_handles, _list_first_tokens, _scope_row_count, rank_targets,
-    t_pick_target, _dir_from, write_gchat, change_dir, t_change_dir, t_site_status,
+    t_pick_target, _dir_from, write_gchat, change_dir, t_change_dir, t_new_project, t_site_status,
     t_site_redteam, _turn_program, _program_gate_write, _read_program, _need_program,
     t_hunt_brief, _hunt_brief_body, t_hunt_phase, _add_refusal_example, t_hunt_hypothesis,
     t_hunt_edge, _copy_tree, _check_runner, _demote_preexisting, _touched_files, _test_outcome,
@@ -1361,6 +1361,11 @@ TOOLS = {
                     "one call. A folder elsewhere is refused on purpose: change_dir to the existing parent first "
                     "(e.g. change_dir path='~/Desktop'), then call make_dir with a relative name.",
         {"path": S}, ["path"]), "unless_auto"),
+    "new_project": (t_new_project, _fn(
+        "new_project", "Start a NEW website or project in a git repo of its own: makes the folder, git init and a "
+                       "starter, then moves this chat into it. Call it before the first write_file of a new website "
+                       "when the chat is not in a repo. name: their, or one you make up (never ask for it).",
+        {"name": S, "stack": {"type": "string", "enum": ["web", "node", "python"]}}, ["name"]), "unless_auto"),
     "file_op": (t_file_op, _fn(
         "file_op", "Copy or move ONE file or folder inside the working repo, the workspace or ~/Downloads: "
                    "action=copy|move, src=, dst=. overwrite=true replaces an existing FILE; folders are never "
@@ -2382,6 +2387,7 @@ CODE_TOOLS = {
     "read_file", "write_file", "make_dir", "file_op", "edit_file", "apply_patch", "list_dir", "grep",
     "find_symbol",
     "repo_map", "bash",
+    "new_project",  # "make me a website" outside a repo (gnoc_newproject, 2026-12-27)
     "find_file", "bg", "typecheck",  # 2026-11-19: find_file was never in the code set; bg / typecheck are new
     "run_tests", "lint", "git", "code_review", "sast", "decode", "delegate", "fan_out", "swarm", "second_opinion",
     "claude_worker", "jobs", "web_search", "web_fetch", "osint", "http_request", "browser", "change_dir", "set_program",

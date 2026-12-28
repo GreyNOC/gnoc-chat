@@ -126,6 +126,9 @@ def _turn_core(user_text, hunting=False, in_code=False):
     if not hunting and (about_this_machine(user_text) or _DESKTOP_INTENT.search(str(user_text or ""))):
         # the screen/mouse/keyboard tool must survive a tight code-repo budget when that is what was asked for
         base = tuple(dict.fromkeys(tuple(base or ()) + ("desktop",)))
+    if not hunting and __import__("gnoc_newproject").wants_new_site(user_text):
+        # the hint names new_project, so it must be in the list the lead is given
+        base = tuple(dict.fromkeys(tuple(base or ()) + ("new_project",)))
     _exact = ""
     with __import__("contextlib").suppress(Exception):
         _exact = (__import__("gnoc_draw").plan(user_text or "")   # a chart or an exact shape ("plot my coffee ...")
@@ -323,7 +326,10 @@ def turn_tools(small, direct, hunt=False, code=False, general=False, world=False
         import re as _re
         m = _re.search(r"\bPHASE ([A-Z]+)", str(text or ""))
         keep = HUNT_PHASE_TOOLS.get(m.group(1), HUNT_TOOLS) if m else HUNT_TOOLS
+    # a hunting chat carries the whole registry and has no use for new_project, unless a website is what was asked for
+    site = code or general or __import__("gnoc_newproject").wants_new_site(text)
     return [t[1] for n, t in TOOLS.items()
             if not (offline() and n == "claude_worker") and not (direct and n in _SPAWN_TOOLS)
+            and not (n == "new_project" and not site)
             and not (trim and n not in keep) and not (ctrim and n not in CODE_TOOLS)
             and not (gtrim and n in GENERAL_EXCLUDE)]

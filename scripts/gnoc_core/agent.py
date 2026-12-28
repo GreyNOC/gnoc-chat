@@ -1514,6 +1514,22 @@ class Agent:
                                  "order, and write NO script or sudo rule of your own:\n"
                                  + __import__("gnoc_defender").install_hint({})[:3500])
                 user_text += f"\n\n[gnoc: {_how}]"
+        # "make me a website": in a repo it is built there; anywhere else it gets a repo of its own, with a made-up
+        # name when he gave none (GreyNOC, 2026-12-27). Decided in code, before the lead starts. A reply that carries
+        # the same work on ("yes", an answer to its question) keeps the decision.
+        if not self.ctx.s.get("_turn_continues"):
+            self.ctx.s.pop("_new_site", None)
+        with contextlib.suppress(Exception):
+            import gnoc_newproject
+            _his_words = self.ctx.s.get("_turn_text") or ""
+            if not is_directive and gnoc_newproject.wants_new_site(_his_words):
+                self.ctx.s["_new_site"] = gnoc_newproject.decide(_his_words, root(), WS)
+            _site = self.ctx.s.get("_new_site")
+            if _site:
+                user_text += "\n\n" + gnoc_newproject.hint(_site)
+                say(dim("  ⎿  ") + orange("✻ ") + dim(gnoc_newproject.note(_site)))
+                if _site["action"] == "here":
+                    self.ctx.s.pop("_new_site", None)   # nothing to wait for
         if getattr(self, "_no_net_note", False):
             # "no network. how long should I wait before following up on a report" was read as a network PROBLEM
             # (batch 6). Added HERE, after every intent decision: appended up top it became the last paragraph that

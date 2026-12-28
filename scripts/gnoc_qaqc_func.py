@@ -107,6 +107,21 @@ def _cases(G, scratch, prog):
     add("make_dir", lambda: f.t_make_dir(ctx, "/etc/qaqc-should-not-exist"), "refuse", "outside the repo")
     add("make_dir", lambda: f.t_make_dir(ctx, "reports/submitted/x/qaqc"), "refuse", "protected path")
 
+    def _new_project_case():
+        """The arm that writes nothing: inside a repo, new_project says to build there."""
+        root = os.path.realpath(tempfile.mkdtemp(prefix="gnoc-qaqc-newproject-"))
+        saved_root = G._ACTIVE_ROOT[0]
+        try:
+            os.makedirs(os.path.join(root, ".git"))
+            G._ACTIVE_ROOT[0] = root
+            return f.t_new_project(ctx, "qaqc-site")
+        finally:
+            G._ACTIVE_ROOT[0] = saved_root
+            shutil.rmtree(root, ignore_errors=True)
+
+    add("new_project", _new_project_case, "ok", "in a repo: no second repo")
+    add("new_project", lambda: f.t_new_project(ctx, "x", stack="fortran"), "refuse", "unknown stack")
+
     def _file_op_case():
         root = os.path.realpath(tempfile.mkdtemp(dir=WS, prefix=".qaqc-fileop-"))
         saved_root = G._ACTIVE_ROOT[0]

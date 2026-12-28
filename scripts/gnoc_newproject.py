@@ -1,0 +1,235 @@
+"""gnoc_newproject.py - "make me a website": where does it go, and what is it called?
+
+The user, 2026-12-27: "when I request the gnoc chat to create a website, it should see if its in a repo or if it needs
+to create a repo and if a name isn't supplied it should make one up". Before this the lead wrote index.html into
+whatever folder the chat was opened in: the home folder, or the hunt workspace.
+
+    wants_new_site(text)     True for an ORDER to create a new website ("build a site for my bakery")
+    given_name(text)         the name the user gave it ("called Rye & Co" -> "rye-co"), or ""
+    make_name(text, parent)  a made-up name from what the site is about, free in `parent`
+    decide(text, root, ws)   {"action": "here" | "init" | "create", "path", "name", "named", "why"}
+    hint(d) / hold(d, ...)   what the lead is told, and the write that waits until the repo exists
+
+The decision is code, not the model's: a small lead model skips a rule it was only told. Reading only; the one thing
+that writes is gnoc_ws (scaffold_project / init_repo), called by the new_project tool.
+"""
+import os
+import random
+import re
+
+_SITE = (r"(?:web\s*sites?|web\s*apps?|sites?|home\s*pages?|landing\s+pages?|web\s*pages?|portfolios?|blogs?|"
+         r"(?:online|web)\s*(?:stores?|shops?))")
+# What may follow the noun. "a website logo", "a site map", "a website scraper" are other things, so this is a list
+# of what continues a site order, not a list of everything that does not.
+_AFTER = (r"(?=\s*(?:$|[.,;:!?\n(\"'-])|\s+(?:for|that|with|about|called|named|titled|in|on|at|under|inside|using|where|"
+          r"which|whose|like|and|or|showing|selling|to|please|from\s+scratch|now|i\s+can|we\s+can|by|repo|project)\b)")
+_VERB = (r"(?:create|build|make|design|develop|code|generate|write|start|set\s*up|spin\s+up|put\s+together|whip\s+up|"
+         r"scaffold)")
+_LEAD = r"(?:^|[.!?\n]\s*|,\s*|\b(?:and|then|so|now|ok(?:ay)?|please|hey|hi|gnoc|you|to|just|let'?s|go|ahead)\s+)"
+# words between "a" and "website": describing words only. A preposition or a "my/the" there means the site is not the
+# thing being made ("make a button for the website").
+_MID = (r"(?:(?!(?:for|on|in|to|of|from|the|my|our|your|his|her|their|this|that|with|about|into|and)\b)"
+        r"[\w&'/.+-]+[\s,]+){0,6}?")
+_ORDER = re.compile(
+    _LEAD + _VERB + r"\s+(?:(?:me|us|him|her|them|(?:my|our)\s+[\w'-]+(?:\s+[\w'-]+)?)\s+)?"
+    r"(?:(?:a|an|another|one|some)\s+|(?:my|our)\s+(?:own|new|first|personal)\s+)" + _MID + _SITE + r"\b" + _AFTER, re.I)
+_WANT = re.compile(r"(?:^|[.!?\n]\s*|\b(?:and|so|hey|hi|ok(?:ay)?)\s+)(?:i|we)\s*(?:want|need|would\s+like|'d\s+like)\s+"
+                   r"(?:you\s+to\s+" + _VERB + r"\s+(?:me\s+|us\s+)?)?(?:a|an|another)\s+" + _MID + _SITE + r"\b" + _AFTER,
+                   re.I)
+# "create website for my bakery", "new website: a bakery"
+_BARE = re.compile(r"^\W*(?:please\s+)?(?:" + _VERB + r"\s+(?:me\s+)?(?:new\s+)?|new\s+)" + _SITE + r"\b" + _AFTER, re.I)
+_HOWTO = re.compile(r"^\W*(?:how|what|why|which|when|where|who|should|is|are|does|do\s+(?:i|we|you)|did)\b", re.I)
+_NOT_NOW = re.compile(r"\b(?:do\s+not|don'?t|dont|never)\s+(?:\w+\s+){0,2}" + _VERB + r"\b", re.I)
+# one loose file is what he asked for ("a small website ... saved as an html", 2026-11-23): no repo around it
+_LOOSE = re.compile(r"\b(?:single|one|just\s+an?|standalone|self-contained)\s+(?:\w+\s+)?(?:html|file)\b|"
+                    r"\bsaved?\s+(?:it\s+)?(?:as|to|in)\s+(?:an?\s+|one\s+)?(?:\S+\.)?html?\b", re.I)
+_NEW_REPO = re.compile(r"\b(?:new|separate|fresh|own|another)\s+(?:git\s+|github\s+)?(?:repo(?:sitory)?|project|folder)\b",
+                       re.I)
+
+_NAME_WORDS = (r"([A-Za-z0-9][\w&'.-]*(?:\s+(?!(?:for|that|with|about|in|on|at|and|which|where|using|to|it|please)\b)"
+               r"[\w&'.-]+){0,3})")
+_NAMED = re.compile(r"\b(?:called|named|titled|name\s+it|call\s+it|name\s+the\s+\w+|call\s+the\s+\w+|name\s*(?:is|:|=))\s+"
+                    r"(?:[\"'\u201c\u2018]([^\"'\u201d\u2019\n]{1,60})[\"'\u201d\u2019]|" + _NAME_WORDS + ")", re.I)
+_UNNAMED = re.compile(r"^(?:whatever|anything|something|you|up\s+to)\b", re.I)
+
+_STOP = set("""a an the my our your their her their me us i we you it its this that these those for of to in on at by with
+about from into and or but so as is are be was new website websites site sites web page pages webpage homepage home
+landing app apps create build make design develop code generate write start set up spin put together want need would
+like please simple small nice cool modern beautiful clean good great awesome responsive basic little quick full
+static single personal own first some one another where which who can could people users customers visitors using use
+uses html css js javascript react next nextjs vue svelte astro tailwind node python has have show showing shows
+selling sells sell repo repository project folder git called named name them they business company online store shop
+hey hi gnoc ok okay now just go ahead let lets scratch really very looks look looking dark light theme mode color
+colors blue red green black white tracks track lists list blog portfolio stores""".split())
+_KEEP_SHAPE = (("portfolio", "portfolio"), ("blog", "blog"), ("shop", "shop"), ("store", "store"))
+_FIRST = ("amber", "bright", "cedar", "clear", "cobalt", "copper", "ember", "golden", "harbor", "indigo", "juniper",
+          "lunar", "maple", "north", "quiet", "river", "silver", "solar", "swift", "velvet")
+_SECOND = ("anchor", "arbor", "beacon", "bridge", "canvas", "corner", "field", "forge", "garden", "grove", "harvest",
+           "lantern", "meadow", "orchard", "pixel", "signal", "studio", "summit", "trail", "window")
+
+# folders that HOLD projects: a site is made in its own folder inside them, never spread over them
+_CONTAINERS = {"desktop", "documents", "downloads", "projects", "code", "src", "dev", "repos", "git", "github", "sites",
+               "websites", "workspace", "work", "tmp", "temp"}
+_MANIFESTS = ("package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "composer.json", "Gemfile",
+              "index.html", "GNOC.md", "CLAUDE.md", "AGENTS.md")
+_WHERE = re.compile(r"\b(?:in|on|to|under|inside|into|at)\s+(?:the\s+folder\s+)?[\"'`]?((?:~|/|[A-Za-z]:[\\/])[^\s\"'`,;]*)",
+                    re.I)
+_WHERE_WORD = re.compile(r"\b(?:in|on|to|under|inside|into)\s+(?:my\s+|the\s+)?(desktop|documents|downloads)\b", re.I)
+
+
+def wants_new_site(text):
+    t = str(text or "").split("\n\n[gnoc", 1)[0].strip()
+    if not t or len(t) > 6000 or _NOT_NOW.search(t) or _LOOSE.search(t):
+        return False
+    polite = re.sub(r"(?i)^\W*(?:(?:can|could|would|will)\s+you\s+|please\s+)+", "", t)
+    if _HOWTO.match(polite):
+        return False
+    return bool(_ORDER.search(polite) or _WANT.search(polite) or _BARE.search(polite))
+
+
+def slug(name):
+    s = re.sub(r"['\u2019]", "", str(name or "")).lower()
+    s = re.sub(r"\.(?:com|net|org|io|co|dev|app|site|shop|me)\b.*$", "", s)
+    return re.sub(r"[^a-z0-9]+", "-", s).strip("-")[:40].strip("-")
+
+
+def given_name(text):
+    for m in _NAMED.finditer(str(text or "")):
+        raw = (m.group(1) or m.group(2) or "").strip(" .")
+        if raw and not _UNNAMED.match(raw) and slug(raw):
+            return slug(raw)
+    return ""
+
+
+def make_name(text, parent, rng=None):
+    """A made-up name nothing in `parent` uses yet: the site's own subject ("bakery-site"), or two plain words."""
+    low = _WHERE.sub(" ", _WHERE_WORD.sub(" ", str(text or ""))).lower()
+    words = [w for w in re.findall(r"[a-z][a-z0-9]{2,}", re.sub(r"['\u2019]\w*", "", low)) if w not in _STOP]
+    topic = list(dict.fromkeys(words))[:2]
+    if topic:
+        tail = next((s for k, s in _KEEP_SHAPE if re.search(r"\b" + k, low)), "site")
+        base = "-".join(topic + [tail])
+    else:
+        rng = rng or random
+        base = f"{rng.choice(_FIRST)}-{rng.choice(_SECOND)}"
+    name, n = base[:40].strip("-"), 2
+    while os.path.lexists(os.path.join(parent, name)):
+        name, n = f"{base[:36].strip('-')}-{n}", n + 1
+    return name
+
+
+def repo_top(path, ws=None):
+    """The git repo `path` is in, or "". The home folder (a dotfiles repo) and the hunt workspace are not a place
+    for a website, so they do not count. A .git FILE is a worktree or submodule: a repo too."""
+    home = os.path.realpath(os.path.expanduser("~"))
+    stop = (home, os.path.realpath(ws) if ws else home)
+    d = os.path.realpath(path)
+    while d not in stop:
+        if os.path.exists(os.path.join(d, ".git")):
+            return d
+        up = os.path.dirname(d)
+        if up == d:
+            return ""
+        d = up
+    return ""
+
+
+def _is_container(d):
+    home = os.path.realpath(os.path.expanduser("~"))
+    return d in (home, os.path.dirname(home)) or os.path.dirname(d) == d or (
+        os.path.basename(d).lower() in _CONTAINERS and not os.path.isfile(os.path.join(d, "package.json")))
+
+
+def _where(text):
+    """The folder the user named in the message, or ""."""
+    m = _WHERE.search(str(text or ""))
+    if m:
+        return os.path.realpath(os.path.expanduser(m.group(1).rstrip(".!?):")))
+    m = _WHERE_WORD.search(str(text or ""))
+    return os.path.join(os.path.realpath(os.path.expanduser("~")), m.group(1).capitalize()) if m else ""
+
+
+def decide(text, root, ws=None, rng=None):
+    """Where the new site goes. Reads the disk, changes nothing."""
+    home = os.path.realpath(os.path.expanduser("~"))
+    name = given_name(text)
+    named = bool(name)
+    where = _where(text)
+    if where and not os.path.isdir(where):
+        # "in ~/sites/bakery", which is not there yet: that IS the project folder
+        return {"action": "create", "path": where, "name": os.path.basename(where), "named": True,
+                "why": f"{where} does not exist yet"}
+    here = where or os.path.realpath(root)
+    wsr = os.path.realpath(ws) if ws else ""
+    in_ws = bool(wsr) and (here == wsr or here.startswith(wsr + os.sep))
+    top = "" if in_ws else repo_top(here, ws)
+    if top and not _NEW_REPO.search(str(text or "")):
+        return {"action": "here", "path": here, "name": os.path.basename(top), "named": named,
+                "move": here != os.path.realpath(root),
+                "why": f"{here} is in the git repo {top}"}
+    if top:
+        parent, why = os.path.dirname(top), "The user asked for a new repo"
+    elif in_ws:
+        parent, why = home, "the chat is in the hunt workspace, which is no place for a website"
+    elif _is_container(here):
+        parent, why = here, f"{here} is not a git repo"
+    else:
+        try:
+            files = [f for f in os.listdir(here) if f not in (".DS_Store", "gchat.md")]
+        except OSError:
+            files = ["?"]
+        fits = not named or slug(os.path.basename(here)) == name
+        if fits and (not files or any(f in _MANIFESTS for f in files)):
+            return {"action": "init", "path": here, "name": os.path.basename(here), "named": named,
+                    "why": f"{here} is {'a project folder' if files else 'an empty folder'}, not a git repo yet"}
+        parent, why = here, f"{here} is not a git repo"
+    name = name or make_name(text, parent, rng)
+    return {"action": "create", "path": os.path.join(parent, name), "name": name, "named": named, "why": why}
+
+
+def hint(d):
+    """What the lead is told, once the decision is made."""
+    if d["action"] == "here":
+        at = (f"the folder the user named is already in a git repo ({d['why']}). change_dir to {d['path']} first and build "
+              "the website there." if d.get("move") else
+              f"this chat is already in a git repo ({d['why']}). Build the website HERE.")
+        return (f"[gnoc: checked: {at} Do not create "
+                "another repo or run git init. Look at what the repo holds first and follow its layout; if it is an "
+                "unrelated project, put the site in its own subfolder and say so. Say which repo you used in your "
+                "answer.]")
+    call = f"new_project(name=\"{d['name']}\")"
+    if d["action"] == "init":
+        return (f"[gnoc: checked: {d['why']}. Call {call} FIRST: it makes this folder a git repo. Then build the website "
+                "there with relative paths.]")
+    who = "the name the user gave" if d["named"] else "made up, since the user gave no name; do not ask them for one"
+    return (f"[gnoc: checked: not in a repo for this ({d['why']}). Call {call} FIRST ({who}): it creates the git repo "
+            f"{d['path']} and moves this chat into it. Then build the website there with relative paths, and tell them "
+            "the name and the folder in your answer.]")
+
+
+def note(d):
+    """The one line the user sees in the terminal."""
+    if d["action"] == "here":
+        return f"building in this repo: {d['name']}"
+    if d["action"] == "init":
+        return f"not a repo yet: git init in {d['path']}"
+    return f"new repo: {d['path']}" + ("" if d["named"] else "  (name made up)")
+
+
+_SHELL_START = re.compile(r"\bmkdir\b|\bgit\s+(?:init|clone)\b|\b(?:npm|pnpm|yarn|bun)\s+(?:create|init|dlx)\b|\bnpx\b|"
+                          r"(?<![0-9&>])>{1,2}\s*(?!/dev/null|[&>])|\btee\b", re.I)
+HOLDS = 3   # then the call goes through: a lead that cannot follow must not be stuck for the whole turn
+
+
+def hold(d, name, args):
+    """The refusal for a write that comes before the repo exists, or "". Counts itself in d["holds"]."""
+    if not d or d.get("action") == "here" or int(d.get("holds") or 0) >= HOLDS:
+        return ""
+    if name in ("bash", "bg"):
+        if not _SHELL_START.search(str((args or {}).get("command") or (args or {}).get("text") or "")):
+            return ""
+    elif name not in ("write_file", "make_dir", "apply_patch"):
+        return ""
+    d["holds"] = int(d.get("holds") or 0) + 1
+    return (f"not run: the website has no repo yet ({d['why']}). Call new_project(name=\"{d['name']}\") first, then send "
+            "this again with a path relative to the new folder.")
