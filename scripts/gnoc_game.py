@@ -88,7 +88,10 @@ class _Quiet(http.server.SimpleHTTPRequestHandler):
     def send_head(self):
         path = os.path.realpath(self.translate_path(self.path))
         base = os.path.realpath(self.directory)
-        rel = os.path.relpath(path, base)
+        try:
+            rel = os.path.relpath(path, base)
+        except ValueError:      # Windows: a link to another drive has no relative path
+            rel = ".."
         if path != base and (rel.startswith("..") or any(p.startswith(".") for p in rel.split(os.sep))):
             self.send_error(404)
             return None

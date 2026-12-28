@@ -308,7 +308,7 @@ class Turn(__import__("test_gnoc_newproject_20261227").Turn):
     def test_a_game_that_was_never_played_says_so(self):
         def none(*a, **k):
             raise ImportError("playwright")
-        with mock.patch.object(P, "playtest", none):
+        with mock.patch.object(P, "playtest", none), mock.patch.object(L, "find_browser", lambda: ""):
             a = self.turn("make me a game about frogs", self.home, [
                 self.call("new_project", name="frogs-game"), self.call("game", action="start"),
                 self.call("write_file", path="game.js", content=K.GAME_JS.replace("Gem Dash", "Frogs")),

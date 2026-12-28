@@ -252,6 +252,14 @@ class EverySystem(unittest.TestCase):
             self.assertTrue(gnoc_secrets.is_secret_path(os.path.join(home, *parts)), parts)
         self.assertFalse(gnoc_secrets.is_secret_path(os.path.join(home, "project", "main.py")))
 
+    def test_a_shell_read_of_a_store_is_refused_in_windows_spelling(self):
+        from gnoc_secrets import shell_secret_why as why
+        for c in (r"cat C:\Users\me\.ssh\id_rsa", r"Get-Content $env:USERPROFILE\.aws\credentials", r"type ~\.ssh\config",
+                  "Get-ChildItem Env:", "gci env:* | sort", "dir env:\\"):
+            self.assertTrue(why(c, windows=True), c)
+        for c in (r"cat src\app.py", "echo $env:PATH", r"Get-ChildItem C:\Users\me\project", "ls envs", "git status"):
+            self.assertFalse(why(c, windows=True), c)
+
     def test_a_locked_file_can_be_read(self):
         import gnoc_compat
         gnoc_compat.install()

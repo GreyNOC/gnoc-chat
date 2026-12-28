@@ -645,7 +645,23 @@ def _why_text(cmd):
     return f"it names '{got[:60].strip()}', a place that holds credentials"
 
 
-def shell_secret_why(cmd, cwd=None):
+# PowerShell's way to print every environment variable; `$env:NAME` names one and is fine
+_ENV_DRIVE = re.compile(r"(?i)(?:^|[\s;|&({])(?:get-childitem|gci|dir|ls|get-item|gi|get-content|gc|cat|type)\s+(?:-\w+\s+)*[\"']?"
+                        r"env:[\\/]?\*?[\"']?\s*(?=$|[|;&)}\n])")
+
+
+def shell_secret_why(cmd, cwd=None, windows=os.name == "nt"):
+    """_shell_secret_why, and on Windows once more with "/" for every "\\": there it separates folders. The rules are
+    written with "/" and take a "\\" for a shell escape, so `cat C:\\Users\\me\\.ssh\\id_rsa` passed (Windows CI, 2026-12-28)."""
+    why = _shell_secret_why(cmd, cwd)
+    if why or not windows:
+        return why
+    if _ENV_DRIVE.search(str(cmd or "")):
+        return "it prints the whole environment. For one setting use  $env:NAME"
+    return _shell_secret_why(str(cmd or "").replace("\\", "/"), cwd) if "\\" in str(cmd or "") else ""
+
+
+def _shell_secret_why(cmd, cwd=None):
     """Why this command is refused, or "" when it is not. One sentence covered a credential file, the environment and
     gnoc code's own API, so a model that was refused could not tell what to change and tried variations of the same
     command (a customer's report, 2026-12-27). What is refused has not changed.

@@ -47,7 +47,10 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 **Windows**
 
 - **Files under `.ssh`, `.aws` and the other credential folders are now kept from the model on Windows too.** The check
-  compared the paths in a form that never matched there.
+  compared the paths in a form that never matched there. Shell commands that read them, or that print every
+  environment variable, are refused as well.
+- **Your `/perms` rules for editing files work on Windows.** Rules such as `edit(src/*)` never matched there, so a rule
+  that forbids an edit did not stop it.
 - One conversation open in two windows names the process that holds it, `hunt_search` starts, and `/goal` accepts a
   Windows path.
 
