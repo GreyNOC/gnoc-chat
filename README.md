@@ -267,6 +267,11 @@ session (or a terminal) the chat's two tools are available as `gnoc asset bucket
 `gnoc asset container inspect|ping|tags|manifest|config|layers` (program from `HUNT_TARGET` or `--program`;
 bucket `put` asks at a terminal; the exact asset scope is enforced in code). `gnoc gui --code [folder]` opens
 gnoc chat's own agent in Code mode with the full tool set.
+
+When a customer has agreed to more than one host, `/noscope <url>` warns you, asks if you are authorized, then hunts
+without the scope limit for 24 hours. Every host is logged in `SCOPE.txt`, and `/noscope off` ends it. Excluded hosts,
+internal addresses and shared platforms are still refused.
+
 Useful commands inside the chat:
 
 | Command | What it does |

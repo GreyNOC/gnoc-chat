@@ -170,7 +170,7 @@ def _repair_kit(yellow):
     return ask, repaired
 
 
-def endpoint_cmd(agent, arg, loop=False, redteam=False):
+def endpoint_cmd(agent, arg, loop=False, redteam=False, own=False):
     """`/endpoint <url> [goal]` and `/hunt-endpoint <url> [goal]`: an endpoint THE USER names becomes the
     scope, with no program intake behind it.
 
@@ -249,7 +249,8 @@ def endpoint_cmd(agent, arg, loop=False, redteam=False):
                 agent.save()
         return
     url, _, goal = text.partition(" ")
-    got = gnoc_endpoint.authorize(url, line=text, source="chat", ws=WS)
+    # own: /noscope has just set this engagement up beside a program that may cover the same host
+    got = gnoc_endpoint.authorize(url, line=text, source="chat", ws=WS, own=own)
     if not got.get("ok"):
         say(red("  endpoint: ") + str(got.get("reason") or "refused"))
         return
@@ -291,6 +292,75 @@ def endpoint_cmd(agent, arg, loop=False, redteam=False):
     else:
         say(white("  now say what to do with it") + dim(f"  (probes run through http_request with "
                                                          f"program={got['program']!r})"))
+
+
+def noscope_cmd(agent, arg, typed=True):
+    """`/noscope <url> [goal]`: the customer gave a wider go-ahead than one host, by voice or in a meeting.
+
+    A warning, one question, then the hunt loop. After a yes each host a probe names joins the engagement's own scope
+    file (gnoc_endpoint.adopt_published), so there is a record of what was touched. Still refused: hosts ruled out in a
+    NOSCOPE.txt, internal addresses, and shared platforms. `/noscope off` ends it. Only a line the person typed gets
+    here, and only where they can answer: a model cannot vouch for them.
+    """
+    (WS, dim, green, red, say, yellow) = bind("WS", "dim", "green", "red", "say", "yellow")
+    import gnoc_endpoint as ep
+    from .asking import ask, can_ask
+    text = str(arg or "").strip()
+    active = agent.ctx.program if ep.is_profile(agent.ctx.program, WS) else ""
+    word = text.lower()
+    if word in ("status", "off"):
+        if not active:
+            say(yellow("  /noscope is not on: no endpoint hunt is active"))
+        elif word == "status":
+            say(ep.summary(active, WS))
+        else:
+            gone = ep.close_scope(active, WS)
+            if gone is None:
+                say(yellow("  /noscope was not on"))
+            else:
+                say(green("● ") + "/noscope is off"
+                    + (f": {len(gone)} host(s) it added are out of scope again" if gone else ""))
+        return
+    if not typed or not can_ask():
+        say(red("  /noscope runs only from a line you typed, where you can answer its question: refused"))
+        return
+    first = text.split(maxsplit=1)[0] if text else ""
+    named = ep.extract_host(first) if "." in first else ""
+    host = named or str(((ep.profile(active, WS) if active else None) or {}).get("host") or "")
+    if not host:
+        say(red("  usage: /noscope <url> [goal]") + dim("   (/noscope off ends it)"))
+        return
+    ruled = ep.excluded_by(host, WS)
+    if ruled:
+        say(red(f"  {host} is ruled out by {ruled}: refused"))
+        return
+    say(yellow("  WARNING: /noscope turns the scope limit off."))
+    say(f"  The hunt starts at {host} and may send tests to any host it finds.")
+    say("  You need the owner's permission for every system tested. Testing without it can be a crime.")
+    say(dim(f"  Lasts {ep.OPEN_HOURS} hours or until /noscope off. Every host is logged. Get a spoken go-ahead in "
+            "writing too."))
+    try:
+        ans = ask(yellow("  Are you authorized, and should I proceed? [y/N] > ")).strip().lower()
+    except (EOFError, OSError):
+        ans = ""
+    if ans not in ("y", "yes"):
+        say(dim("  not started: the scope limit is still on"))
+        return
+    if named:
+        got = ep.authorize(first, line="/noscope " + text, source="chat", ws=WS, own=True)
+        if not got.get("ok"):
+            say(red("  noscope: ") + str(got.get("reason") or "refused"))
+            return
+        active = got["program"]
+    why = ep.open_scope(active, "/noscope " + text, WS)
+    if why:
+        say(red("  noscope: ") + why)
+        return
+    say(green("● ") + f"/noscope is on for {active}")
+    if named:
+        endpoint_cmd(agent, text, loop=True, own=True)
+    else:
+        agent.hunt(active, text)
 
 
 def re_cmd(agent, arg):
@@ -522,6 +592,10 @@ def handle_slash(agent, line, legacy):
         # the loop with approvals off, because a red-team run does not stop at a prompt.
         endpoint_cmd(agent, rest, loop=cmd in ("hunt-endpoint", "hunt-ep", "redteam", "rt"),
                      redteam=cmd in ("redteam", "rt"))
+    elif cmd == "noscope":
+        typed = getattr(agent, "_typed_line", None) is line and _from_terminal(sys)
+        agent._typed_line = None   # one use
+        noscope_cmd(agent, rest, typed=typed)
     elif cmd in ("re", "rev", "reverse", "malware"):
         # STATIC reverse engineering / malware triage: a sample is data, never executed
         re_cmd(agent, rest)

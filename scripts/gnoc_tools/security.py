@@ -98,6 +98,9 @@ def t_js_mine(ctx, url, program=None):
     program = program or ctx.program
     pol, err = _program_gate(program, url)
     if err:
+        if err.startswith("OUT_OF_SCOPE") and str(url).split("?", 1)[0].lower().endswith(".js"):
+            err += (". To read this script, call js_mine on the in-scope PAGE that loads it: scripts a page links are "
+                    "read from there, whatever host serves them")
         return err
     program = (pol or {}).get("program") or program   # the gate resolved the handle/target/subdomain
     try:  # 15s per bundle inside lib_jsintel; the whole page + bundles walk is capped here
@@ -111,8 +114,20 @@ def t_js_mine(ctx, url, program=None):
                 adopt = lambda h: bool(gnoc_endpoint.adopt_probe_host(program, h, WS).get("added"))
         except Exception:  # noqa: BLE001 - no adoption; an out-of-scope bundle is skipped as before
             adopt = None
+
+        def linked(h):
+            """'' when a script this page loads from `h` may be read (a customer's hunt stopped at its app's own
+            bundles because a CDN name served them, 2026-12-28): what any visitor's browser fetches, and no more."""
+            import gnoc_endpoint
+            from .net import _resolves_internal
+            if gnoc_sec._TRACKER.search(h):
+                return "a third-party tracker or widget, not the app's code"
+            ruled = gnoc_endpoint.excluded_by(h, WS)
+            if ruled:
+                return f"ruled out by {ruled}"
+            return "it resolves to an internal address" if _resolves_internal(h) else ""
         text = _deadline(lambda: gnoc_sec.js_mine(url, os.path.join(WS, "targets", program, "SCOPE.txt"), gap,
-                                                    adopt=adopt),
+                                                    adopt=adopt, linked=linked),
                          JS_MINE_DEADLINE_S, f"js_mine {url[:80]}")
         learned = _learn_paths(program, "", text or "")  # mined routes feed the ghost-path index (2026-10-23)
         _note_mined_host(program, url)   # D89: the directive lists the in-scope hosts not yet mined
@@ -941,6 +956,11 @@ def _wall_told(ctx, program, url, msg):
     return msg
 
 
+_ANON_PREMISE = __import__("re").compile(
+    r"(?i)\bunauth(?:enticated|ed)?\b|\banon(?:ymous(?:ly)?)?\b|\bpre-?auth\b|\blogged[- ]?out\b|"
+    r"\b(?:no|without(?: an?y?)?|zero|missing)\s+(?:valid\s+)?(?:session|cookies?|login|identity|credentials?|auth)\b")
+
+
 def _identity_premise_refusal(program, hypothesis, headers, named=None):
     """F4: the refusal when the hypothesis premise needs a session and this request carries none, else ""."""
     (
@@ -960,13 +980,25 @@ def _identity_premise_refusal(program, hypothesis, headers, named=None):
     req = h.get("requires")
     premise = " ".join(str(x) for x in (h.get("assumption"), h.get("violation"),
                                         " ".join(req) if isinstance(req, list) else req) if x)
-    m = _IDENTITY_PREMISE.search(premise)
+    hits = list(_IDENTITY_PREMISE.finditer(premise))
+    m = next((x for x in hits if x.group(0).lower() not in ("session", "cookie")), None)
+    if not m and hits:
+        # "session" and "cookie" alone also describe an anonymous probe ("sets a session cookie", "no session needed").
+        # A customer's unauthenticated GraphQL probe was refused three times over one such word (2026-12-28).
+        try:
+            import gnoc_ident
+            saved = bool(gnoc_ident.load(program))
+        except Exception:  # noqa: BLE001 - cannot tell: keep the refusal
+            saved = True
+        if saved and not _ANON_PREMISE.search(premise):
+            m = hits[0]
     if not m:
         return ""
     return (f"refused (not sent, not counted): {hypothesis}'s premise names {m.group(0)!r} but this request carries no "
             "Cookie, no Authorization and no identity. This hypothesis needs an identity: identities action=list / "
-            "login / save, then as_identity='<name>' (probe_matrix: identities='<name>'); as_identity='anon' for a "
-            "deliberate unauthenticated arm.")
+            "login / save, then as_identity='<name>' (probe_matrix: identities='<name>'). For a deliberate "
+            "unauthenticated arm do not reword the hypothesis: send the same call with as_identity='anon' "
+            "(probe_matrix: identities='anon').")
 
 
 def _id_seen_on_disk(program, value, timeout=8):

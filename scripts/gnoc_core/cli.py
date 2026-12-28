@@ -29,6 +29,10 @@ AGENT_HELP = """  just talk: ask questions, tell it to hunt a program, read a re
                            off (writes, shell and non-GET HTTP run without asking; the scope gate and deny
                            lists still apply). /rt is the short form. A message that is ONLY a URL (or a raw
                            request pasted out of a proxy) starts the same hunt with approvals left on.
+  /noscope <url> [goal]    the customer said yes to more than one host (by voice, in a meeting): warns, asks if
+                           you are authorized, then hunts without the scope limit. Every host it touches is
+                           logged. Hosts in a NOSCOPE.txt, internal addresses and shared platforms stay
+                           refused. /noscope alone uses the active hunt; /noscope off ends it.
   /re <path> [question]    (/rev, /reverse, /malware) DEEP static reverse engineering and malware triage of
                            a local sample: hashes; PE rich header/section flags+W+X/imports by category/
                            exports/TLS/resources/version+manifest/embedded PE/PDB/load config/CLR/Authenticode/

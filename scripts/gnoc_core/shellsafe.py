@@ -638,11 +638,12 @@ _HOST_TOKEN = re.compile(r"(?i)(?<![a-z0-9.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0
 
 
 def _adopt_bash_subdomains(cmd, program, ws):
-    """A bash command that names a subdomain of the active endpoint engagement adopts it first.
+    """A bash command that names a same-site host of the active endpoint engagement adopts it first.
 
     The hook reads SCOPE.txt itself; without this a `curl https://www.<host>/` came back as an OOS host
     instead of the probe-route refusal. Same floor/DNS/same-site check as recon (`adopt_probe_host`):
-    a sibling, parent, exact-host engagement, another party's alias or an intaken program adds nothing.
+    an exact-host engagement, another party's alias or an intaken program adds nothing, and a sibling joins only when
+    a public program lists it. Names on another site are left alone (`cat app.py` names no host).
     """
     try:
         import gnoc_endpoint
@@ -654,7 +655,9 @@ def _adopt_bash_subdomains(cmd, program, ws):
         seen = set()
         for m in _HOST_TOKEN.finditer(str(cmd or "")):
             h = m.group(0).lower().rstrip(".")
-            if h in seen or h == eng or h in have or not h.endswith("." + eng):
+            near = gnoc_endpoint._site(h) == gnoc_endpoint._site(eng) \
+                or (gnoc_endpoint.scope_open(data) and "://" + h in str(cmd).lower())
+            if h in seen or h == eng or h in have or not near:
                 continue
             seen.add(h)
             gnoc_endpoint.adopt_probe_host(program, h, ws)

@@ -312,10 +312,10 @@ def bare_host(ident):
     return h.strip().rstrip(".").lower()
 
 
-def _download(url):
+def _download(url, timeout=180):
     import urllib.request
     req = urllib.request.Request(url, headers={"User-Agent": "gnoc-chat"})
-    with urllib.request.urlopen(req, timeout=180) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         data = r.read(PUBLIC_MAX_BYTES + 1)
     if len(data) > PUBLIC_MAX_BYTES:
         raise ValueError("the public scope file is larger than expected")
@@ -355,6 +355,95 @@ def find_public(programs, name):
     n = _norm_name(want)
     hits = [p for p in programs if n and _norm_name(p.get("name")) == n]
     return hits[0] if len(hits) == 1 else None
+
+
+# ---- which published program covers a host
+LOOKUP_S = 25          # a probe waits this long for the list, once a day
+LOOKUP_RETRY_S = 600   # after a failed fetch, the next probes do not each wait again
+_LOOKUP: dict = {"key": None, "programs": [], "failed": 0.0}
+
+
+def _covers(ident, host, exclusion=False):
+    """Does this published row name `host`? '*' stands for any label characters, as the platform writes it
+    (*.acme.com, api.*.aws.acme.com). An in-scope row limited to a path does not cover the host; an exclusion counts
+    whatever its path, and takes the names below it too, so a doubt always keeps the host out."""
+    from gnoc_endpoint import _PUBLIC_SUFFIX_LOCAL
+    raw = re.sub(r"^[a-z][a-z0-9+.-]*://", "", str(ident or "").strip(), flags=re.I)
+    if raw.partition("/")[2] not in ("", "*") and not exclusion:
+        return False
+    h = bare_host(raw)
+    if not re.fullmatch(r"[a-z0-9*][a-z0-9*._-]*", h):
+        return False
+    labels = h.split(".")
+    need = 3 if ".".join(labels[-2:]) in _PUBLIC_SUFFIX_LOCAL else 2
+    if len(labels) < need or any("*" in x or not x for x in labels[-need:]):
+        return False                     # '*.com', '*.app.example.com' or 'acme.*' would cover other parties' names
+    rx = "[a-z0-9._-]+".join(re.escape(x) for x in h.split("*"))
+    return bool(re.fullmatch((r"(?:[a-z0-9._-]+\.)?" if exclusion else "") + rx, host))
+
+
+def _lookup_programs(ws, fetch=None):
+    """public_programs for a probe: kept in memory while the file is unchanged, a short wait, and no second wait soon
+    after a failure. [] when the list cannot be had."""
+    path = _public_cache(ws)
+    if fetch is None:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return []                    # a test that wants a list passes one; none downloads 19 MB
+        try:
+            if __import__("gnoc_privacy").local_only():
+                return []
+        except Exception:  # noqa: BLE001 - no privacy module: nothing holds it
+            pass
+        if time.time() - _LOOKUP["failed"] < LOOKUP_RETRY_S:
+            return []
+        try:
+            st = os.stat(path)
+            if _LOOKUP["key"] == (path, st.st_mtime_ns) and time.time() - st.st_mtime < PUBLIC_MAX_AGE:
+                return _LOOKUP["programs"]
+        except OSError:
+            pass
+    try:
+        progs = public_programs(ws, fetch or (lambda u: _download(u, LOOKUP_S)))
+    except Exception:  # noqa: BLE001 - no list, no answer: the host stays out
+        _LOOKUP["failed"] = time.time()
+        return []
+    if fetch is None:
+        try:
+            _LOOKUP.update(key=(path, os.stat(path).st_mtime_ns), programs=progs)
+        except OSError:
+            pass
+    return progs
+
+
+def program_covering(ws, hosts, fetch=None):
+    """The open public program whose published scope covers EVERY one of `hosts` and excludes none, as
+    {"handle", "name", "url"}, else None. This is how a hunt that began on one host of a program may go on to another:
+    the program said so in public. A host that merely turned up in a page is covered by nothing."""
+    names = [str(h or "").lower().rstrip(".") for h in hosts]
+    if not names or not all(names):
+        return None
+    tails = {".".join(h.split(".")[-2:]) for h in names}
+    for p in _lookup_programs(ws, fetch):
+        if not isinstance(p, dict) or str(p.get("submission_state") or "open").lower() != "open":
+            continue
+        t = p.get("targets") or {}
+        # _covers never lets '*' stand for the last two labels, so a program that does not write them cannot match
+        rows = " ".join(str(a.get("asset_identifier")) for a in t.get("in_scope") or [] if isinstance(a, dict)).lower()
+        if not all(x in rows for x in tails):
+            continue
+        yes, no = [], []
+        for key in ("in_scope", "out_of_scope"):
+            for a in t.get(key) or []:
+                if isinstance(a, dict) and host_like(a.get("asset_type"), a.get("asset_identifier")):
+                    ok = key == "in_scope" and a.get("eligible_for_submission") is not False
+                    (yes if ok else no).append(a["asset_identifier"])
+        if all(any(_covers(i, h) for i in yes) for h in names) \
+                and not any(_covers(i, h, exclusion=True) for i in no for h in names):
+            handle = str(p.get("handle") or "").strip().lower()
+            if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,80}", handle):
+                return {"handle": handle, "name": " ".join(str(p.get("name") or handle).split())[:80],
+                        "url": "https://hackerone.com/" + handle}
+    return None
 
 
 def intake_public(ws, program, fetch=None):

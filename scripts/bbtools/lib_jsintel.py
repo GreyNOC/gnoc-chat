@@ -251,6 +251,7 @@ def jsintel(
     session=None,
     min_gap: float = 0.0,
     adopt=None,
+    linked=None,
 ) -> dict:
     """
     Scope-gate, fetch page + linked JS bundles, beautify/deobfuscate, extract
@@ -270,6 +271,9 @@ def jsintel(
         Called as adopt(host) for a discovered bundle host that is not in scope yet; returning True means
         the host was added to scope (an endpoint engagement adopting a same-site subdomain), so the
         bundle is fetched. Exceptions or False leave the bundle out, exactly as before.
+    linked : optional callable
+        linked(host) -> '' when a script the page itself loads from an out-of-scope host may be READ (the .js file
+        only: a plain GET, no login, no redirect), else why not. The host does not join the scope.
 
     Returns
     -------
@@ -345,6 +349,18 @@ def jsintel(
     scoped_js_urls: list[str] = []
     assets = asset_hosts(scope_file)
     asset_session = None
+    linked_hosts: dict[str, str] = {}   # host -> '' (its linked scripts may be read) or why not
+
+    def _linked(h: str) -> bool:
+        if linked is None:
+            return False
+        if h not in linked_hosts:
+            try:
+                linked_hosts[h] = str(linked(h) or "")
+            except Exception as exc:  # noqa: BLE001 - cannot be checked: not read
+                linked_hosts[h] = type(exc).__name__
+        return not linked_hosts[h]
+
     for u in js_urls:
         h = urlparse(u).netloc.split(":")[0].lower()
         if not in_scope(h, scope_file) and adopt is not None:
@@ -354,7 +370,7 @@ def jsintel(
                 pass
         if in_scope(h, scope_file):
             scoped_js_urls.append(u)
-        elif h in assets and urlparse(u).path.lower().endswith(".js"):
+        elif urlparse(u).path.lower().endswith(".js") and (h in assets or _linked(h)):
             scoped_js_urls.append(u)
             if asset_session is None:
                 try:
@@ -363,8 +379,8 @@ def jsintel(
                     from bbtools.lib_egress import make_session as _ms  # type: ignore[no-redef]
                 asset_session = _ms(None)
         else:
-            errors.append(f"OUT_OF_SCOPE bundle skipped: {u} (add {h} to ASSET-HOSTS.txt beside SCOPE.txt if it is the "
-                          "program's own static CDN)")
+            errors.append(f"OUT_OF_SCOPE bundle skipped: {u} (" + (linked_hosts.get(h) or f"add {h} to "
+                          "ASSET-HOSTS.txt beside SCOPE.txt if it is the program's own static CDN") + ")")
 
     # Step 4: also mine inline <script> blocks from the root page
     inline_blocks = re.findall(
@@ -385,15 +401,16 @@ def jsintel(
     # Step 5: fetch + analyse each in-scope (or listed-asset-host) JS bundle. A same-host .js path that a page or a
     # bundle NAMES (an inline loader's "/admin-agent.js", a chunk list) is a bundle too: it joins the queue. A site
     # that loads its scripts that way showed 63 script names and none of the API routes inside them (2026-12-14).
-    def _named_bundles(eps):
+    def _named_bundles(eps, base=url_or_host):
         out = []
+        home = urlparse(base).netloc.split(":")[0].lower()
         for ep in eps:
             raw = str(ep.get("endpoint") or "")
             path = raw.split("?", 1)[0].split("#", 1)[0]
             if not path.lower().endswith(".js") or path.startswith("//"):
                 continue
-            u = urljoin(url_or_host, raw if raw.startswith(("/", "http")) else "/" + raw)
-            if urlparse(u).netloc.split(":")[0].lower() == host.lower() and u.split("?", 1)[0] not in seen_paths:
+            u = urljoin(base, raw if raw.startswith(("/", "http")) else "/" + raw)
+            if urlparse(u).netloc.split(":")[0].lower() == home and u.split("?", 1)[0] not in seen_paths:
                 seen_paths.add(u.split("?", 1)[0])
                 out.append(u)
         return out
@@ -406,10 +423,15 @@ def jsintel(
     while queue and len(bundles_seen) < MAX_BUNDLES:
         js_url = queue.pop(0)
         jh = urlparse(js_url).netloc.split(":")[0].lower()
-        if asset_session is not None and jh in assets and not in_scope(jh, scope_file):
+        from_linked = linked_hosts.get(jh) == ""
+        if asset_session is not None and (jh in assets or from_linked) and not in_scope(jh, scope_file):
             try:
-                r = asset_session.get(js_url, timeout=15)
+                _pace()
+                r = asset_session.get(js_url, timeout=15, **({"allow_redirects": False} if from_linked else {}))
                 js_text = r.text if hasattr(r, "text") else r.content.decode("utf-8", errors="replace")
+                if from_linked and getattr(r, "status_code", 200) != 200:
+                    errors.append(f"fetch {js_url}: HTTP {r.status_code}")
+                    js_text = None
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"fetch {js_url}: {exc}")
                 js_text = None
@@ -424,7 +446,7 @@ def jsintel(
         all_envvars.extend(e)
         all_endpoints.extend(ep)
         all_sourcemaps.extend(sm)
-        queue.extend(_named_bundles(ep))
+        queue.extend(_named_bundles(ep, js_url if from_linked else url_or_host))
 
     # Step 6: de-duplicate endpoints by (type, endpoint)
     seen_ep_keys: set[tuple] = set()

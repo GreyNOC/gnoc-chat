@@ -920,7 +920,16 @@ def _endpoint_block(ctx):
          + (f" (in scope now: {', '.join(gnoc_endpoint.adopted_hosts(data)[:12])}"
             + (" ..." if len(gnoc_endpoint.adopted_hosts(data)) > 12 else "") + ")"
             if gnoc_endpoint.adopted_hosts(data) else "")
-         + ". A sibling, the parent domain and every other asset stay out."),
+         + ". Another host (a sibling, the API on another name) is added by the gate too when a public bug bounty "
+         "program lists both it and this host: make the call once and read the answer. Every other asset stays out."),
+        (f"PUBLISHED PROGRAM: {(data.get('published') or {}).get('name')} lists these hosts as in scope, so its rules "
+         f"apply: read {(data.get('published') or {}).get('url')} before testing further, and tell the user a finding "
+         "can be reported there." if (data.get("published") or {}).get("url") else ""),
+        ("NOSCOPE IS ON, and it overrides the scope lines above: the user confirmed they are authorized to test beyond "
+         "this host. A probe to another host is added by the gate on first use, so do not stop to ask about scope. Go "
+         "only to hosts that belong to the same customer (the app's own API, sign-in, admin and storage names); "
+         "analytics, fonts, CDNs, social logins and other companies' services are not theirs, so leave them alone. "
+         "List every host you tested in the report." if gnoc_endpoint.scope_open(data) else ""),
         f"START HERE: {seed}",
         "Work it like a hunt: a baseline request first, then the parameters, authz checks, state and",
         "replay shapes that fit this endpoint and this host. Every probe still goes through http_request",
@@ -933,7 +942,8 @@ def _endpoint_block(ctx):
         "pay_check or build_report and do not talk about a bounty row, signal money or payability; a confirmed "
         "finding is written up for them by hand.",
         "WIDENING SCOPE: never edit SCOPE.txt and never tell them to; a new host is named in its own order "
-        "(`hunt <url>` or `gnoc endpoint add <url>`), and recon or a probe adds the subdomains of this host by itself.",
+        "(`hunt <url>` or `gnoc endpoint add <url>`), and recon or a probe adds the subdomains of this host, and the "
+        "hosts a public program lists beside it, by itself.",
     ]
     if (getattr(ctx, "s", None) or {}).get("redteam"):
         # /redteam is the point-and-shoot posture: approvals are off, so a turn that STOPS TO ASK is

@@ -134,10 +134,11 @@ def _endpoint_subdomain_refusal(host, ws, why_not=""):
 
 
 def _adopt_probe_subdomain(handle, host, ws):
-    """Adopt `host` into a live endpoint engagement's scope when it is a subdomain of its host.
+    """Adopt `host` into a live endpoint engagement's scope: a subdomain of its host, or a host a public program
+    lists beside it (gnoc_endpoint.adopt_published).
 
     Returns (added, why): added True when the row was written; otherwise why is the short skip reason
-    ('' when this handle is not an endpoint engagement that grows, or `host` is not below it).
+    ('' when this handle is not an endpoint engagement that grows).
     """
     try:
         import gnoc_endpoint
@@ -146,7 +147,7 @@ def _adopt_probe_subdomain(handle, host, ws):
         if not data or data.get("revoked") or not gnoc_endpoint.adopts_subdomains(handle, ws):
             return False, ""
         eng = str(data.get("host") or "").lower()
-        if not h or h == eng or not h.endswith("." + eng):
+        if not h or h == eng:
             return False, ""
         got = gnoc_endpoint.adopt_probe_host(handle, h, ws)
         if got.get("added"):
@@ -268,6 +269,10 @@ def _program_gate(program, url, leg=None, method="GET"):
                     inside = ", ".join(gnoc_hunt.scope_hosts(program)[:6])
                     if inside:
                         tail = f". In scope: {inside}. Do not call this host again; use one of those"
+                    if adopt_why:
+                        tail = (f" ({adopt_why})" + tail + f". If the user is allowed to test {host}, they add it by "
+                                f"typing: hunt https://{host}/ (or /noscope, when the owner's go-ahead covers more than "
+                                "one host)")
                 return None, f"OUT_OF_SCOPE {url} for {program}: {why}{tail}"
     from gnoc_core import provenance as _prov   # an in-scope HOST with another programme's PATH (initech replay)
     moved = _prov.transplant(program, url)
@@ -1087,6 +1092,10 @@ def t_probe_matrix(ctx, url, program=None, method="GET", headers=None, body=None
     if strict:
         return strict
     id_note = ""
+    asked_anon = {str(x).strip().lower() for x in (identities if isinstance(identities, (list, tuple)) else [identities])}
+    anon = bool(identities) and asked_anon <= {"anon", "anonymous", "none", "unauth", "no-session"}
+    if anon:
+        identities = None      # the matrix always sends its unauthenticated arms
     try:
         named = _identity_arms(program, identities)
     except KeyError as e:
@@ -1106,8 +1115,9 @@ def t_probe_matrix(ctx, url, program=None, method="GET", headers=None, body=None
                    "identities (" + ", ".join(str(x) for x in asked)[:120] + ") were ignored; the matrix ran "
                    "its unauth arms only. Call identities action=list, or provision action=pair, before asking "
                    "for an authed arm.\n")
-    needs_id = _identity_premise_refusal(program, gnoc_hunt.canonical_hyp_id(program, hypothesis) if hypothesis
-                                         else None, headers if isinstance(headers, dict) else {}, named)   # F4
+    needs_id = "" if anon else _identity_premise_refusal(
+        program, gnoc_hunt.canonical_hyp_id(program, hypothesis) if hypothesis else None,
+        headers if isinstance(headers, dict) else {}, named)   # F4
     if needs_id:
         return needs_id
     ids = {"none": {}, "junk-bearer": {"Authorization": "Bearer gnoc.invalid.token"}}
