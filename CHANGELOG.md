@@ -5,6 +5,22 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+### Hunts no longer stop at "out of scope" when the host is allowed
+
+- **A hunt adds the hosts it may test by itself.** When `/hunt`, `/redteam` or `/mission` finds the app's API on a
+  neighbouring name, gnoc looks both hosts up in HackerOne's public program list. If one program lists both as in
+  scope, and excludes neither, the host is added and the hunt goes on. The program's name and rules page are shown.
+- **`/noscope <url>` is new**, for a customer who gave a wider go-ahead by voice. It warns, asks if you are authorized,
+  then hunts without the scope limit for 24 hours. Every host is logged in `SCOPE.txt`; `/noscope off` ends it.
+  Excluded hosts, internal addresses and shared platforms are still refused, and the model cannot turn it on.
+- A host that stays out now says why, and what to type if you are allowed to test it.
+- **The app's scripts are read wherever they are hosted.** `js_mine` skipped a script when a CDN or another name served
+  it. A script that an in-scope page loads is now read: the file only, without a login. Its host does not join the
+  scope, and trackers and excluded hosts are skipped.
+- **An anonymous probe is no longer refused because its hypothesis mentions a session or a cookie.**
+- **Evidence named from the target's own folder is found.** It was reported as "does not exist", and the finding was
+  not recorded.
+
 ### Fixes after a full check of the games, research and model loading
 
 **Games**

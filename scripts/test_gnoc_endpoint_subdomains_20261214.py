@@ -150,7 +150,7 @@ class ReconFindsJoinTheScope(_WS):
 
     def test_the_summary_counts_them(self):
         self.adopt(["api." + HOST])
-        self.assertIn("+ 1 subdomain(s) in scope", E.summary(HANDLE, self.ws))
+        self.assertIn("+ 1 more host(s) in scope", E.summary(HANDLE, self.ws))
 
 
 class ExactHostStaysExact(_WS):

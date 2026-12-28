@@ -1577,6 +1577,17 @@ def _mechanism_shape(evidence):
     return True, "ok"
 
 
+def evidence_path(program, evidence):
+    """A capture named from the program's own folder ('hunts/<run>/raw/x.json') -> its workspace path. A lead passed
+    exactly that, was told the file does not exist, and left its hypothesis unrecorded (a customer's hunt, 2026-12-28)."""
+    ev = evidence.strip() if isinstance(evidence, str) else ""
+    if not ev or not program or os.path.isabs(ev) or os.path.exists(os.path.join(WS, ev)):
+        return evidence
+    base = os.path.realpath(os.path.join(WS, "targets", str(program)))
+    p = os.path.realpath(os.path.join(base, ev))
+    return f"targets/{program}/{ev}" if p.startswith(base + os.sep) and os.path.isfile(p) else evidence
+
+
 def check_evidence(evidence, must_contain=None):
     """(ok, why). Evidence must be a non-empty file inside the workspace; must_contain must appear in it."""
     if not evidence:
@@ -1797,6 +1808,7 @@ def stack_tags(program):
 def hypothesis(program, action="list", id=None, title=None, crown=None, assumption=None, violation=None,
                prediction=None, kill_byte=None, status=None, notes=None, evidence=None, burst=None,
                boundary=None, requires=None):
+    evidence = evidence_path(program, evidence)
     d = load(program)
     H = d["hypotheses"]
     if action == "add":
@@ -2130,6 +2142,7 @@ def floor_status(program, hyp_id, counted=False):
 @_serialized
 def edge(program, action="add", frm=None, to=None, via=None, status=None, evidence=None,
          must_contain=None, requires=None, id=None, control=None, control_na=None):
+    evidence, control = evidence_path(program, evidence), evidence_path(program, control)
     d = load(program)
     E = d["edges"]
     if action == "list":

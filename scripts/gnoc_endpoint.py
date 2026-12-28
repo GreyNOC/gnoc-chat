@@ -25,9 +25,10 @@ limited and as auditable as a program hunt. What it does NOT do is widen anythin
     itself; a subdomain joins only as its own `=sub.host` row, only after recon saw it in the certificate logs or
     subfinder, and only past the same floor as the host plus two more: it must resolve, to a public address,
     under the engagement's own site (an alias of another party's host - a SaaS, a CDN, a hosting platform - is
-    not theirs to authorize). Never a sibling or the parent: "hunt chat.acme.test" can grow into
-    api.chat.acme.test, never into api.acme.test (they name acme.test for that). A line that says "exact host"
-    or "no subdomains" keeps the engagement to the one host.
+    not theirs to authorize). A sibling or the parent ("hunt chat.acme.test", then api.acme.test)
+    joins only when a public bug bounty program lists BOTH hosts as in scope (adopt_published, 2026-12-28): the
+    program's own published scope is the authority, never the fact that a page mentioned the host. A line that says
+    "exact host" or "no subdomains" keeps the engagement to the one host.
   * the safety floor is unchanged and checked here too: internal / private / loopback addresses,
     IP literals, third-party platform hosts, public suffixes, placeholder domains, credentials in
     the URL and NOSCOPE.txt rows are refused before any file is written.
@@ -773,8 +774,17 @@ def adopt_subdomains(handle: str, names, ws: str | None = None, resolve=None, vi
             skipped[n] = f"an alias of {canon}, another party's host"
             continue
         added.append(n)
+    _save_adopted(handle, ws, data, added, via)
+    return {"added": added, "kept": kept, "skipped": skipped, "reason": ""}
+
+
+def _save_adopted(handle: str, ws: str, data: dict, added, via: str, published: dict | None = None) -> None:
+    """Write the added hosts into SCOPE.txt and the profile (and the program that lists them, when one does)."""
+    host, pdir = str(data.get("host") or "").lower(), _profile_dir(handle, ws)
     fresh = profile(handle, ws) or data        # re-read: another recon may have added rows meanwhile
     at = _now()
+    if published:
+        fresh["published"] = published
     # A recon that found no new subdomain still ran: the marker keeps an upgraded endpoint hunt from
     # forcing the RECON phase on every later turn (and lets the first recon after upgrade run once even
     # when an earlier version left recon files behind).
@@ -793,7 +803,119 @@ def adopt_subdomains(handle: str, names, ws: str | None = None, resolve=None, vi
                                                             adopted=fresh["adopted"]))
     fresh.pop("program", None)
     _atomic_write(os.path.join(pdir, META), json.dumps(fresh, indent=2, sort_keys=True) + "\n")
-    return {"added": added, "kept": kept, "skipped": skipped, "reason": ""}
+
+
+OPEN_HOURS = 24          # /noscope takes new hosts for a day; then the person confirms again
+
+
+def scope_open(data: dict | None) -> bool:
+    """Is /noscope on for this engagement: the person said, at a warning, that they are authorized beyond one host."""
+    until = str(((data or {}).get("open") or {}).get("until") or "")
+    return bool(until) and not (data or {}).get("revoked") and _utc(0) < until
+
+
+def _utc(ahead: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + ahead))
+
+
+def _open_note(data: dict) -> str:
+    o = data["open"]
+    return (f"\n/noscope: at {o.get('at')} the operator confirmed they are authorized to test beyond "
+            f"`{data.get('host')}`.\nUntil {o.get('until')} each host a probe names is added to SCOPE.txt. As typed: "
+            f"{o.get('line')}\n")
+
+
+def open_scope(handle: str, line: str, ws: str | None = None) -> str:
+    """Turn /noscope on ('' = done, else why not). Called only by the typed command, after the person said yes."""
+    ws = ws or WS
+    data = profile(handle, ws)
+    if not data or data.get("revoked"):
+        return f"{handle} is not a live endpoint hunt"
+    if data.get("asset"):
+        return "a bucket, image or repository hunt covers that one asset only"
+    at, until = _utc(0), _utc(OPEN_HOURS * 3600)
+    data["open"] = {"at": at, "until": until, "line": str(line or "").strip()[:300]}
+    data["subdomains"] = "recon"
+    data["updated"] = _now()
+    data.pop("program", None)
+    pdir = _profile_dir(handle, ws)
+    _atomic_write(os.path.join(pdir, META), json.dumps(data, indent=2, sort_keys=True) + "\n")
+    with open(os.path.join(pdir, PROGRAM), "a", encoding="utf-8", newline="\n") as fh:
+        fh.write(_open_note(data))
+    return ""
+
+
+def close_scope(handle: str, ws: str | None = None) -> list[str] | None:
+    """Turn /noscope off and take out the hosts it added. The hosts removed, or None when it was not on."""
+    ws = ws or WS
+    data = profile(handle, ws)
+    if not data or not data.get("open"):
+        return None
+    rows = [r for r in (data.get("adopted") or []) if isinstance(r, dict) and r.get("host")]
+    gone = [str(r["host"]) for r in rows if r.get("via") == "noscope"]
+    data["adopted"] = [r for r in rows if r.get("via") != "noscope"]
+    data.pop("open", None)
+    data.pop("program", None)
+    data["updated"] = _now()
+    pdir, consent = _profile_dir(handle, ws), data.get("consent") or {}
+    if not data.get("revoked"):
+        _atomic_write(os.path.join(pdir, SCOPE), _scope_txt(
+            handle, str(data.get("host") or ""), str(data.get("seed") or ""), str(consent.get("line") or ""),
+            str(consent.get("source") or "chat"), adopted=data["adopted"]))
+    _atomic_write(os.path.join(pdir, META), json.dumps(data, indent=2, sort_keys=True) + "\n")
+    return gone
+
+
+def excluded_by(host: str, ws: str | None = None) -> str:
+    """The NOSCOPE.txt that rules this host out: any program or engagement set up here. '' when none does."""
+    import glob
+    from bbtools import lib_scope as _ls
+    for f in sorted(glob.glob(os.path.join(glob.escape(ws or WS), "targets", "*", NOSCOPE))):
+        if _ls.host_in_scope(host, f):
+            return "targets/" + os.path.basename(os.path.dirname(f)) + "/" + NOSCOPE
+    return ""
+
+
+def adopt_published(handle: str, host: str, ws: str | None = None, resolve=None, fetch=None) -> dict:
+    """Add ONE host that is not below the engagement's host, when a public program's published scope covers both, or
+    while /noscope is on (the person vouched for more than the one host).
+
+    A customer's hunt on one host of a program found its API on a sibling name and stopped as out of scope, though the
+    program lists both (2026-12-28). The same floor, NOSCOPE and public-address checks as a subdomain; the alias rule
+    does not apply, because here the program, or the person, named what is theirs. Never for an exact-host, revoked or asset engagement.
+    """
+    ws = ws or WS
+    n = str(host or "").strip().lower().rstrip(".")
+    out: dict = {"added": [], "kept": 0, "skipped": {}, "reason": ""}
+    data = profile(handle, ws)
+    if not data or data.get("asset") or not adopts_subdomains(handle, ws):
+        return {**out, "reason": f"{handle} does not take other hosts"}
+    if n in adopted_hosts(data):
+        return {**out, "kept": 1}
+    why = _host_floor(n)
+    if not why and len(adopted_hosts(data)) >= MAX_ADOPTED:
+        why = f"this engagement already holds {MAX_ADOPTED} hosts"
+    if not why:
+        try:
+            ruled = excluded_by(n, ws)
+            why = f"ruled out by {ruled}" if ruled else ""
+        except Exception:  # noqa: BLE001 - NOSCOPE cannot be read: add nothing rather than guess
+            why = "NOSCOPE.txt could not be checked"
+    if why:
+        return {**out, "skipped": {n: why}}
+    vouched, prog = scope_open(data), None
+    if not vouched:
+        import gnoc_scope_import
+        prog = gnoc_scope_import.program_covering(ws, [str(data.get("host") or ""), n], fetch)
+    if not prog and not vouched:
+        return {**out, "skipped": {n: f"no public program was found that lists both it and {data.get('host')}"}}
+    got = (resolve([n]) if resolve else _dns([n], PROBE_ADOPT_DNS_S)).get(n)
+    if not got or not got[1]:
+        return {**out, "skipped": {n: "does not resolve"}}
+    if not all(_public(ip) for ip in got[1]):
+        return {**out, "skipped": {n: "resolves to an internal or non-public address"}}
+    _save_adopted(handle, ws, data, [n], f"program:{prog['handle']}" if prog else "noscope", published=prog)
+    return {**out, "added": [n], "program": prog}
 
 
 # How long a probe-time adoption waits for DNS. A live request already waited on the human's turn; recon's
@@ -806,11 +928,16 @@ def adopt_probe_host(handle: str, host: str, ws: str | None = None, resolve=None
     """Adopt ONE host into an endpoint engagement when it is a subdomain of the engagement's host.
 
     The same floor, NOSCOPE, public-DNS and same-site alias checks as recon (`adopt_subdomains`) run before
-    anything is written; a sibling, the parent domain, an exact-host engagement or an intaken program adds
-    nothing. Used by the probe gate so an obvious subdomain (a redirect to www.<host>, an API host named in
-    the page) works on first use instead of reading as a scope problem. Returns adopt_subdomains' dict.
+    anything is written; an exact-host engagement or an intaken program adds nothing. Any other host goes to
+    adopt_published: in only when a public program lists it beside the engagement's host, or /noscope is on. Used by the probe gate so
+    an obvious host (a redirect to www.<host>, the API named in the page) works on first use instead of reading as
+    a scope problem. Returns adopt_subdomains' dict.
     """
-    return adopt_subdomains(handle, [host], ws=ws, resolve=resolve, via="probe", timeout=PROBE_ADOPT_DNS_S)
+    got = adopt_subdomains(handle, [host], ws=ws, resolve=resolve, via="probe", timeout=PROBE_ADOPT_DNS_S)
+    if got["added"] or got["kept"] or got["reason"]:
+        return got
+    more = adopt_published(handle, host, ws, resolve=resolve)
+    return got if got["skipped"] and not (more["added"] or more["kept"]) else more
 
 
 def adopt_note(handle: str, names, ws: str | None = None, resolve=None) -> str:
@@ -1041,10 +1168,10 @@ def _scope_txt(handle: str, host: str, seed: str, line: str, source: str, adopte
            f"# {_now()}: {str(line or '').strip()[:300]}\n"
            f"# this engagement covers {host} itself and the subdomains of it listed below (each one found by\n"
            f"# recon or named by a probe, and checked: resolves publicly, under the same site, not another party's\n"
-           f"# host) and nothing else.\n"
+           f"# host, or listed beside {host} in a public program's own scope) and nothing else.\n"
            f"={host}\n")
     if rows:
-        out += f"# {len(rows)} subdomain(s) of {host} adopted into this scope:\n"
+        out += f"# {len(rows)} more host(s) adopted into this scope:\n"
         out += "".join(f"={r['host']}\n" for r in rows)
     return out
 
@@ -1061,7 +1188,8 @@ def _program_md(handle: str, host: str, seed: str, line: str, source: str, as_pr
             f"> {str(line or '').strip()[:2000]}\n\n"
             f"In scope: `{host}`, and each subdomain of it that recon finds or a probe names (written to\n"
             f"SCOPE.txt as its own row, after the same safety floor: it resolves publicly, under the same site,\n"
-            f"and is not another party's host). No sibling, no parent domain and no other asset is in scope. Every\n"
+            f"and is not another party's host). Another host (a sibling, the parent) joins only when a\n"
+            f"public bug bounty program lists both it and `{host}` as in scope. Nothing else is in scope. Every\n"
             f"probe still goes through the normal gate, capture, rate and approval path (`http_request`,\n"
             f"`probe_matrix`, `sweep`, `browser`).\n\n"
             f"Nothing is filed from here: this engagement has no bug bounty program behind it, so a\n"
@@ -1069,8 +1197,10 @@ def _program_md(handle: str, host: str, seed: str, line: str, source: str, as_pr
 
 
 def authorize(url_or_line: str, line: str = "", source: str = "chat", ws: str | None = None,
-              handle: str = "", as_program: bool = False) -> dict:
+              handle: str = "", as_program: bool = False, own: bool = False) -> dict:
     """Mint (or refresh) the endpoint engagement for ONE operator-named endpoint.
+
+    own=True (/noscope) mints it even when a program set up here covers the host, so that program's scope stays as is.
 
     handle/as_program are for the "set the endpoint up as a PROGRAM" path (promote()): the caller
     picks the handle (no `endpoint-` prefix), so the folder reads as an ordinary program to every
@@ -1110,7 +1240,7 @@ def authorize(url_or_line: str, line: str = "", source: str = "chat", ws: str | 
     seed = urlunsplit((parts.scheme, parts.netloc, parts.path or "/", parts.query, parts.fragment))
     path = parts.path or "/"
 
-    real = program_for_host(host, ws)
+    real = "" if own else program_for_host(host, ws)
     if real:
         # The host is somebody's real program: use it, exactly as before. An endpoint engagement
         # must never shadow or widen a program's own scope file.
@@ -1156,10 +1286,15 @@ def authorize(url_or_line: str, line: str = "", source: str = "chat", ws: str | 
         "subdomains": "exact" if _EXACT_ORDER.search(consent["line"]) else "recon",
         "adopted": [] if _EXACT_ORDER.search(consent["line"]) else list(old.get("adopted") or [])[:MAX_ADOPTED],
     }
+    if data["adopted"] and old.get("published"):
+        data["published"] = old["published"]
+    if old.get("open") and data["subdomains"] != "exact":
+        data["open"] = old["open"]
     _atomic_write(os.path.join(pdir, SCOPE), _scope_txt(handle, host, seed, line or url_or_line, source,
                                                         adopted=data["adopted"]))
     _atomic_write(os.path.join(pdir, PROGRAM), _program_md(handle, host, seed, line or url_or_line, source,
-                                                           as_program=as_program))
+                                                           as_program=as_program)
+                  + (_open_note(data) if data.get("open") else ""))
     _atomic_write(os.path.join(pdir, META), json.dumps(data, indent=2, sort_keys=True) + "\n")
     if as_program:
         # the folders an intaken program has, so recon/the ledger/drafts write where they expect to
@@ -1317,7 +1452,7 @@ def summary(handle: str, ws: str | None = None) -> str:
         f"  host: {data.get('host')}  " + (
             "(EXACT host only - kept to the one host, no subdomains, no other asset)"
             if data.get("subdomains") == "exact" else
-            f"(+ {len(adopted_hosts(data))} subdomain(s) in scope; recon(domain='{data.get('host')}') or any probe "
+            f"(+ {len(adopted_hosts(data))} more host(s) in scope; recon(domain='{data.get('host')}') or any probe "
             f"adds a subdomain that passes the floor)"),
         f"  seed: {data.get('seed')}",
         f"  authorized: {data.get('created')} from {(data.get('consent') or {}).get('source') or '?'}"
@@ -1325,6 +1460,13 @@ def summary(handle: str, ws: str | None = None) -> str:
         f"  profile: targets/{handle}/ (SCOPE.txt, PROGRAM.md, ENDPOINT.json"
         + (", recon/, poc/, evidence/, hunts/)" if data.get("as_program") else ")"),
     ]
+    if data.get("open"):
+        lines.append((f"  /noscope is ON until {data['open'].get('until')}: any host a probe names joins the scope"
+                      if scope_open(data) else "  /noscope ended: hosts it added stay in, new ones do not join")
+                     + "  (/noscope off removes them)")
+    pub = data.get("published") or {}
+    if pub.get("url"):
+        lines.append(f"  published scope: {pub.get('name')} lists these hosts; its rules are at {pub['url']}")
     if data.get("revoked"):
         lines.append(f"  REVOKED: {data.get('revoked')} - no host passes the gate")
     lines.append("  probes go through http_request / probe_matrix / sweep / browser with "

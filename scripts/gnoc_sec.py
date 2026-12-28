@@ -230,17 +230,23 @@ def recon(program, gate, domain, crawl=None, rps=5, timeout=900, ct=None, adopt=
 _STATIC = re.compile(r"\.(?:js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot)$", re.I)
 
 
-def js_mine(url, scope_file, min_gap=0.0, adopt=None):
+# scripts that are never the application's own code: analytics, tag managers, chat widgets, consent banners
+_TRACKER = re.compile(r"(?:^|\.)(?:google-analytics|googletagmanager|googlesyndication|doubleclick|gstatic|recaptcha|"
+                      r"hotjar|clarity|segment|mixpanel|amplitude|fullstory|intercom(?:cdn)?|zdassets|onetrust|cookielaw|"
+                      r"cookiebot|newrelic|nr-data|sentry-cdn|datadoghq-browser-agent|facebook|licdn|hcaptcha|"
+                      r"stripe|paypalobjects)\.(?:com|net|io|org|ms)$", re.I)
+
+
+def js_mine(url, scope_file, min_gap=0.0, adopt=None, linked=None):
     """min_gap: seconds between two fetches (the program's rate, 1/rps).
 
     adopt(host) -> bool lets the endpoint engagement add a same-site subdomain its page loads its scripts
     from (static.<host>): True means it is now in SCOPE.txt, so the bundle is fetched.
+    linked(host) -> '' lets a script the page loads from a host outside the scope be read, and only read.
     """
     from bbtools import lib_jsintel
-    if adopt is None:
-        d = lib_jsintel.jsintel(url, scope_file, min_gap=min_gap)
-    else:
-        d = lib_jsintel.jsintel(url, scope_file, min_gap=min_gap, adopt=adopt)
+    extra = {k: v for k, v in (("adopt", adopt), ("linked", linked)) if v is not None}
+    d = lib_jsintel.jsintel(url, scope_file, min_gap=min_gap, **extra)
     # the routes first, the script and asset names after: 40 rows of "/admin-x.js" hid every API route (2026-12-14)
     d["endpoints"] = sorted(d.get("endpoints") or [], key=lambda r: bool(_STATIC.search(
         str(r.get("endpoint") or "").split("?", 1)[0])))
