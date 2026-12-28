@@ -5,6 +5,7 @@ to create a repo and if a name isn't supplied it should make one up". Before thi
 whatever folder the chat was opened in: the home folder, or the hunt workspace.
 
     wants_new_site(text)     True for an ORDER to create a new website ("build a site for my bakery")
+    wants_new(text)          "website", "game" (2026-12-28) or ""
     given_name(text)         the name the user gave it ("called Rye & Co" -> "rye-co"), or ""
     make_name(text, parent)  a made-up name from what the site is about, free in `parent`
     decide(text, root, ws)   {"action": "here" | "init" | "create", "path", "name", "named", "why"}
@@ -38,6 +39,18 @@ _WANT = re.compile(r"(?:^|[.!?\n]\s*|\b(?:and|so|hey|hi|ok(?:ay)?)\s+)(?:i|we)\s
                    re.I)
 # "create website for my bakery", "new website: a bakery"
 _BARE = re.compile(r"^\W*(?:please\s+)?(?:" + _VERB + r"\s+(?:me\s+)?(?:new\s+)?|new\s+)" + _SITE + r"\b" + _AFTER, re.I)
+# the same order for a game to PLAY ON A SCREEN. A drinking game, a board game to print or "a game to play in the car"
+# has no code in it, unless the message says web, app or code.
+_GAME = (r"(?:(?:video|mini|browser|web|arcade|computer|mobile)?[\s-]*games?|platformers?|rogue-?likes?|tetris|pong|"
+         r"flappy\s+bird|pac-?man|space\s+invaders|minesweeper|breakout|asteroids|tower\s+defen[sc]e|endless\s+runner|"
+         r"(?:space|arcade|top[- ]down|first[- ]person|bullet[- ]hell|side[- ]scrolling)\s+(?:shooter|racer))"
+         r"(?:\s+(?:game|clone))?")
+_GAME_ORDER, _GAME_WANT = (re.compile(rx.pattern.replace(_SITE, _GAME), re.I) for rx in (_ORDER, _WANT))
+_GAME_BARE = re.compile(r"^\W*(?:please\s+)?" + _VERB + r"\s+(?:me\s+|us\s+)?(?:new\s+)?" + _GAME + r"\b" + _AFTER, re.I)
+_NO_SCREEN = re.compile(r"\b(?:drinking|party|board|table\s*top|card|dice|trivia|ice\s*breaker|guessing|word|car|road\s+trip|"
+                        r"classroom|outdoor|printable|paper|dnd|d&d|role-?play\w*)\b|\bto\s+play\s+(?:with|at|on|in|during)\b", re.I)
+_SCREEN = re.compile(r"\b(?:browser|web|online|computer|pc|video|mobile|phone|app|html|javascript|js|python|pygame|code[ds]?|"
+                     r"canvas|3d|2d|pixel|arcade|clone|multiplayer|keyboard)\b", re.I)
 _HOWTO = re.compile(r"^\W*(?:how|what|why|which|when|where|who|should|is|are|does|do\s+(?:i|we|you)|did)\b", re.I)
 _NOT_NOW = re.compile(r"\b(?:do\s+not|don'?t|dont|never)\s+(?:\w+\s+){0,2}" + _VERB + r"\b", re.I)
 # one loose file is what he asked for ("a small website ... saved as an html", 2026-11-23): no repo around it
@@ -60,7 +73,8 @@ static single personal own first some one another where which who can could peop
 uses html css js javascript react next nextjs vue svelte astro tailwind node python has have show showing shows
 selling sells sell repo repository project folder git called named name them they business company online store shop
 hey hi gnoc ok okay now just go ahead let lets scratch really very looks look looking dark light theme mode color
-colors blue red green black white tracks track lists list blog portfolio stores""".split())
+colors blue red green black white tracks track lists list blog portfolio stores
+game games video browser mini fun play playable player players clone pygame godot canvas""".split())
 _KEEP_SHAPE = (("portfolio", "portfolio"), ("blog", "blog"), ("shop", "shop"), ("store", "store"))
 _FIRST = ("amber", "bright", "cedar", "clear", "cobalt", "copper", "ember", "golden", "harbor", "indigo", "juniper",
           "lunar", "maple", "north", "quiet", "river", "silver", "solar", "swift", "velvet")
@@ -87,6 +101,22 @@ def wants_new_site(text):
     return bool(_ORDER.search(polite) or _WANT.search(polite) or _BARE.search(polite))
 
 
+def wants_new_game(text):
+    """True for an ORDER to create a new game that runs on a screen."""
+    t = str(text or "").split("\n\n[gnoc", 1)[0].strip()
+    if not t or len(t) > 6000 or _NOT_NOW.search(t) or _LOOSE.search(t) or (_NO_SCREEN.search(t) and not _SCREEN.search(t)):
+        return False
+    polite = re.sub(r"(?i)^\W*(?:(?:can|could|would|will)\s+you\s+|please\s+)+", "", t)
+    if _HOWTO.match(polite):
+        return False
+    return bool(_GAME_ORDER.search(polite) or _GAME_WANT.search(polite) or _GAME_BARE.search(polite))
+
+
+def wants_new(text):
+    """"website", "game" or "": what a new repo is wanted for."""
+    return "website" if wants_new_site(text) else "game" if wants_new_game(text) else ""
+
+
 def slug(name):
     s = re.sub(r"['\u2019]", "", str(name or "")).lower()
     s = re.sub(r"\.(?:com|net|org|io|co|dev|app|site|shop|me)\b.*$", "", s)
@@ -107,7 +137,7 @@ def make_name(text, parent, rng=None):
     words = [w for w in re.findall(r"[a-z][a-z0-9]{2,}", re.sub(r"['\u2019]\w*", "", low)) if w not in _STOP]
     topic = list(dict.fromkeys(words))[:2]
     if topic:
-        tail = next((s for k, s in _KEEP_SHAPE if re.search(r"\b" + k, low)), "site")
+        tail = next((s for k, s in _KEEP_SHAPE if re.search(r"\b" + k, low)), "game" if wants_new(text) == "game" else "site")
         base = "-".join(topic + [tail])
     else:
         rng = rng or random
@@ -150,7 +180,11 @@ def _where(text):
 
 
 def decide(text, root, ws=None, rng=None):
-    """Where the new site goes. Reads the disk, changes nothing."""
+    """Where the new project goes. Reads the disk, changes nothing."""
+    return dict(_decide(text, root, ws, rng), kind=wants_new(text) or "website")
+
+
+def _decide(text, root, ws=None, rng=None):
     home = os.path.realpath(os.path.expanduser("~"))
     name = given_name(text)
     named = bool(name)
@@ -187,24 +221,30 @@ def decide(text, root, ws=None, rng=None):
     return {"action": "create", "path": os.path.join(parent, name), "name": name, "named": named, "why": why}
 
 
+def _kit(d):
+    return (" For a browser game call game(action=\"start\") next: it writes a tested kit to build on." if d.get("kind") == "game"
+            else "")
+
+
 def hint(d):
     """What the lead is told, once the decision is made."""
+    what = d.get("kind") or "website"
     if d["action"] == "here":
         at = (f"the folder the user named is already in a git repo ({d['why']}). change_dir to {d['path']} first and build "
-              "the website there." if d.get("move") else
-              f"this chat is already in a git repo ({d['why']}). Build the website HERE.")
+              f"the {what} there." if d.get("move") else
+              f"this chat is already in a git repo ({d['why']}). Build the {what} HERE.")
         return (f"[gnoc: checked: {at} Do not create "
                 "another repo or run git init. Look at what the repo holds first and follow its layout; if it is an "
-                "unrelated project, put the site in its own subfolder and say so. Say which repo you used in your "
-                "answer.]")
+                "unrelated project, put it in its own subfolder and say so. Say which repo you used in your "
+                "answer." + _kit(d) + "]")
     call = f"new_project(name=\"{d['name']}\")"
     if d["action"] == "init":
-        return (f"[gnoc: checked: {d['why']}. Call {call} FIRST: it makes this folder a git repo. Then build the website "
-                "there with relative paths.]")
+        return (f"[gnoc: checked: {d['why']}. Call {call} FIRST: it makes this folder a git repo. Then build the {what} "
+                "there with relative paths." + _kit(d) + "]")
     who = "the name the user gave" if d["named"] else "made up, since the user gave no name; do not ask them for one"
     return (f"[gnoc: checked: not in a repo for this ({d['why']}). Call {call} FIRST ({who}): it creates the git repo "
-            f"{d['path']} and moves this chat into it. Then build the website there with relative paths, and tell them "
-            "the name and the folder in your answer.]")
+            f"{d['path']} and moves this chat into it. Then build the {what} there with relative paths, and tell them "
+            "the name and the folder in your answer." + _kit(d) + "]")
 
 
 def note(d):
@@ -221,6 +261,19 @@ _SHELL_START = re.compile(r"\bmkdir\b|\bgit\s+(?:init|clone)\b|\b(?:npm|pnpm|yar
 HOLDS = 3   # then the call goes through: a lead that cannot follow must not be stuck for the whole turn
 
 
+def inside(state, root, args):
+    """args, with a path that starts with the new folder's own name read from inside it. The chat moved there when
+    new_project made it, and a model that still says "bakery-site/index.html" would nest a second bakery-site."""
+    path = args.get("path") if isinstance(args, dict) else None
+    if not isinstance(path, str) or not isinstance(state, dict) or state.get("_made_repo") != os.path.realpath(root):
+        return args
+    name = os.path.basename(state["_made_repo"])
+    head, _, rest = re.sub(r"^(?:\./)+", "", path.replace("\\", "/")).partition("/")
+    if head != name or os.path.lexists(os.path.join(root, name)):
+        return args
+    return dict(args, path=rest or ".")
+
+
 def hold(d, name, args):
     """The refusal for a write that comes before the repo exists, or "". Counts itself in d["holds"]."""
     if not d or d.get("action") == "here" or int(d.get("holds") or 0) >= HOLDS:
@@ -228,8 +281,11 @@ def hold(d, name, args):
     if name in ("bash", "bg"):
         if not _SHELL_START.search(str((args or {}).get("command") or (args or {}).get("text") or "")):
             return ""
+    elif name == "game":
+        if str((args or {}).get("action") or "").lower() != "start":
+            return ""
     elif name not in ("write_file", "make_dir", "apply_patch"):
         return ""
     d["holds"] = int(d.get("holds") or 0) + 1
-    return (f"not run: the website has no repo yet ({d['why']}). Call new_project(name=\"{d['name']}\") first, then send "
+    return (f"not run: the {d.get('kind') or 'website'} has no repo yet ({d['why']}). Call new_project(name=\"{d['name']}\") first, then send "
             "this again with a path relative to the new folder.")

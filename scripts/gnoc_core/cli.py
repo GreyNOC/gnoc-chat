@@ -1403,6 +1403,9 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
         readline.parse_and_bind("set horizontal-scroll-mode on")
     lead, lh = resolve("lead")
     worker, wh = resolve("worker")
+    from . import warm
+    gnoc_session.ON_CLOSE.append(warm.closed)   # a closed terminal window (SIGHUP) or a kill frees the model too
+    warm.opened(ready=_MODEL_READY[0])   # the lead loads now, while he reads the banner and types
     _boot.done()   # the probe is over: the real banner takes it from here
     roles = (f"lead and worker {_short_model(lead)}@{lh}" if (lead, lh) == (worker, wh)
              else f"lead {_short_model(lead)}@{lh}  ·  worker {_short_model(worker)}@{wh}")
@@ -1601,4 +1604,4 @@ def repl(legacy, one_shot=None, repo=None, skip_perms=False, offline_mode=False,
         readline.write_history_file(hist)
     wait_reflection()
     with contextlib.suppress(Exception):
-        __import__("gnoc_core.llm", fromlist=["release_local_models"]).release_local_models()   # free the RAM
+        warm.closed()   # free the RAM: release_local_models() unless another gnoc is open

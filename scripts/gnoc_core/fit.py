@@ -96,6 +96,12 @@ _DESKTOP_INTENT = re.compile(r"\b(?:screenshot|screen|mouse|keyboard|click|doubl
                              re.I)
 
 
+# a question that wants sources: research must survive a tight schema budget
+_RESEARCH = re.compile(r"\b(?:research(?!er|\s+(?:target|program|account))|look\s+into|literature|peer[- ]review\w*|"
+                       r"(?:papers?|stud(?:y|ies)|evidence|sources?|citations?)\s+(?:on|about|for|that|show\w*|say\w*)|"
+                       r"meta[- ]analys[ei]s|cite|state\s+of\s+the\s+art)\b", re.I)
+
+
 def about_this_machine(text):
     """True when the message is about the computer gnoc runs on and does not name the website."""
     t = str(text or "")
@@ -126,9 +132,11 @@ def _turn_core(user_text, hunting=False, in_code=False):
     if not hunting and (about_this_machine(user_text) or _DESKTOP_INTENT.search(str(user_text or ""))):
         # the screen/mouse/keyboard tool must survive a tight code-repo budget when that is what was asked for
         base = tuple(dict.fromkeys(tuple(base or ()) + ("desktop",)))
-    if not hunting and __import__("gnoc_newproject").wants_new_site(user_text):
+    if not hunting and __import__("gnoc_newproject").wants_new(user_text):
         # the hint names new_project, so it must be in the list the lead is given
         base = tuple(dict.fromkeys(tuple(base or ()) + ("new_project",)))
+    if not hunting and __import__("gnoc_modes").detect(str(user_text or "")) == "game":
+        base = tuple(dict.fromkeys(tuple(base or ()) + ("game", "write_file", "edit_file")))
     _exact = ""
     with __import__("contextlib").suppress(Exception):
         _exact = (__import__("gnoc_draw").plan(user_text or "")   # a chart or an exact shape ("plot my coffee ...")
@@ -137,6 +145,8 @@ def _turn_core(user_text, hunting=False, in_code=False):
         return tuple(dict.fromkeys(tuple(base or ()) + _PICTURE_CORE))
     if not hunting and redteam_checks(user_text) is not None:
         return tuple(dict.fromkeys(tuple(base or ()) + ("site_redteam",)))
+    if not hunting and _RESEARCH.search(str(user_text or "")):
+        base = tuple(dict.fromkeys(tuple(base or ()) + ("research", "web_fetch")))
     with __import__("contextlib").suppress(Exception):
         if __import__("gnoc_recall").PAST_CHAT.search(user_text or ""):
             return tuple(dict.fromkeys(tuple(base or ()) + ("recall",)))   # "what did we decide last week"
@@ -169,7 +179,7 @@ def _turn_core_base(user_text, hunting=False, in_code=False):
     # "design" is the coding sibling added for website work: its loop needs the same tools that prove a change,
     # and on a web turn the ones that see the page (2026-10-29: detect() started matching design phrasing, but
     # this branch did not, so a design turn pinned NOTHING and the 16k fallback could drop browser/run_tests).
-    if mode in ("swe", "review", "design") or (mode is None and (in_code or web or _SWE_VERB.search(user_text or "")) and not attacky):
+    if mode in ("swe", "review", "design", "game") or (mode is None and (in_code or web or _SWE_VERB.search(user_text or "")) and not attacky):
         return WEB_CORE if web else SWE_CORE
     return ()
 
@@ -314,7 +324,7 @@ def turn_tools(small, direct, hunt=False, code=False, general=False, world=False
         # osint too: "how old is example.com" is world knowledge, and its lookups go to public services only. Only
         # with a domain to look up: "what is the square root of 40275" had it, and once the web was switched off the
         # lead looked up example.com's DNS twelve times (2026-12-24). calc is the tool that question needed.
-        names = ("calc", "web_search", "web_fetch") + (
+        names = ("calc", "research", "web_search", "web_fetch") + (
             ("osint",) if not text or _ABOUT_A_DOMAIN.search(str(text)) else ())
         return [TOOLS[n][1] for n in names if n in TOOLS]
     trim = hunt and os.environ.get("GNOC_HUNT_TOOLS_ALL") != "1"
@@ -327,7 +337,7 @@ def turn_tools(small, direct, hunt=False, code=False, general=False, world=False
         m = _re.search(r"\bPHASE ([A-Z]+)", str(text or ""))
         keep = HUNT_PHASE_TOOLS.get(m.group(1), HUNT_TOOLS) if m else HUNT_TOOLS
     # a hunting chat carries the whole registry and has no use for new_project, unless a website is what was asked for
-    site = code or general or __import__("gnoc_newproject").wants_new_site(text)
+    site = code or general or __import__("gnoc_newproject").wants_new(text)
     return [t[1] for n, t in TOOLS.items()
             if not (offline() and n == "claude_worker") and not (direct and n in _SPAWN_TOOLS)
             and not (n == "new_project" and not site)

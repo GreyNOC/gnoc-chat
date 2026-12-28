@@ -19,6 +19,7 @@ from decimal import Decimal, localcontext
 from fractions import Fraction
 
 import gnoc_maths as M
+import gnoc_stats as S
 import gnoc_units as U
 
 MAX_CHARS = 1000
@@ -234,7 +235,7 @@ def _pick(fn, name):
 _UNIT_FUNCS = {
     "sqrt": lambda v: _fn_root(v, 2), "cbrt": lambda v: _fn_root(v, 3), "min": _pick(min, "min"),
     "max": _pick(max, "max"), "abs": lambda v: U.make(abs(U.split(v)[0]), U.split(v)[1]),
-    "hypot": lambda *a: _fn_root(M._dot(list(a), list(a)), 2), **M.FUNCS,
+    "hypot": lambda *a: _fn_root(M._dot(list(a), list(a)), 2), **M.FUNCS, **S.FUNCS,
 }
 FUNCS = {
     "factorial": _factorial, "round": _round, "floor": math.floor, "ceil": math.ceil,
@@ -243,7 +244,8 @@ FUNCS = {
     "log10": math.log10, "exp": math.exp, "sin": math.sin, "cos": math.cos, "tan": math.tan, "asin": math.asin,
     "acos": math.acos, "atan": math.atan, "atan2": math.atan2, "sinh": math.sinh, "cosh": math.cosh,
     "tanh": math.tanh, "radians": math.radians, "degrees": math.degrees, "erf": math.erf, "gamma": math.gamma,
-    "comb": _choose(math.comb, "comb"), "perm": _choose(math.perm, "perm"), "isprime": _isprime, "factor": _factor,
+    "comb": _choose(math.comb, "comb"), "ncr": _choose(math.comb, "ncr"),
+    "npr": _choose(math.perm, "npr"), "perm": _choose(math.perm, "perm"), "isprime": _isprime, "factor": _factor,
 }
 _SERIES = ("sum", "prod", "product")
 CONSTS = {"pi": math.pi, "e": math.e, "tau": math.tau}
@@ -468,6 +470,7 @@ def normalise(expr, times=True):
     t = _commas(t)
     if times:
         t = re.sub(r"(?<=[\d)])(?<!\b0)\s*[xX]\s*(?=[\d(.]|sqrt|-\d)", "*", t)
+    t = re.sub(r"(?<=[\d)])\s+mod(?:ulo)?\s+(?=[\d(])", " % ", t, flags=re.I)
     t = _PCT_OFF.sub(r"(1-\1/100)*", t)
     t = _PCT_OF.sub(r"(\1/100)*", t)
     t = _PCT.sub(r"(\1/100)", t)
@@ -550,6 +553,10 @@ def _compute(t):
     if m and m.group("x"):
         t += f" for {m.group('x')}"
     expr, env = M.where(t[m.end():] if m else t, run)
+    if not m or re.match(r"solve\s*\(", t, re.I):
+        said = S.command(t[:len(t) - len(t[m.end():]) + len(expr)] if m else expr, env, run)     # solve(x^2 = 4, x)
+        if said is not None:
+            return said, None
     if m:
         return M.solve(expr, env, run), None
     expr = re.sub(r"^(?:convert|calculate|compute|evaluate)\s+", "", expr.strip(), flags=re.I)

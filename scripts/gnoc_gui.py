@@ -35,6 +35,7 @@ import re
 import secrets
 import shutil
 import socketserver
+import signal
 import subprocess
 import sys
 import threading
@@ -149,6 +150,7 @@ class Hub:
         self.worker = None
         self.agent = None
         self.G = None
+        self._closing = False
         self.pending = {}            # approval id -> [threading.Event, answer]
         self.last_poll = time.monotonic()
         self._last_progress = 0.0
@@ -650,6 +652,23 @@ class Hub:
         return {"ready": bool(ok), "how": how, "providers": provs,
                 "local": {"model": model, "size": size, "why": why}}
 
+    def open_model(self):
+        """The window opened: load the lead now, not on the first message. Runs in a thread, and is quiet when no
+        model is set up (the page's own setup check says so)."""
+        with contextlib.suppress(Exception):
+            ready = self.setup_status()["ready"]
+            from gnoc_core import warm
+            if not self._closing:
+                warm.opened(ready=ready)
+
+    def close_model(self):
+        """The window is closing: free the model unless another gnoc is open."""
+        self._closing = True
+        if self.G is not None:
+            with contextlib.suppress(Exception):
+                from gnoc_core import warm
+                warm.closed()
+
     def setup(self, kind, provider="", key=""):
         """Run one setup path as a job (one at a time, like a turn), its progress streamed like a turn's."""
         if self.busy:
@@ -686,6 +705,8 @@ class Hub:
                             ok, msg = gnoc_setup.usable(G.role_spec("lead"), G.role_spec("worker"))
                             if ok:
                                 gnoc_setup._remember(done=time.time(), skipped=0)
+                                from gnoc_core import warm
+                                warm.load_lead()
                 finally:
                     sys.stdin = stdin
         except KeyboardInterrupt:
@@ -1461,6 +1482,13 @@ def main(argv):
         url += "&mode=code" + ("&folder=" + urllib.parse.quote(os.path.abspath(folder)) if folder else "")
     threading.Thread(target=srv.serve_forever, daemon=True, name="gnoc-gui-http").start()
     print(f"gnoc gui: {url}", flush=True)
+    def bye(*_):
+        raise KeyboardInterrupt
+
+    for name in ("SIGTERM", "SIGHUP"):   # a kill or a logout ends the window by the same way out as closing it
+        with contextlib.suppress(Exception):
+            signal.signal(getattr(signal, name), bye)
+    threading.Thread(target=hub.open_model, daemon=True, name="gnoc-gui-model").start()
     headless = "--no-window" in argv
     win = None if headless else open_window(url)
     started = time.monotonic()
@@ -1476,6 +1504,7 @@ def main(argv):
     except KeyboardInterrupt:
         pass
     hub.stop()
+    hub.close_model()
     srv.shutdown()
     return 0
 

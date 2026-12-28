@@ -60,6 +60,50 @@ MODES = {
 5 REVIEW - code_review(scope=diff) before you say done: the worker reads the diff as a hostile reviewer and every
   finding is verified in code; fix the CONFIRMED ones, justify the PLAUSIBLE ones in one line each.
 Report: what changed (files, lines), the test result verbatim, how you verified, what you left alone and why."""},
+    "game": {
+        "label": "game building",
+        "detect": re.compile(
+            # building or changing a game, or a word only game makers use. "my game account was hacked", "recommend a
+            # game", "game theory" and "play a game with me" are not that.
+            r"\b(?:make|build|create|design|code|develop|write|program|generate|add|fix|improve|change|polish|finish|balance|"
+            r"debug|port|clone|start|prototype)\b[^.?!\n]{0,60}?\b(?:(?:video[ -]?|mini[ -]?|browser[ -]?|arcade[ -]?)?games?\b"
+            r"(?!\s+(?:account|theory|plan|night|day|store|pass|key|launcher|console|server|ticket|review|list|recommend))|"
+            r"platformers?|rogue-?likes?|metroidvania|tetris|flappy\s+bird|pac-?man|space\s+invaders|minesweeper|"
+            r"tower\s+defen[sc]e|endless\s+runner|text\s+adventure|visual\s+novel|(?:space|arcade|top[- ]down|first[- ]person)\s+shooter)\b|"
+            r"\b(?:in|to|for)\s+(?:my|our|the)\s+(?:game|platformer|shooter|rogue-?like)\b|"
+            r"\b(?:gameplay|game\s?(?:dev|design|loop|feel|jam|engine|mechanics?|balance|development)|playtest\w*|hit\s?box(?:es)?|"
+            r"sprite\s?sheet|tile\s?map|coyote\s+time|power-?ups?|boss\s+fight|pygame|phaser(?:\.?js)?|godot|pixi(?:\.?js)|kaboom\.?js|"
+            r"unity\s+(?:game|project|scene|script)|unreal\s+engine)\b", re.I),
+        "block": """MODE: GAME BUILDING. You are the designer, the programmer and the first player. A game is done when it has been
+played, and it is good when a stranger wants a second go.
+1 DECIDE THE GAME, in a few lines before any code (choose for them; ask only when the request could mean two different
+  games): the one verb the player does over and over; the rule that makes it a choice and not a chore (a risk that
+  pays, a limit, a trade); how it is lost and what winning or a high score means; what gets harder, and when; how it
+  looks: 4 or 5 colours with the player the brightest, one shape language, one mood.
+  Asked for a known game (Tetris, Snake), get its real rules right first, then add one idea of your own.
+2 START - in the browser unless the user named an engine: game(action=start) gives a tested kit (loop, input, touch, screens,
+  sound, sparks, best score). Read the comment at the top of kit.js, replace game.js, keep watch() reporting what
+  matters. In pygame, Godot, Unity or an existing game, use that engine's own loop and the repo's own layout.
+3 CORE FIRST - moving and the one rule, with plain shapes. game(action=playtest), then judge it: is it already a
+  little fun? Change the numbers or the rule until it is. Art and levels do not save a dull core.
+4 BUILD IT OUT, one piece at a time with a playtest after each: goals and enemies that ask for different answers,
+  a new thing to learn every 20 to 40 seconds, a rest after a peak.
+  - Every number that shapes the feel sits together at the top (speed, gravity, spawn rates), each in units per second.
+  - Movement has weight: quick to start, short to stop. Platformer: a jump still works 0.1 s after the edge and when
+    pressed 0.1 s early, and letting go early makes it lower. Falling is faster than rising.
+  - Be fair: the player's hit box is smaller than the picture, a threat shows itself before it can hurt, nothing
+    spawns on the player, and random levels are always finishable (check it in code).
+  - Answer every action within a frame: a sound, a few sparks, a flash; screen shake and a 0.05 s stop only for the big
+    moments. If everything shakes, nothing does.
+  - Teach by playing: the first seconds are safe and make them use the controls. No wall of text.
+  - Losing costs a second: straight back in with one key. Show the score, the best, and what killed them.
+  - Colour is never the only sign of danger; keys can be WASD or arrows; there is a mute and a pause.
+5 PLAYTEST AND LOOK - game(action=playtest, keys=<every control>), fix every FIX line, answer every LOOK line, then
+  read_file the play and phone screenshots and say what you see. Rules that can be wrong silently (scoring, collisions,
+  line clears, win checks) get a small test of their own.
+6 REPORT - how to start it, the controls, the rule that makes it interesting, what the playtest showed, and what you
+  could not judge (you can tell that it works; whether it is fun is their call). Offer the two changes you would make next.""",
+    },
     "design": {
         "label": "website design",
         "detect": re.compile(r"\b(redesign|design(er|ing)?\b|landing page|home ?page|layout|responsive|css\b|"
@@ -241,15 +285,33 @@ process, user, MAC or IP no tool showed. AUTO-DEFENSE IS ON BY DEFAULT for the r
 approved gateway/endpoint action; /defender undo reverts; /defender alerts and /defender triage review the queues.""",
     },
 }
-ORDER = ("review", "chain", "prod", "defender", "design", "swe", "hunt")  # specific before generic
+ORDER = ("review", "chain", "prod", "defender", "game", "design", "swe", "hunt")  # specific before generic
 
 
 _SOURCE_FILE = re.compile(r"\b[\w./-]+\.(?:py|js|mjs|cjs|ts|tsx|jsx|go|rs|java|kt|rb|php|c|h|cpp|cs|swift|sh)\b", re.I)
 
 
+# a picture, a page or a text ABOUT a game, and games with no screen, are not game code
+_ABOUT_GAME = re.compile(r"\b(?:poster|logo|cover|banner|thumbnail|trailer|icon|wallpaper|web\s?site|landing\s+page|store\s+page|"
+                         r"review|essay|story|article|account|refund|cheats?|walkthrough)\b[^.?!\n]{0,30}\bgames?\b|"
+                         r"\bgames?\s+(?:web\s?site|logo|poster|cover|trailer|account|review)\b", re.I)
+
+
+def _is_game_work(t):
+    import gnoc_newproject as N
+    if N.wants_new_game(t):
+        return True
+    return bool(MODES["game"]["detect"].search(t)) and not _ABOUT_GAME.search(t) and not (
+        N._NO_SCREEN.search(t) and not N._SCREEN.search(t))
+
+
 def detect(text):
     t = text or ""
     for name in ORDER:
+        if name == "game":
+            if _is_game_work(t):
+                return name
+            continue
         if name == "defender" and os.name == "nt":
             continue   # no defender on native Windows yet (its checks are /proc, ss, systemd, ufw)
         if name == "defender" and _SOURCE_FILE.search(t):
@@ -627,7 +689,7 @@ def verify_findings(root_dir, findings, run_cmd=None):
 MUTATORS = ("edit_file", "write_file", "apply_patch")
 RUNNERS = ("run_tests", "lint", "typecheck", "sast", "code_review", "repro_check")
 # A web change that was verified only by reading the source is unverified: the page is the test.
-WEB_RUNNERS = ("browser", "http_request", "site_status", "burp_check")
+WEB_RUNNERS = ("browser", "http_request", "site_status", "burp_check", "game")
 _WEB_FILE = re.compile(r"\.(html?|jsx?|tsx?|vue|svelte|css|scss|ejs|hbs|jinja2?|twig|erb|blade\.php|astro)$", re.I)
 
 
@@ -708,6 +770,8 @@ def done_gate(rows, web=None, answer=None):
             # closed a turn as verified (QAQC 2026-12-14). Its checks are the reviewer's own, about its suspicions,
             # never the changed code run. It neither verifies nor counts as the last run.
             continue
+        elif name == "game" and not str(r.get("out") or "").lstrip().startswith("PLAYTEST:"):
+            continue   # the starter was written, or no browser is installed: nothing was played
         elif name in RUNNERS or name in WEB_RUNNERS or (name == "bash" and _bash_runs_something(arg)):
             ran.append(name if name != "bash" else f"bash: {arg[:60]}")
             since_change.append(name)
@@ -717,6 +781,8 @@ def done_gate(rows, web=None, answer=None):
             verdict, _ = check_verdict(0, str(r.get("out") or ""))
             _cnt = re.match(r"\s*(\d+)/(\d+) test commands? passed", str(r.get("out") or ""))
             if _COLLECT_ERR.search(str(r.get("out") or "")):
+                verdict = "confirmed"
+            if name == "game" and re.match(r"\s*PLAYTEST: \d+ thing\(s\) to FIX", str(r.get("out") or "")):
                 verdict = "confirmed"
             if _cnt and int(_cnt.group(1)) < int(_cnt.group(2)):
                 # the journal keeps 120 characters: "0/1 test command passed (this is a count ..." with the FAILED
@@ -824,6 +890,11 @@ def swe_outcome(rows, user_text="", sid="", root=""):
                 changed.append(arg)
         elif name in RUNNERS or name in WEB_RUNNERS or (name == "bash" and _bash_runs_something(arg)):
             verdict, why = check_verdict(0, out)
+            if name == "game":
+                if not out.lstrip().startswith("PLAYTEST:"):
+                    continue
+                if re.match(r"\s*PLAYTEST: \d+ thing\(s\) to FIX", out):
+                    verdict, why = "confirmed", out.strip()
             runs.append({"tool": name if name != "bash" else f"bash:{arg[:40]}", "verdict": verdict})
             if verdict == "confirmed":
                 fails.append(why[:200])
@@ -1396,7 +1467,7 @@ _GNOC_HOWTO = (
      "an original logo instead, and say why."),
     (re.compile(r"(?=.*\b(?:ram|memory|vmmem)\b)(?=.*\b(?:idle|not\s+(?:chatting|using|running)|closed?|free|"
                 r"release|use[sd]?\s+up|holds?|still)\b)", re.I | re.S),
-     "an idle model stays loaded 10 minutes after the last message (GNOC_KEEP_ALIVE changes it), and closing the "
+     "opening gnoc loads the lead model (GNOC_PRELOAD=0 waits for the first message), an idle model stays loaded 10 minutes after the last message (GNOC_KEEP_ALIVE changes it), and closing the "
      "last gnoc chat unloads it at once (the engine stops its llama-server). On WSL, Windows gets the memory back "
      "only when WSL hands it over: `[experimental]` `autoMemoryReclaim=dropcache` in %UserProfile%\\.wslconfig, "
      "then `wsl --shutdown` once. `gnoc engine unload <model>` frees one now."),

@@ -647,8 +647,10 @@ def _loaded_local_models():
         req = urllib.request.Request(f"http://{host}/api/ps")
         with urllib.request.urlopen(req, timeout=5) as resp:
             payload = json.load(resp)
+        # "loading": gnoc's engine names a model still being loaded. Closed during the load that opening gnoc starts,
+        # the model would finish loading after the chat was gone and stay (2026-12-28)
         return [str(m.get("name") or m.get("model") or "") for m in (payload.get("models") or [])
-                if isinstance(m, dict)]
+                if isinstance(m, dict)] + [str(n) for n in payload.get("loading") or []]
     except Exception:  # noqa: BLE001 - no /api/ps on an older server: ask the configured roles
         names = []
         for role in ("lead", "worker"):
@@ -668,7 +670,8 @@ def release_local_models():
     reason to skip: it is how long a model stays warm BETWEEN messages, not a promise to pin it after the
     session ends. machine.json sets it to 30m, which silently disabled this and left 13 GB resident after a
     chat closed (2026-11-30). Only an explicit negative/"forever" value means never unload. Quiet."""
-    if _keep_alive_forever() or _other_chats_open():
+    from . import warm
+    if _keep_alive_forever() or warm.others_open() or _other_chats_open():
         return 0
     import json
     import urllib.request

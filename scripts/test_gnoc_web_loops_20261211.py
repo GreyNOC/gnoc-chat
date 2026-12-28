@@ -58,7 +58,7 @@ class ARepeatInOneTurnIsNotRunAgain(unittest.TestCase):
     def test_the_same_page_is_fetched_once(self):
         got = []
         ctx = _ctx()
-        with mock.patch.object(gnoc_web, "fetch", lambda url, in_scope=None: got.append(url) or (True, "200 x\n\nhi")):
+        with mock.patch.object(gnoc_web, "fetch", lambda url, in_scope=None, barred=None: got.append(url) or (True, "200 x\n\nhi")):
             G.t_web_fetch(ctx, "https://reviews.example.com/search?q=food")
             again = G.t_web_fetch(ctx, "https://reviews.example.com/search?q=food")
         self.assertEqual(len(got), 1)
@@ -109,12 +109,12 @@ class ARefusedSearchEndsSearchingForTheTurn(unittest.TestCase):
 
 class ARefusedPageSaysSo(unittest.TestCase):
     def test_a_403_page_tells_the_model_not_to_fetch_it_again(self):
-        with mock.patch.object(gnoc_web, "fetch", lambda url, in_scope=None: (True, "403 https://r.example.com\n\nno")):
+        with mock.patch.object(gnoc_web, "fetch", lambda url, in_scope=None, barred=None: (True, "403 https://r.example.com\n\nno")):
             out = G.t_web_fetch(_ctx(), "https://r.example.com/x")
         self.assertIn("refused this automated reader (HTTP 403)", out)
 
     def test_a_200_page_has_no_such_note(self):
-        with mock.patch.object(gnoc_web, "fetch", lambda url, in_scope=None: (True, "200 https://r.example.com\n\nok")):
+        with mock.patch.object(gnoc_web, "fetch", lambda url, in_scope=None, barred=None: (True, "200 https://r.example.com\n\nok")):
             out = G.t_web_fetch(_ctx(), "https://r.example.com/y")
         self.assertNotIn("refused this automated reader", out)
 

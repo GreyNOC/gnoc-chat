@@ -1286,7 +1286,7 @@ from gnoc_tools.net import (  # noqa: E402,F401
     _econ_budget, _budget_alternatives, _url_host, _mark_host_down, _host_down_note, _send,
     _deadline, _net_fail, _race_ok, race_verdict, t_race, _race_n_cap, _matrix_budget_left,
     _matrix_wall, t_probe_matrix, t_sweep, t_host_sweep, t_escalate, _first_touch, t_oast,
-    _in_active_scope, _repo_path, t_web_fetch, t_web_search, t_burp_check, t_repro_check,
+    _in_active_scope, _repo_path, t_web_fetch, t_web_search, t_research, t_burp_check, t_repro_check,
     t_browser, desktop_grants, grant_desktop, revoke_desktop, t_desktop, t_burp_panels, _resolves_internal, _host_header_refusal,
     # burst pacing (2026-12-02): a burst waits out and pays for the program's rate allowance
     _retry_after_s, _burst_owed, _burst_hold_set, _throttle_hit, _burst_allowance,
@@ -1308,6 +1308,7 @@ from gnoc_tools.security import (  # noqa: E402,F401
 )
 from gnoc_tools.skills import t_load_skill, t_propose_skill  # noqa: E402
 from gnoc_calc import t_calc  # noqa: E402  (exact arithmetic: no turn has to search the web for a square root)
+from gnoc_game import t_game  # noqa: E402  (2026-12-28: a game is played before it is called done)
 TOOLS = {
     # name: (impl, schema, approval: None | "always" | "unless_auto" | callable(args)->bool)
     "read_file": (t_read_file, _fn("read_file", "Read a file in the working repo; each line is shown as "
@@ -1321,7 +1322,11 @@ TOOLS = {
         "calc", "Do maths and physics exactly, units included: 15% of 80; sqrt(40275); 5 kg * 9.81 m/s^2; 100 km/h to "
                 "mph; 1/2*m*v^2 where m = 2 kg, v = 3 m/s; sin(30 deg); solve x^2 - 5x + 6 = 0; solve x + y = 5, "
                 "x - y = 1; integral of x^2 from 0 to 3; derivative of x^3 + 2x; sum(k^2, k, 1, 100); mean([1,2]); "
-                "stdev, comb, factor, isprime, det, inv, dot, cross. Constants: c, G, h_planck, hbar, k_B, N_A, R, "
+                "stdev, comb, factor, isprime, det, inv, dot, cross. Also limit(sin(x)/x, x, 0), simplify, expand, "
+                "factor(x^2-4), taylor(e^x, x, 0, 4), minimize(f, x), ode(y' = -2*y, y(0) = 1, x = 3), eig; statistics: "
+                "ttest([..], [..]), pairedttest, chi2test, linreg(xs, ys), corr, ci([..], 95), percentile, normcdf, "
+                "norminv, tcdf, binomcdf(n, k, p), poissoncdf; 3^200 mod 13, modinv, hex, to_base; pmt(rate, n, loan), "
+                "npv(rate, flows), irr. Constants: c, G, h_planck, hbar, k_B, N_A, R, "
                 "q_e, m_e, m_p, eps0, mu0, g0, M_earth, R_earth, M_sun. Formulas: 'solve KE = 1/2*m*v^2 for v' "
                 "rearranges; 'formula kinetic energy where m = 1200 kg, v = 27 m/s' looks the formula up, checks the "
                 "units and works out the missing letter; 'formula <words>' finds one, also the user's own saved ones. "
@@ -1713,6 +1718,25 @@ TOOLS = {
         "advisories, CVE/GHSA entries, changelogs, disclosed reports. Not for the program's own in-scope hosts "
         "(use http_request) and never internal addresses.",
         {"url": S}, ("url",)), None),
+    "research": (t_research, _fn(
+        "research", "Find something out properly, in one call: searches the web and the paper indexes (OpenAlex, arXiv), "
+        "opens the best pages and returns the passages that bear on the question under numbered sources, with each "
+        "paper's year, citations and whether it was retracted. Use it for any question that needs evidence, a "
+        "comparison, current facts or studies. Ask one specific question per call, in plain words; split a broad topic "
+        "into 2 to 4 calls. kind=papers for scientific literature only, kind=web for products, news and how-tos.",
+        {"question": S, "kind": {"type": "string", "enum": ["both", "web", "papers"]}}, ("question",)), None),
+    "game": (t_game, _fn(
+        "game", "Build and PLAY browser games. action=start writes a tested starter into the project (kit.js: fixed-step "
+        "loop, keyboard, touch and gamepad input, screens, sound effects, particles, screen shake, best score; game.js: a "
+        "small working game to replace; index.html). action=playtest opens the game (path=index.html, or url= of a local "
+        "dev server) in a real browser, starts it, presses its keys, plays for some seconds, tries a phone screen and "
+        "reports errors, dead controls, frame rate and screenshots: run it after every change, and never call a game "
+        "finished without it. keys='left right space' names the controls to try. action=bundle writes one self-contained "
+        "HTML file.",
+        {"action": {"type": "string", "enum": ["start", "playtest", "bundle"]}, "path": S, "url": S, "keys": S,
+         "seconds": I}, ("action",)),
+        # it writes files (start, bundle), or presses keys in whatever a local server shows (url=)
+        lambda a: str(a.get("action") or "").strip().lower() != "playtest" or bool(a.get("url"))),
     "web_search": (t_web_search, _fn(
         "web_search", "Web search (DuckDuckGo): find the vendor doc page, the CVE/GHSA, the fix commit, public "
         "prior art for a dedup ('site:hackerone.com <program> <endpoint>'). Returns titles + URLs only: "
@@ -2390,7 +2414,7 @@ CODE_TOOLS = {
     "new_project",  # "make me a website" outside a repo (gnoc_newproject, 2026-12-27)
     "find_file", "bg", "typecheck",  # 2026-11-19: find_file was never in the code set; bg / typecheck are new
     "run_tests", "lint", "git", "code_review", "sast", "decode", "delegate", "fan_out", "swarm", "second_opinion",
-    "claude_worker", "jobs", "web_search", "web_fetch", "osint", "http_request", "browser", "change_dir", "set_program",
+    "claude_worker", "jobs", "web_search", "web_fetch", "research", "game", "osint", "http_request", "browser", "change_dir", "set_program",
     "intake", "workspace",
     "goal", "tasks", "defend", "malware", "gnoc", "hunt_search",
     "plan", "team", "site_status",  # the senior-dev layer: plan panels and parallel specialists belong in repos

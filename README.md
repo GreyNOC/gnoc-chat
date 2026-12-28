@@ -170,7 +170,7 @@ the engine starts at `127.0.0.1:11439`, adopts the models Ollama already downloa
 second copy), and gnoc uses it from then on. Ollama keeps running for anything else that uses it. Say
 no and gnoc uses the Ollama as it is.
 
-**Memory.** A model stays loaded 10 minutes after the last message (`GNOC_KEEP_ALIVE` changes it), and
+**Memory.** Opening gnoc loads the lead model (`GNOC_PRELOAD=0` waits for the first message). A model stays loaded 10 minutes after the last message (`GNOC_KEEP_ALIVE` changes it), and
 closing your last `gnoc chat` unloads it at once, so the engine holds no model memory while gnoc is not in
 use. (Native Windows needs nothing here.) On WSL, Windows gets that memory back only when WSL hands it over: add this to
 `%UserProfile%\.wslconfig` and run `wsl --shutdown` once, and it is returned as soon as it is freed:
@@ -432,6 +432,23 @@ deletes one of yours. More in [docs/skills.md](docs/skills.md).
 
 **MCP servers.** After `gnoc mcp add`, each server's tools show up to the model as tools of their
 own. Type `/mcp refresh` after you change a server.
+
+### Making a game
+
+Ask for one: "make me a game about a frog crossing a river". gnoc makes a repo for it, starts from a small game that
+already works (`kit.js` holds the loop, controls, sound and screens; `game.js` is the game), and writes yours on top.
+It then plays it in a browser that can reach only your own machine, and fixes what it finds: errors, keys that do
+nothing, a run that cannot be restarted, a phone screen it does not fit. This needs Chrome, Edge or Chromium. Open
+`index.html` to play; "make it one file" gives you a single page to send to someone. Whether it is fun is for you to
+say, so tell it what felt wrong. A small model (8B) makes simple games; a larger one does noticeably better.
+
+### Maths and research
+
+- **Ask for a number** and gnoc works it out with its calculator: units, equations, statistics with p-values, algebra,
+  derivatives and integrals, matrices, whole numbers of any size, loans. It refuses what it cannot work out.
+- **Ask what is known about something** and it searches several places, opens the pages and answers from the passages it
+  read, with links. For studies it also asks OpenAlex, arXiv and Crossref, and says if a paper was retracted. Your
+  question goes to those services and to the search engine. Questions containing one of your saved keys are not sent.
 
 ### Helpers that work in parallel
 

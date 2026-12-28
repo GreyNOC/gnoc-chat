@@ -1397,7 +1397,8 @@ def t_web_fetch(ctx, url):
     except Exception:  # noqa: BLE001 - the scope check must never cost the fetch
         pass
     try:  # gnoc_web caps the request at 25s; this caps DNS + text extraction too
-        ok, text = _deadline(lambda: gnoc_web.fetch(url, _in_active_scope(ctx)), 60, f"web_fetch {url[:80]}")
+        ok, text = _deadline(lambda: gnoc_web.fetch(url, _in_active_scope(ctx), _barred_host(ctx)), 60,
+                             f"web_fetch {url[:80]}")
     except Exception as e:
         return _net_fail("web_fetch", e)
     if ok:
@@ -1418,6 +1419,58 @@ def t_web_fetch(ctx, url):
     if "timeout" in text.lower() or "timed out" in text.lower():
         text += " (25s request limit hit: retry once, or find the same text via web_search on another site)"
     return text
+
+
+def _barred_host(ctx):
+    """host -> True when the active program's NOSCOPE.txt lists it; None with no program."""
+    prog = getattr(ctx, "program", None)
+    if not prog:
+        return None
+    (
+        WS, os,
+    ) = bind(
+        "WS", "os",
+    )
+    from bbtools import lib_scope
+
+    def f(host):
+        try:
+            nos = lib_scope._scope_paths(prog, WS)[1]
+            return os.path.isfile(nos) and bool(lib_scope.host_in_scope(host, nos))
+        except Exception:  # noqa: BLE001 - as for the scope check: unreadable lists nothing
+            return False
+    return f
+
+
+def t_research(ctx, question, kind="both"):
+    """The `research` tool: gnoc_research does the searching and reading, this fences what came back."""
+    (
+        _deadline, _in_active_scope, _net_fail, gnoc_secrets, taint, web_bytes,
+    ) = bind(
+        "_deadline", "_in_active_scope", "_net_fail", "gnoc_secrets", "taint", "web_bytes",
+    )
+    import gnoc_research
+    question = " ".join(str(question or "").split())[:400]
+    if not question:
+        return "bad arguments: research needs question=<what to find out>"
+    if gnoc_secrets.find(question):
+        return "refused: the question carries a secret value, and it would be sent to a search engine"
+    kind = str(kind or "both").lower()
+    kind = kind if kind in ("web", "papers") else "both"
+    again = _web_again(ctx, "research", kind + " " + question.lower())
+    if again:
+        return again
+    try:
+        text, read = _deadline(lambda: gnoc_research.research(question, kind, _in_active_scope(ctx), _barred_host(ctx)),
+                               90, "research")
+    except Exception as e:  # noqa: BLE001
+        return _net_fail("research", e)
+    if not text:
+        return ("research found nothing it could read on that. Try once with different, plainer words; after that answer "
+                "from what you know and say that the lookup found nothing.")
+    taint(ctx, "web")
+    ctx.s["fetched_urls"] = ([u for u in ctx.s.get("fetched_urls") or [] if u not in read] + read)[-40:]
+    return web_bytes("research results", text, ctx) + "\n" + gnoc_research.HOW
 
 
 def t_web_search(ctx, query, n=8):
