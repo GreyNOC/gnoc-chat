@@ -171,7 +171,7 @@ second copy), and gnoc uses it from then on. Ollama keeps running for anything e
 no and gnoc uses the Ollama as it is.
 
 **Memory.** Opening gnoc loads the lead model (`GNOC_PRELOAD=0` waits for the first message). A model stays loaded 10 minutes after the last message (`GNOC_KEEP_ALIVE` changes it), and
-closing your last `gnoc chat` unloads it at once, so the engine holds no model memory while gnoc is not in
+closing your last `gnoc chat` frees it 10 minutes later (`/bot off` frees it now, `GNOC_CLOSE_LINGER=0` at every close), so the engine holds no model memory while gnoc is not in
 use. (Native Windows needs nothing here.) On WSL, Windows gets that memory back only when WSL hands it over: add this to
 `%UserProfile%\.wslconfig` and run `wsl --shutdown` once, and it is returned as soon as it is freed:
 

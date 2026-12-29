@@ -603,6 +603,9 @@ def handle_slash(agent, line, legacy):
         # BOUNDED red-team run: recon, inventory, hypotheses, attack, STOP, report - a document at
         # the end instead of a loop that is still running.
         mission_cmd(agent, rest)
+    elif cmd == "bot" and rest.strip().lower() in ("off", "on"):
+        from . import warm
+        say(warm.bot_cmd(rest.strip().lower()))
     elif cmd == "bot":
         say(t_bot(agent.ctx, rest.strip() or "summary"))
     elif cmd == "goal":

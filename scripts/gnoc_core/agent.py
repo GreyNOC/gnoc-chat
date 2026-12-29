@@ -363,6 +363,9 @@ def _spinning(fn, spin, label):
     return call
 
 
+DEFEND_TOOL_BUDGET = 4500   # tokens of tool schemas on a turn the defender answers, on this computer's own model
+
+
 class Agent:
     """One chat. Settings live in session.json and carry over; the conversation itself is per launch: every
     `gnoc chat` starts fresh and saves its history to sessions/<sid>.json, which /resume (or gnoc chat -c) loads."""
@@ -1663,6 +1666,11 @@ class Agent:
         # Fit them to THIS host's context. The fallback model has 16k total and the full registry is 18k
         # of schema on its own, so without this the request overflows before any history is added.
         budget = tool_budget(host, model)
+        if _defend_hinted and host == "local":
+            # The check that answers this is already named. "defend this machine" sent all 64 schemas (16k tokens) and
+            # the 35B, part of it in RAM, read them for 38 s before a sweep that takes 5 (GreyNOC 2026-12-29).
+            budget = min(budget, DEFEND_TOOL_BUDGET)
+            turn_core = tuple(turn_core) + ("malware",)
         _candidates = tools
         tools, dropped = fit_tools(tools, budget, user_text, self.ctx.s.get("_tool_sticky") or [],
                                    core=turn_core)

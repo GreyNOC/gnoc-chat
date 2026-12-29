@@ -4575,7 +4575,7 @@ class IdleMemory20261123(unittest.TestCase):
         from gnoc_core import llm
         with unittest.mock.patch.object(llm, "_other_chats_open", return_value=other_chat), \
                 unittest.mock.patch("gnoc_core.warm.others_open", return_value=False), \
-                unittest.mock.patch.dict(os.environ, {"GNOC_KEEP_ALIVE": env}), \
+                unittest.mock.patch.dict(os.environ, {"GNOC_KEEP_ALIVE": env, "GNOC_CLOSE_LINGER": "0"}), \
                 unittest.mock.patch.dict(llm_endpoints.HOSTS, {"local": "127.0.0.1:11434"}), \
                 unittest.mock.patch("urllib.request.urlopen", side_effect=self._fake_urlopen(sent, loaded)):
             return llm.release_local_models()
