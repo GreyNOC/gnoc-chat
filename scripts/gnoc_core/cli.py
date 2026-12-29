@@ -61,6 +61,8 @@ AGENT_HELP = """  just talk: ask questions, tell it to hunt a program, read a re
                            targets/<program>/HUNT-REPORT.md and carries coverage + what was NOT tested.
   /bot [summary|inbox|log|brain|leads]   what the background hunt bot is doing (it also shows up by itself
                            as BOT EVENTS in your next message)
+  /bot off | on            off: free the model's memory now (closing the last chat does it 10 minutes later);
+                           on: load it again. After closing: gnoc chat "/bot off"
   /offline [on|off]        nothing leaves this computer this run: no web, picture lookups, cloud models or update check
   /privacy [flow on|off]   what can leave this computer and each switch (local-only, web, image-lookup, updates, cloud)
                            (also gnoc chat --offline, GNOC_OFFLINE=1, or automatic without the claude CLI)

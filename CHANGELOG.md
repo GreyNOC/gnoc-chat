@@ -5,6 +5,11 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+- **A chat opened soon after the last one closed starts at once.** The model stays loaded for 10 minutes after the last
+  chat closes, then it is freed. `GNOC_CLOSE_LINGER=0` frees it when the chat closes, as before.
+- **`/bot off` frees the model's memory now**, and `/bot on` loads it again. With no chat open: `gnoc chat "/bot off"`.
+- **"defend this machine" starts its check sooner on a local model.** The turn carries the tools a check needs instead of
+  all of them, about a quarter of the text the model had to read first.
 - **`gnoc chat -s-p` says on its start screen that approvals are off.** They already were, for that launch only.
 - **Asking a scanner for its version or help no longer needs an approval** (`nmap --version`). 
 - **`gnoc chat -s-p` runs scanners without asking** when every target is written in the command and is in the active

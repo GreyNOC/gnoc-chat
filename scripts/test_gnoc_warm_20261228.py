@@ -27,7 +27,8 @@ class OpenAndClose(T.ApiCase):
                   mock.patch.dict(llm_endpoints.HOSTS, {"local": self.at}),
                   mock.patch.object(llm, "resolve", side_effect=lambda *a, **k: ("base", "local")),
                   mock.patch.object(llm, "_other_chats_open", return_value=False),
-                  mock.patch.dict(os.environ, {"GNOC_KEEP_ALIVE": "30m", "GNOC_PRELOAD": "1"})):
+                  mock.patch.dict(os.environ, {"GNOC_KEEP_ALIVE": "30m", "GNOC_PRELOAD": "1",
+                                               "GNOC_CLOSE_LINGER": "0"})):
             p.start()
             self.addCleanup(p.stop)
         self.addCleanup(warm._OPEN.__setitem__, 0, False)
@@ -51,6 +52,50 @@ class OpenAndClose(T.ApiCase):
         self.assertEqual(warm.closed(), 1)
         self.assertTrue(self.until(lambda: not self.loaded()))
         self.assertEqual(warm.closed(), 0)
+
+    def test_a_chat_opened_again_soon_finds_the_model_loaded(self):
+        with mock.patch.dict(os.environ):
+            del os.environ["GNOC_CLOSE_LINGER"]   # the default
+            warm.opened().join(20)
+            first = E.POOL.ps()[0]
+            self.assertEqual(warm.closed(), 1)
+            self.assertIs(E.POOL.ps()[0], first)
+            self.assertTrue(500 < first.expires - time.time() <= 600)   # and it does go, by itself
+            warm.opened().join(20)
+            self.assertIs(E.POOL.ps()[0], first)
+
+    def test_bot_off_frees_it_now_and_bot_on_loads_it_again(self):
+        from gnoc_core.commands import handle_slash
+        said, agent = [], mock.Mock(_slash_capturing=True)
+
+        def run(line):
+            with mock.patch.object(gnoc_agent, "say", side_effect=said.append):
+                handle_slash(agent, line, ())
+            return said[-1]
+        with mock.patch.dict(os.environ, {"GNOC_CLOSE_LINGER": "10m"}):
+            warm.opened().join(20)
+            self.assertIn("freed base.", run("/bot off"))
+            self.assertTrue(self.until(lambda: not self.loaded()))
+            self.assertIn("no model is loaded", run("/bot off"))
+            self.assertIn("loading the model", run("/bot on"))
+            self.assertTrue(self.until(self.loaded))
+            warm.closed()
+            self.assertTrue(self.loaded())            # lingering...
+            self.assertIn("freed base.", run("/bot off"))   # ...and a later `gnoc chat "/bot off"` ends that
+            self.assertTrue(self.until(lambda: not self.loaded()))
+            self.assertIn("when a chat opens", run("/bot on"))
+
+    def test_the_model_goes_when_the_linger_is_over(self):
+        with mock.patch.dict(os.environ, {"GNOC_CLOSE_LINGER": "1s"}):
+            warm.opened().join(20)
+            warm.closed()
+            time.sleep(1.2)
+            E.POOL.reap()
+            self.assertTrue(self.until(lambda: not self.loaded()))
+
+    def test_closed_while_loading_is_dropped_even_with_a_linger(self):
+        with mock.patch.dict(os.environ, {"GNOC_CLOSE_LINGER": "10m"}):
+            self.test_closed_while_it_is_still_loading_does_not_leave_it_loaded()
 
     def _slow(self):
         gate, inside, real = threading.Event(), threading.Event(), E.Pool._load

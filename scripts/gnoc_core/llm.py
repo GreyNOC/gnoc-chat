@@ -636,7 +636,7 @@ def _keep_alive_forever():
     return hit and total < 0
 
 
-def _loaded_local_models():
+def _loaded_local_models(loading=True):
     """The model names THIS computer's server reports as loaded; [] when it cannot be asked.
 
     Reading /api/ps is what makes the close-time unload independent of role names: a model a chat
@@ -655,7 +655,7 @@ def _loaded_local_models():
         # "loading": gnoc's engine names a model still being loaded. Closed during the load that opening gnoc starts,
         # the model would finish loading after the chat was gone and stay (2026-12-28)
         return [str(m.get("name") or m.get("model") or "") for m in (payload.get("models") or [])
-                if isinstance(m, dict)] + [str(n) for n in payload.get("loading") or []]
+                if isinstance(m, dict)] + [str(n) for n in (payload.get("loading") or []) if loading]
     except Exception:  # noqa: BLE001 - no /api/ps on an older server: ask the configured roles
         names = []
         for role in ("lead", "worker"):
@@ -668,8 +668,19 @@ def _loaded_local_models():
         return names
 
 
+def close_linger():
+    """Seconds a loaded model stays after the last chat closes (GNOC_CLOSE_LINGER, default 10m; 0 frees it at once).
+    The user 2026-12-29: freed at once, the 35B was loaded again by every new chat, about 14 seconds each time."""
+    raw = (os.environ.get("GNOC_CLOSE_LINGER") or "10m").strip().lower()
+    if raw in ("off", "no", "false"):
+        return 0
+    import gnoc_engine
+    return max(0, gnoc_engine.keep_alive_secs(raw, 600))
+
+
 def release_local_models():
-    """When the last interactive chat closes, unload every model THIS computer's model server holds, so the
+    """When the last interactive chat closes, unload (after close_linger(); at once if it is still loading) every
+    model THIS computer's model server holds, so the
     memory is free while gnoc is not in use (the user 2026-11-23: "the gnoc engine seems to use up the ram
     even when the bot isnt running"). Not when another gnoc chat is open. A finite GNOC_KEEP_ALIVE is not a
     reason to skip: it is how long a model stays warm BETWEEN messages, not a promise to pin it after the
@@ -678,21 +689,27 @@ def release_local_models():
     from . import warm
     if _keep_alive_forever() or warm.others_open() or _other_chats_open():
         return 0
+    linger = close_linger()
+    ready = set(_loaded_local_models(loading=False)) if linger else set()
+    return sum(set_keep_alive(name, linger if name in ready else 0)
+               for name in dict.fromkeys(n for n in _loaded_local_models() if n))
+
+
+def set_keep_alive(name, secs):
+    """Tell this computer's model server how long to keep a loaded model from now; 0 frees it. -> True when it did."""
     import json
     import urllib.request
-    ep = __import__("llm_endpoints")
-    host = ep.HOSTS.get("local")
-    done = 0
-    for name in dict.fromkeys(n for n in _loaded_local_models() if n):
-        try:
-            req = urllib.request.Request(f"http://{host}/api/generate",
-                                         json.dumps({"model": name, "keep_alive": 0}).encode(),
-                                         {"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=5):
-                done += 1
-        except Exception:  # noqa: BLE001 - not loaded, server gone: nothing to free
-            continue
-    return done
+    host = __import__("llm_endpoints").HOSTS.get("local")
+    body = {"model": name, "keep_alive": secs}
+    if secs:   # with the window it was loaded with: another num_ctx would load it again
+        body["options"] = {"num_ctx": bind("ctx_for")[0]("local", name)}
+    try:
+        req = urllib.request.Request(f"http://{host}/api/generate", json.dumps(body).encode(),
+                                     {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5):
+            return True
+    except Exception:  # noqa: BLE001 - not loaded, server gone: nothing to free
+        return False
 
 
 def is_broken(model, host):

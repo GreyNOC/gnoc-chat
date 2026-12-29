@@ -1479,7 +1479,7 @@ _GNOC_HOWTO = (
     (re.compile(r"(?=.*\b(?:ram|memory|vmmem)\b)(?=.*\b(?:idle|not\s+(?:chatting|using|running)|closed?|free|"
                 r"release|use[sd]?\s+up|holds?|still)\b)", re.I | re.S),
      "opening gnoc loads the lead model (GNOC_PRELOAD=0 waits for the first message), an idle model stays loaded 10 minutes after the last message (GNOC_KEEP_ALIVE changes it), and closing the "
-     "last gnoc chat unloads it at once (the engine stops its llama-server). On WSL, Windows gets the memory back "
+     "last gnoc chat frees it 10 minutes later (/bot off frees it now; GNOC_CLOSE_LINGER=0 frees it at every close). On WSL, Windows gets the memory back "
      "only when WSL hands it over: `[experimental]` `autoMemoryReclaim=dropcache` in %UserProfile%\\.wslconfig, "
      "then `wsl --shutdown` once. `gnoc engine unload <model>` frees one now."),
     (re.compile(r"(?=.*\b(?:gpu|graphics|nvidia|rtx|cuda)\b)(?=.*(?:\b0\s*%|\bzero\b|not\s+used|isn'?t\s+used|idle|"

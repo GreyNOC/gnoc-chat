@@ -119,6 +119,25 @@ def load_lead():
     return t
 
 
+def bot_cmd(word):
+    """`/bot off`: free the models on this computer now, not close_linger() after the last chat closes. An answer being
+    written, here or in another chat, is finished first. `/bot on`: load the lead again. -> the line to show."""
+    from . import llm
+    if word == "on":
+        if not _OPEN[0]:
+            return "  the model loads when a chat opens: gnoc chat"
+        return ("  loading the model in the background" if load_lead() else
+                "  loading at start is turned off (GNOC_PRELOAD=0): the next message loads the model")
+    names = [n for n in dict.fromkeys(llm._loaded_local_models()) if n]
+    if not names:
+        return "  no model is loaded on this computer"
+    freed = [n for n in names if llm.set_keep_alive(n, 0)]
+    left = [n for n in names if n not in freed]
+    shown = ", ".join(n.removesuffix(":latest") for n in freed)
+    return "\n".join(([f"  freed {shown}. The next message loads it again, or /bot on does it now"] if freed else [])
+                     + ([f"  could not free {', '.join(left)}: the model server did not answer"] if left else []))
+
+
 def opened(ready=True):
     """The app was opened: register this window and, when a model is set up, start loading it."""
     _OPEN[0] = True
