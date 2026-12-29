@@ -134,7 +134,8 @@ def bot_cmd(word):
     freed = [n for n in names if llm.set_keep_alive(n, 0)]
     left = [n for n in names if n not in freed]
     shown = ", ".join(n.removesuffix(":latest") for n in freed)
-    return "\n".join(([f"  freed {shown}. The next message loads it again, or /bot on does it now"] if freed else [])
+    return "\n".join(([f"  freeing {shown}: the memory is back within a minute. The next message loads it again, or /bot on "
+                       "does it now"] if freed else [])
                      + ([f"  could not free {', '.join(left)}: the model server did not answer"] if left else []))
 
 

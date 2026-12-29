@@ -74,14 +74,14 @@ class OpenAndClose(T.ApiCase):
             return said[-1]
         with mock.patch.dict(os.environ, {"GNOC_CLOSE_LINGER": "10m"}):
             warm.opened().join(20)
-            self.assertIn("freed base.", run("/bot off"))
+            self.assertIn("freeing base:", run("/bot off"))
             self.assertTrue(self.until(lambda: not self.loaded()))
             self.assertIn("no model is loaded", run("/bot off"))
             self.assertIn("loading the model", run("/bot on"))
             self.assertTrue(self.until(self.loaded))
             warm.closed()
             self.assertTrue(self.loaded())            # lingering...
-            self.assertIn("freed base.", run("/bot off"))   # ...and a later `gnoc chat "/bot off"` ends that
+            self.assertIn("freeing base:", run("/bot off"))   # ...and a later `gnoc chat "/bot off"` ends that
             self.assertTrue(self.until(lambda: not self.loaded()))
             self.assertIn("when a chat opens", run("/bot on"))
 

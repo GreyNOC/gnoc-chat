@@ -1666,13 +1666,15 @@ class Agent:
         # Fit them to THIS host's context. The fallback model has 16k total and the full registry is 18k
         # of schema on its own, so without this the request overflows before any history is added.
         budget = tool_budget(host, model)
-        if _defend_hinted and host == "local":
-            # The check that answers this is already named. "defend this machine" sent all 64 schemas (16k tokens) and
+        sticky = self.ctx.s.get("_tool_sticky") or []
+        if host == "local" and (_defend_hinted or (not is_directive and gnoc_modes.detect(own_text) == "defender")):
+            # The defender answers this with a dozen tools. "defend this machine" sent all 64 schemas (16k tokens) and
             # the 35B, part of it in RAM, read them for 38 s before a sweep that takes 5 (GreyNOC 2026-12-29).
             budget = min(budget, DEFEND_TOOL_BUDGET)
             turn_core = tuple(turn_core) + ("malware",)
+            sticky = []   # tools used earlier are never trimmed, so they alone went past the budget
         _candidates = tools
-        tools, dropped = fit_tools(tools, budget, user_text, self.ctx.s.get("_tool_sticky") or [],
+        tools, dropped = fit_tools(tools, budget, user_text, sticky,
                                    core=turn_core)
         with contextlib.suppress(Exception):
             # ON THE CPU: the same tool list in the same order every turn, so the server's prompt cache holds, and
