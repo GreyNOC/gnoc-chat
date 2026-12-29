@@ -1874,6 +1874,7 @@ class RealTurnsRunEndToEnd(Root):
         self.assertTrue(any(m.get("tool_calls") for m in hist if m.get("role") == "assistant"), hist)
         self.assertTrue(any(m.get("role") == "tool" and "notes.txt" in str(m.get("content")) for m in hist), hist)
 
+    @unittest.skipIf(os.name == "nt", "native Windows has no defender mode yet (gnoc_modes.detect)")
     def test_a_defend_turn_on_a_local_model_carries_a_short_tool_list(self):
         """2026-12-29: "defend this machine" sent every schema, 15k tokens the 35B read for 30 s before the sweep."""
         from gnoc_core import agent as A
