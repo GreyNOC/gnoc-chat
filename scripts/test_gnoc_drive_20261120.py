@@ -1874,6 +1874,28 @@ class RealTurnsRunEndToEnd(Root):
         self.assertTrue(any(m.get("tool_calls") for m in hist if m.get("role") == "assistant"), hist)
         self.assertTrue(any(m.get("role") == "tool" and "notes.txt" in str(m.get("content")) for m in hist), hist)
 
+    @unittest.skipIf(os.name == "nt", "native Windows has no defender mode yet (gnoc_modes.detect)")
+    def test_a_defend_turn_on_a_local_model_carries_a_short_tool_list(self):
+        """2026-12-29: "defend this machine" sent every schema, 15k tokens the 35B read for 30 s before the sweep."""
+        from gnoc_core import agent as A
+        from gnoc_core import compact
+        sent = []
+
+        def llm(model, host, msgs, tools=None, *a, **k):
+            sent.append(tools or [])
+            return {"role": "assistant", "content": "DONE"}
+        G.llm_chat = llm
+        for words in ("defend this machine", "defend this computer"):
+            del sent[:]
+            a = G.Agent(interactive=False)
+            a.s["self_review"] = a.s["learn"] = False
+            a.s["_typed"] = words
+            a.ctx.s["_tool_sticky"] = ["http_request", "git", "calc", "code_review", "browser", "apply_patch", "gnoc"]
+            a.turn(words)
+            names = {t["function"]["name"] for t in sent[0]}
+            self.assertLessEqual({"defend", "bash", "malware", "read_file"}, names, words)
+            self.assertLess(compact._tool_tokens(sent[0]), A.DEFEND_TOOL_BUDGET + 1000, words)
+
     def test_offering_to_start_the_asked_work_is_not_a_question(self):
         """gnoc code long-horizon drive 2026-12-12: "finish them and run the tests" was answered with a list of fixes
         ending "Let me know when you're ready to address these!", and the plan push stood down for it."""
