@@ -5,6 +5,22 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+- **A question that needs many files no longer ends in the same files being read over and over.** On a small window
+  the older reads of a turn were cut to their first lines, so the model read them again, which cut the next ones.
+  A shortened read now keeps the file's outline with line numbers. A turn whose steps show nothing new is told to
+  move on after three such steps, and answers from what it has after six, also with `/effort steps 0`.
+- **A page you name is opened.** "analyze chat.example.com/docs" keeps `web_fetch` on a small window and says to open
+  the page first, and "the signup process" no longer runs a check of this computer's processes.
+- **Several agents share one loaded model at once.** The engine starts llama-server with 4 parallel slots on a
+  unified KV cache (`-np 4 -kvu`, `gnoc engine parallel [auto | N]`, `GNOC_ENGINE_PARALLEL`): the slots share the
+  model's window, so one request still gets all of it, and concurrent requests (delegate, swarm) decode together
+  instead of queueing. Measured on an 8 GB RX 7700S: four concurrent requests on an 8B went from 25 to 51
+  tokens/s in all (a single request unchanged); on a 35B from 18 to 25. `gnoc engine parallel 1` turns it off.
+- **A long turn no longer has its reply cut off at the output limit.** The reasoning budget is clamped to the
+  room the prompt leaves (the code toolset is ~14k tokens of a 32k window), compaction holds a share of the
+  window back for the reply, and after a cut the turn folds its own older steps so the retry has room. A cut is
+  no longer counted as a refusal, so `edit_file` and `write_file` are not switched off; and a test run or a
+  `code_review` after an edit is no longer refused as a repeated call.
 - **Windows fixes.** A running chat was taken for a closed one, so hunts were refused. Hosts in scope were refused
   too, because the scope check could not find the workspace. A save that met another chat reading the file was lost,
   and the model list could be emptied. A hook that blocks `migrations/*` did not match on Windows. A line from a

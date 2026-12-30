@@ -2696,6 +2696,14 @@ _IDENTITY_QUESTION = re.compile(
     r"|\breddit\s+(?:archive|deleted|removed)\b", re.I | re.S)
 
 
+# "process" as in a way of doing something: with a web address in the message, or named after one
+_PROCEDURE = re.compile(r"(?i)https?://|\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|ai|app|co|gov|edu)\b|"
+                        r"\b(?:sign[- ]?up|log[- ]?in|onboarding|release|build|review|checkout|payment|set[- ]?up|"
+                        r"registration|deploy(?:ment)?|hiring|approval|sales|billing)\s+process\b")
+_OS_PROCESS = re.compile(r"(?i)\bprocesses\b|\b(?:what|which|any|this|kill|a)\s+process\b|\brunning\b|\bpids?\b|"
+                         r"\bcpu\b|\bminers?\b|\bmalware\b|\breverse shell\b|\b(?:this|my)\s+(?:machine|computer|pc|laptop)\b")
+
+
 def defend_action_for(text):
     """The defend action that reads what this question asks about, or None (not about this machine's state, or
     a question about how the defender works)."""
@@ -2729,6 +2737,8 @@ def defend_action_for(text):
             if act == "processes" and re.match(r"(?i)\s*is\s+(?:the\s+)?[\w.-]+(?:\s+(?:service|daemon|server))?"
                                                r"\s+(?:running|active|up|installed|enabled)\b", t):
                 return None     # one named program: `systemctl is-active` / `pgrep -a`, see local_howto
+            if act == "processes" and _PROCEDURE.search(t) and not _OS_PROCESS.search(t):
+                return None     # "analyze the process <address>": a procedure, not a program (2026-12-30)
             return act
     return None
 

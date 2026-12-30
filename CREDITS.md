@@ -83,6 +83,13 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
   fixing overwritten nudges and counts that leaked into later chats. See `docs/plans/hunt-watch.md`.
 - First reply (`perf/first-reply`, 2026-12-29): the lead is loaded by the engine at start and stays loaded, its GPU
   split is remembered, and a greeting shows from its first word. See `docs/plans/first-reply.md`.
+- Output-limit cut recovery (`main`, 2026-12-30): from the 2026-12-30 research drive. The thinking budget is
+  clamped to the room the prompt leaves, compaction reserves reply room, a reply cut at the output limit folds
+  the turn's older steps so the retry has room and is no longer counted as a refusal, and a re-test or
+  `code_review` after an edit is not a repeat. See `docs/plans/output-limit-cut-recovery.md`.
+- Engine parallel slots (`main`, 2026-12-30): one loaded model answers four requests at once on a unified KV cache
+  (`gnoc engine parallel`, `GNOC_ENGINE_PARALLEL`; 4 concurrent requests went from 25 to 51 tokens/s on an 8B and
+  from 18 to 25 on a 35B, a single request unchanged). See `docs/plans/engine-parallel-slots.md`.
 - Long-horizon drive fixes (`main`, 2026-12-12): found driving an 8-part build through gnoc code. A build request is no
   longer read as a question, runaway reasoning is cut short, test results nobody ran are sent back, a duplicate
   definition is refused, no "fix it" once the tools are off, "let me know when ready" no longer ends the work, a

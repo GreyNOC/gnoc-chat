@@ -1339,6 +1339,13 @@ class Agent:
                                  "(action=wlan / gateway / discover / devices) is "
                                  "The user's call and asks them first: say what it would add and let them decide."
                                  if _act == "network" else "") + "]")
+        if not is_directive and not _defend_hinted and "web_fetch" in __import__("gnoc_agent").TOOLS:
+            from . import fit as _fitu
+            _page = _fitu.page_to_read(own_text)
+            if _page:
+                # "analyze the process chat.example.com/osint" read 14 local files 47 times and never opened the page
+                user_text += (f"\n\n[gnoc: this message is about the page {_page}. Open it with web_fetch first and "
+                              "answer from what it says; look at local files only for what the page does not show.]")
         self._turn_rule = None
         self._quoted_untrusted = False
         self._after_quote = False
@@ -1844,6 +1851,21 @@ class Agent:
                     # (training runs 2026-10-22: 24-25 calls on "what is the next probe on gatewayco")
                     msgs.append({"role": "user", "content": "3 tool steps left in this turn: make only the call "
                                  "that settles the answer, then answer."})
+                if state.pop("fold_after_cut", False) and len(msgs) - 6 > turn_start:
+                    # The previous reply hit the output limit while writing a call: the window had no room
+                    # left for it, because compaction never folds THIS turn (keep_from). Fold the older
+                    # steps of this turn into the notes (the newest six messages stay whole, so the model
+                    # still reads what it just got) and let the retry finish the call instead of being cut
+                    # again and again until the tool is switched off (drive 2026-12-30).
+                    _anchor = msgs[turn_start] if 0 <= turn_start < len(msgs) else None
+                    _n0, _keep = len(msgs), len(msgs) - 6
+                    _compact(msgs, ctx_for(host, model), keep_from=_keep,
+                             overhead=_tool_tokens(tools), **compact_fast)
+                    if len(msgs) != _n0:
+                        _at = next((i for i, x in enumerate(msgs) if x is _anchor), None)
+                        turn_start = _at if _at is not None else min(max(0, _keep + len(msgs) - _n0), len(msgs))
+                        say(dim("  ⎿  ") + orange("✻ ") + dim(
+                            "folded the earlier steps of this turn into the notes so the next reply has room"))
                 turn_start += _compact(msgs, ctx_for(host, model), keep_from=turn_start,   # never folds THIS turn
                                        overhead=_tool_tokens(tools), **compact_fast)
                 state["streaming"], state["md"], state["carry"], state["in_think"] = False, None, "", False
@@ -2016,6 +2038,7 @@ class Agent:
                     # dispatcher refuses, so nothing half-written reaches the disk and the model is told why.
                     _fn = m["tool_calls"][-1].setdefault("function", {})
                     _fn["arguments"] = {"_cut_at_output_limit": str(_fn.get("name") or "the call")}
+                    state["fold_after_cut"] = True   # give the retry room (see the top of the step loop)
                     say(dim("  ⎿  ") + orange("✻ ") + dim("its last call was cut off at the output limit; not run"))
                 _long = m.pop("_think_long", None)
                 if m.pop("_think_loop", None):
@@ -2212,9 +2235,28 @@ class Agent:
                         say(dim("  ⎿  ") + orange("✻ ") + dim("it needs this machine's tools for that; giving them back"))
                         msgs.append({"role": "user", "content": "You now have your tools for files, commands and this "
                                      "machine. Make that call again, then answer from its output."})
-                    _dead = sum(1 for hm in msgs[turn_start:] if hm.get("role") == "tool" and __import__("re").match(
-                        r"\s*(?:refused|not run|bad arguments|no such (?:file|directory|path)|unknown or unavailable)",
-                        str(hm.get("content") or "")))
+                    from . import reread as _reread
+                    _loop = "" if state.get("futile_pushed") else _reread.note_step(
+                        self.ctx.s, [((c.get("function") or {}).get("name"), _args(c)) for c in m["tool_calls"]],
+                        [hm.get("content") for hm in msgs[before:] if hm.get("role") == "tool"])
+                    if _loop == "nudge":
+                        say(dim("  ⎿  ") + orange("✻ ") + dim("the last steps read nothing new; telling it to move on"))
+                        msgs.append({"role": "user", "content": _reread.NUDGE})
+                    elif _loop == "stop":
+                        # 47 reads of the same 14 files and no answer (Windows drive 2026-12-30, gnoc_core/reread.py):
+                        # with /effort steps 0 neither the step limit nor the volume cap was there to end it
+                        state["futile_pushed"] = True
+                        say(dim("  ⎿  ") + orange("✻ ") + dim("it keeps reading the same things; telling it to answer "
+                                                              "from what it has"))
+                        _off = self.ctx.s.setdefault("_turn_off", [])
+                        _off.extend(n for n in ((_t.get("function") or {}).get("name") for _t in tools)
+                                    if n and n not in _off)
+                        msgs.append({"role": "user", "content": _reread.STOP})
+                    _dead = sum(1 for hm in msgs[turn_start:] if hm.get("role") == "tool"
+                                and "your reply reached the output limit" not in str(hm.get("content") or "")
+                                and __import__("re").match(
+                                    r"\s*(?:refused|not run|bad arguments|no such (?:file|directory|path)|"
+                                    r"unknown or unavailable)", str(hm.get("content") or "")))
                     # ... or three EXACT repeats refused: the desktop session asked to move a file that was never made
                     # and ran ls / list_dir / find_symbol / defend processes / change_dir four times EACH (2026-11-23)
                     _reps = sum(1 for hm in msgs[turn_start:] if hm.get("role") == "tool" and "you already made this "
@@ -3125,8 +3167,9 @@ class Agent:
                                  "what you did find, what could not be done, and the exact command or call that is "
                                  "waiting for my approval."})
                     continue
-                _refused_now = sum(1 for hm in msgs[turn_start:] if hm.get("role") == "tool" and _re.match(
-                    r"\s*(?:refused|not run)\b", str(hm.get("content") or "")))
+                _refused_now = sum(1 for hm in msgs[turn_start:] if hm.get("role") == "tool"
+                                   and "your reply reached the output limit" not in str(hm.get("content") or "")
+                                   and _re.match(r"\s*(?:refused|not run)\b", str(hm.get("content") or "")))
                 if promise and _refused_now >= 3 and not state.get("futile_answer_pushed"):
                     # "someone is brute forcing ssh": `sudo awk ... /var/log/auth.log` was refused four times (sudo needs
                     # a password; then the repeat breaker), and the promise push sent it back twice to "check the
