@@ -166,6 +166,7 @@ class DesktopOpen(_RepoCase):
     def _posix(self):
         return mock.patch.object(D.os, "name", "posix"), mock.patch.object(D.sys, "platform", "linux")
 
+    @unittest.skipIf(os.name == "nt", "Windows opens with os.startfile, not xdg-open and Popen")
     def test_open_path_uses_argv_and_never_a_shell(self):
         path = self.put("report.txt", "x\n")
         with mock.patch.object(D.os, "name", "posix"), mock.patch.object(D.sys, "platform", "linux"), \
@@ -181,6 +182,7 @@ class DesktopOpen(_RepoCase):
         self.assertEqual(argv[-1], os.path.realpath(path))
         self.assertNotIn("shell", popen.call_args.kwargs)
 
+    @unittest.skipIf(os.name == "nt", "Windows opens with os.startfile, not xdg-open and Popen")
     def test_open_app_is_a_program_name_not_a_command_line(self):
         for bad in ("firefox --new-window", "firefox;rm", "../firefox", "fire fox"):
             self.assertEqual(D.open_target("local", app=bad),

@@ -295,6 +295,7 @@ class WhatFitsThisComputer(unittest.TestCase):
         self.assertEqual([E.fit_word(x, b) for x in (7e9, 15e9, 30e9)],
                          ["fits", "runs partly on the CPU (slower)", "too big for the 6 GB GPU"])
 
+    @unittest.skipIf(os.name == "nt", "os.sysconf is POSIX")
     def test_memory_that_cannot_be_read_limits_nothing(self):
         with mock.patch.object(E, "gpu", return_value=("", 0)), mock.patch("os.sysconf", side_effect=ValueError):
             self.assertEqual(E.fit_budget(), (float("inf"), float("inf"), ""))
@@ -1141,6 +1142,7 @@ class NvidiaRunsOnCuda(unittest.TestCase):
         self.E.HOME = self.saved
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    @unittest.skipIf(os.name == "nt", "it plays a Linux machine, and Windows paths do not")
     def test_an_nvidia_card_on_linux_gets_the_cuda_build_and_its_runtime(self):
         E = self.E
         with unittest.mock.patch.object(E, "gpu", return_value=("nvidia", 16 << 30)), \
@@ -1263,7 +1265,8 @@ class SharedWithAnotherComputer(unittest.TestCase):
             conf = E.share(True, 11471)
             self.assertEqual(conf["addr"], "0.0.0.0:11471")
             self.assertGreaterEqual(len(conf["key"]), 24)
-            self.assertEqual(os.stat(os.path.join(self.tmp, "share.json")).st_mode & 0o777, 0o600)
+            if os.name != "nt":   # Windows has no owner-only mode bits
+                self.assertEqual(os.stat(os.path.join(self.tmp, "share.json")).st_mode & 0o777, 0o600)
             self.assertEqual(E.addr(), ("0.0.0.0", 11471))
             self.assertEqual(E.engine_key(), conf["key"])
             self.assertEqual(E.share(True)["key"], conf["key"], "a second share on keeps the paired key")

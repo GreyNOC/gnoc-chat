@@ -11,6 +11,8 @@ import os
 import subprocess
 import unittest
 
+import gnoc_compat
+
 WS = (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HOOK = os.path.join(WS, ".claude/hooks/scope-gate.sh")
 
@@ -62,7 +64,7 @@ def run(cmd):
     payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": "scope-gate-test",
                "cwd": WS}
     env = {k: v for k, v in os.environ.items() if k != "HUNT_TARGET"}
-    p = subprocess.run(["bash", HOOK], input=json.dumps(payload), capture_output=True, text=True, env=env, cwd=WS)
+    p = subprocess.run([gnoc_compat.BASH, HOOK], input=json.dumps(payload), capture_output=True, text=True, env=env, cwd=WS)
     return p.returncode, (p.stderr or p.stdout).strip()[:160]
 
 

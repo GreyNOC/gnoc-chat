@@ -8,6 +8,12 @@ import time
 
 import tempfile
 
+if os.name == "nt":
+    import pytest
+    # it ends chats with SIGTERM and SIGINT, which Windows does not deliver; the live/dead check these gates rest
+    # on is tested there by test_gnoc_compat_windows.py
+    pytest.skip("POSIX signals", allow_module_level=True)
+
 WS = (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(WS, "scripts"))
 # Its OWN sessions folder. These checks start by emptying the folder and then assert that no chat is open: run

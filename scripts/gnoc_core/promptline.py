@@ -137,10 +137,10 @@ def _mention_paths(word):
         bases.append(WS)
     for b in bases:
         for c in sorted(glob.glob(os.path.join(b, word) + "*")):
-            out.append(os.path.relpath(c, root()) + ("/" if os.path.isdir(c) else ""))
+            out.append(os.path.relpath(c, root()).replace(os.sep, "/") + ("/" if os.path.isdir(c) else ""))
             if os.path.isdir(c):   # one level of look-ahead: 'src' completes src/app.py, not just src/
                 for child in sorted(glob.glob(os.path.join(c, "*")))[:20]:
-                    out.append(os.path.relpath(child, root()) + ("/" if os.path.isdir(child) else ""))
+                    out.append(os.path.relpath(child, root()).replace(os.sep, "/") + ("/" if os.path.isdir(child) else ""))
     return list(dict.fromkeys(out))[:50]
 
 
@@ -192,7 +192,8 @@ def export_transcript(agent, path=None):
         "WS", "_now", "_title_of", "contextlib", "json", "os", "re", "root",
     )
     if path:
-        if not re.fullmatch(r"[\w./~-]+", path):
+        # a Windows path also has a drive letter and backslashes; the folder check below still bounds it
+        if not re.fullmatch(r"(?:[A-Za-z]:)?[\w./\\~-]+" if os.name == "nt" else r"[\w./~-]+", path):
             return None, "usage: /export [name.md]  (letters, digits, / . _ - ~ only)"
         if not path.endswith(".md"):
             path += ".md"

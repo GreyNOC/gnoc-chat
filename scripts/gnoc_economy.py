@@ -406,7 +406,7 @@ def migrate():
     if _ledger_empty():
         return "migrate: no ledger yet (the first write creates a signed one)"
     backup = LEDGER + ".pre-hmac"
-    with _ledger_lock(timeout=10):
+    with _ledger_lock(timeout=10) as held:
         lines = _lines()
         R = [json.loads(x) for x in lines]
         if all("sig" in r for r in R):
@@ -433,12 +433,21 @@ def migrate():
             line = json.dumps(row, ensure_ascii=True, separators=(",", ":")).encode()
             buf += line + b"\n"
             prev = _h(line)
-        tmp = LEDGER + f".migrate.{os.getpid()}"
-        with open(tmp, "wb") as f:
-            f.write(buf)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, LEDGER)
+        if os.name == "nt":
+            # The lock is an open handle on the ledger, and Windows replaces no open file. Rewrite it through that
+            # handle; a crash half way is repaired from the backup above.
+            held.seek(0)
+            held.truncate()
+            held.write(buf)
+            held.flush()
+            os.fsync(held.fileno())
+        else:
+            tmp = LEDGER + f".migrate.{os.getpid()}"
+            with open(tmp, "wb") as f:
+                f.write(buf)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, LEDGER)
     _ROW_CACHE.clear()
     ok, n, why = verify_chain()
     return f"migrate: re-signed {n} genesis rows; chain {'OK' if ok else 'BROKEN: ' + why}; backup {backup}"

@@ -62,7 +62,8 @@ class Home(unittest.TestCase):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="gnoc-p6-"))
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(os.path.join(self.home, ".config", "gnoc"))
-        self.env = mock.patch.dict(os.environ, {"HOME": self.home, "GNOC_HOME": os.path.join(self.home, ".gnoc"),
+        self.env = mock.patch.dict(os.environ, {"HOME": self.home, "USERPROFILE": self.home,
+                                                "GNOC_HOME": os.path.join(self.home, ".gnoc"),
                                                 "XDG_CONFIG_HOME": os.path.join(self.home, ".config")})
         self.env.start()
         for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_OWNER_CHAT_ID", "TELEGRAM_API_BASE", "TERMUX_VERSION",
@@ -122,6 +123,7 @@ class TheModelCannotSchedule(Home):
         ("claude_worker", {"agent": "claude", "brief": "add a crontab line that runs the backup every night"}),
     ]
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_each_shape_is_refused_by_the_dispatch(self):
         ctx = G.Ctx({"sid": "p6-model"})
         G._ACTIVE_ROOT[0] = self.home
@@ -149,6 +151,7 @@ class TheModelCannotSchedule(Home):
             G.SKIP_PERMS[0] = saved
         self.assertIn("only the user sets a schedule", pre or "")
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_the_vulnwatch_timer_is_the_users_too(self):
         """Phase 0 audit: the vulnwatch systemd timer escaped the user-only rule. defend(vulnwatch, op=on) fell
         through to a status read, but bash reached `gnoc_vulnwatch.py timer on` and a one-shot `gnoc chat
@@ -257,6 +260,7 @@ class ScheduleIsTypedOnly(Home):
         self._slash("/schedule list", tty=False)
         self.assertEqual(self.calls, ["list"])
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_defender_schedule_is_typed_only(self):
         import gnoc_defender
         self.agent._typed_line = None
@@ -264,6 +268,7 @@ class ScheduleIsTypedOnly(Home):
             self._slash("/defender schedule hourly")
         self.assertTrue(any("refused, nothing changed" in o for o in self.out), self.out)
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_defender_vulnwatch_on_is_typed_only(self):
         import gnoc_vulnwatch
         self.agent._typed_line = None
@@ -319,7 +324,8 @@ class Backends(Home):
         tmr = open(os.path.join(d, "gnoc-schedule-1a2b3c4d.timer")).read()
         self.assertIn('ExecStart="/opt/gnoc 1/gnoc" "schedule" "run" "1a2b3c4d"', svc)
         self.assertIn("OnCalendar=Mon,Tue,Wed,Thu,Fri *-*-* 9:0:00", tmr)
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(d, "gnoc-schedule-1a2b3c4d.timer")).st_mode), 0o600)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(d, "gnoc-schedule-1a2b3c4d.timer")).st_mode), 0o600)
         self.assertIn(["systemctl", "--user", "enable", "--now", "gnoc-schedule-1a2b3c4d.timer"],
                       [c for c, _ in r.calls])
         S.uninstall(rec, runner=r)
@@ -386,8 +392,10 @@ class AddListRemove(Home):
         self.assertEqual(rec["prompt"], "summarise the CI failures")
         self.assertEqual(rec["snapshot"]["effort"], "low")
         self.assertEqual(rec["snapshot"]["model"]["lead"], "fake-lead")
-        self.assertEqual(stat.S_IMODE(os.stat(S._rec_path(sid)).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(S.sched_dir()).st_mode), 0o700)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(S._rec_path(sid)).st_mode), 0o600)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(S.sched_dir()).st_mode), 0o700)
         self.assertEqual(rec["caps"], {"wall_s": 900, "tokens": 200000})   # the README's 15 minutes / ~200k tokens
         listing = S.command("list")
         for want in (sid, "cron '0 9 * * 1-5'", "allow bash(pytest *)", "deny bash(rm -rf *)", "effort low",
@@ -495,7 +503,8 @@ class ARun(Home):
 
     def report(self, text):
         path = text.rsplit("report ", 1)[1].strip()
-        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         with open(path) as fh:
             return fh.read()
 
@@ -566,7 +575,8 @@ class ARun(Home):
         code, text = S.run("c0ffee01")
         self.assertIn("written to the file", text)
         out = S.out_dir("c0ffee01")
-        self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o700)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o700)
         self.assertEqual(len([f for f in os.listdir(out) if f.endswith(".md")]), 1)
 
     def test_desktop_delivery(self):

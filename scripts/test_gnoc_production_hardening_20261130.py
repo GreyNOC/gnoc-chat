@@ -54,7 +54,8 @@ class WriteNeverEmptiesTheFile(unittest.TestCase):
                 fs._write_exact(self.target, "print('new')\n")
         with open(self.target, newline="") as f:
             self.assertEqual(f.read(), self.text)          # not 0 bytes, not half-written
-        self.assertEqual(stat.S_IMODE(os.stat(self.target).st_mode), 0o750)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(self.target).st_mode), 0o750)
         self.assertTrue(self._no_temp_file())
 
     def test_a_read_only_directory_still_uses_the_in_place_fallback(self):
@@ -89,14 +90,16 @@ class WriteNeverEmptiesTheFile(unittest.TestCase):
                 fs._write_exact(self.target, "print('new')\n")
         with open(self.target, newline="") as f:
             self.assertEqual(f.read(), self.text)
-        self.assertEqual(stat.S_IMODE(os.stat(self.target).st_mode), 0o750)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(self.target).st_mode), 0o750)
         self.assertTrue(self._no_temp_file())
 
     def test_a_successful_write_keeps_the_mode_and_the_exact_bytes(self):
         fs._write_exact(self.target, "print('new')\r\n")
         with open(self.target, newline="") as f:
             self.assertEqual(f.read(), "print('new')\r\n")
-        self.assertEqual(stat.S_IMODE(os.stat(self.target).st_mode), 0o750)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(self.target).st_mode), 0o750)
         self.assertTrue(self._no_temp_file())
 
     def test_a_symlink_survives_and_writes_through_to_its_target(self):
@@ -142,7 +145,8 @@ class WriteNeverEmptiesTheFile(unittest.TestCase):
             with self.assertRaises(OSError):
                 fs._edit_notebook(ctx, nb_path, 0, "print(2)")
         self.assertEqual(open(nb_path, "rb").read(), before)
-        self.assertEqual(stat.S_IMODE(os.stat(nb_path).st_mode), 0o640)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(nb_path).st_mode), 0o640)
 
 
 class AtomicJsonIsPrivateAndCrashSafe(unittest.TestCase):
@@ -153,18 +157,22 @@ class AtomicJsonIsPrivateAndCrashSafe(unittest.TestCase):
     def test_new_state_files_are_owner_only(self):
         p = os.path.join(self.tmp, "session.json")
         U._atomic_json(p, {"history": [{"content": "a secret may be quoted here"}]})
-        self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
 
+    @unittest.skipIf(os.name == "nt", "Windows has no owner-only mode bits")
     def test_an_existing_owner_mode_is_kept_and_group_bits_are_dropped(self):
         p = os.path.join(self.tmp, "tight.json")
         with open(p, "w") as f:
             f.write("{}")
         os.chmod(p, 0o444)
         U._atomic_json(p, {"keep": True})
-        self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o400)   # read-only stays read-only
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o400)   # read-only stays read-only
         os.chmod(p, 0o644)
         U._atomic_json(p, {"keep": True})
-        self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)   # group/other never survive
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)   # group/other never survive
 
     def test_a_failed_json_write_keeps_the_old_file(self):
         p = os.path.join(self.tmp, "state.json")

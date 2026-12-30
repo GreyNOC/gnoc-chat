@@ -269,9 +269,9 @@ class T(unittest.TestCase):
     def test_default_out_lands_in_downloads_and_honours_home(self):
         fake_home = os.path.join(self.tmp, "home")
         os.makedirs(fake_home)
-        with unittest.mock.patch.dict(os.environ, {"HOME": fake_home}):
+        with unittest.mock.patch.dict(os.environ, {"HOME": fake_home, "USERPROFILE": fake_home}):
             out = E.default_out("office", "cast")
-        self.assertEqual(os.path.dirname(out), os.path.join(fake_home, "Downloads"))
+        self.assertEqual(os.path.normpath(os.path.dirname(out)), os.path.join(fake_home, "Downloads"))
         self.assertTrue(os.path.isdir(os.path.dirname(out)), "the Downloads folder is created if missing")
         self.assertRegex(os.path.basename(out), r"^office-\d{8}-\d{6}\.cast$")
         self.assertNotIn(E.WS_DIR, out, "nothing lands inside the repo by default")

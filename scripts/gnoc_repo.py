@@ -107,6 +107,10 @@ def _parse_url(spec):
     base = spec
     if "#" in base:
         base, frag = base.rsplit("#", 1)
+    # file://C:\repo and file://C:/repo put the drive where a host goes; file:///C:/repo is the form git takes
+    drive = re.match(r"(?i)file:/{2,3}([a-z]:)[\\/]", base)
+    if drive:
+        base = "file:///" + base[drive.start(1):].replace("\\", "/")
     u = urllib.parse.urlsplit(base)
     scheme = (u.scheme or "").lower()
     if scheme not in ("http", "https", "ssh", "git", "file"):
@@ -118,6 +122,9 @@ def _parse_url(spec):
         raise RepoError(f"{_safe_url(spec)} has no host")
     path = urllib.parse.unquote(u.path or "")
     parts = [p for p in path.split("/") if p]
+    if drive:
+        # these only name the cache folder; a short name (RUNNER~1) or a space is legal in a Windows path
+        parts = [re.sub(r"[^A-Za-z0-9._-]+", "-", p.rstrip(":")).strip("-.") or "x" for p in parts]
     branch = ""
     clone_path = path
     # A browser URL names a branch in the path: github.com/o/r/tree/main, gitlab.com/g/s/r/-/tree/main,

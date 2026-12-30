@@ -214,7 +214,7 @@ def _file_with_unique(old, limit=2000):
                 hits.append(p)
                 if len(hits) > 1:
                     return None
-    return os.path.relpath(hits[0], r) if hits else None
+    return os.path.relpath(hits[0], r).replace(os.sep, "/") if hits else None
 
 
 def _only_ran(s):

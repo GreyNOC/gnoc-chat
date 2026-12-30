@@ -21,6 +21,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
+import gnoc_compat  # noqa: E402
 
 
 def _load_script(name):
@@ -97,7 +98,8 @@ class ScreenshotTempFilesArePrivate(unittest.TestCase):
         self.assertNotEqual(a, b)
         for p in (a, b):
             self.assertTrue(os.path.isfile(p))
-            self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
+            if os.name != "nt":   # Windows has no owner-only mode bits
+                self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
 
     def test_no_mktemp_left(self):
         with open(os.path.join(HERE, "gnoc_computer.py"), encoding="utf-8") as fh:
@@ -126,6 +128,7 @@ class CloudKeyFilesAreNeverWorldReadable(unittest.TestCase):
     def _mode(self, p):
         return stat.S_IMODE(os.stat(p).st_mode)
 
+    @unittest.skipIf(os.name == "nt", "Windows has no owner-only mode bits")
     def test_write_private_creates_owner_only_under_umask_zero(self):
         self.C._write_private(self.secrets, "K=v\n")
         self.assertEqual(self._mode(self.secrets), 0o600)
@@ -133,6 +136,7 @@ class CloudKeyFilesAreNeverWorldReadable(unittest.TestCase):
         with open(self.secrets) as fh:
             self.assertEqual(fh.read(), "K=v\n")
 
+    @unittest.skipIf(os.name == "nt", "Windows has no owner-only mode bits")
     def test_a_loose_leftover_tmp_is_replaced_not_reused(self):
         os.makedirs(os.path.dirname(self.secrets))
         with open(self.secrets + ".tmp", "w") as fh:
@@ -142,6 +146,7 @@ class CloudKeyFilesAreNeverWorldReadable(unittest.TestCase):
         self.assertEqual(self._mode(self.secrets), 0o600)
         self.assertFalse(os.path.exists(self.secrets + ".tmp"))
 
+    @unittest.skipIf(os.name == "nt", "Windows has no owner-only mode bits")
     def test_save_and_clear_key_keep_the_file_private(self):
         prov = next(iter(self.C.providers()))
         env = self.C.providers()[prov][1]
@@ -162,6 +167,7 @@ class CloudKeyFilesAreNeverWorldReadable(unittest.TestCase):
         self.assertFalse(ok)
         self.assertFalse(os.path.exists(self.secrets))
 
+    @unittest.skipIf(os.name == "nt", "Windows has no owner-only mode bits")
     def test_custom_provider_file_is_private(self):
         ok, msg = self.C.add_provider("mylab", "https://llm.example.org/v1", "m1", api_key="x" * 20)
         self.assertTrue(ok, msg)
@@ -220,6 +226,7 @@ class CloudProviderFileProblemsAreNamed(unittest.TestCase):
         self.assertNotIn(": good:", text)
         self.assertEqual(list(self.C._custom_read()), ["good"])
 
+    @unittest.skipIf(os.name == "nt", "Windows has no owner-only mode bits")
     def test_doctor_warns_on_a_readable_provider_file(self):
         import gnoc_doctor
         self._write(json.dumps({"lab": {"base_url": "https://x.example/v1", "default": "m", "api_key": "s" * 20}}))
@@ -263,7 +270,7 @@ class ImmunefiScopeUsesTheFetchedJson(unittest.TestCase):
             fh.write("import json\nprint(json.dumps(%r))\n" % (self.FAKE,))
 
     def _run(self, *args):
-        return subprocess.run(["bash", os.path.join(self.root, "scripts", "immunefi-scope.sh"), *args],
+        return subprocess.run([gnoc_compat.BASH, os.path.join(self.root, "scripts", "immunefi-scope.sh"), *args],
                               capture_output=True, text=True, timeout=60)
 
     def test_fetched_assets_reach_scope_and_program(self):

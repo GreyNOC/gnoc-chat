@@ -85,7 +85,8 @@ class Econ(unittest.TestCase):
         for n in E.ROSTER + ("hunter", "chat"):
             self.assertEqual(b[n], 1000, n)
         self.assertEqual(b["treasury"], 100000)
-        self.assertEqual(oct(os.stat(E._key_path()).st_mode & 0o777), "0o600")
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(oct(os.stat(E._key_path()).st_mode & 0o777), "0o600")
         ok, n, _ = E.verify_chain()
         self.assertTrue(ok)
         self.assertEqual(n, len(E.ROSTER) + 3)
@@ -369,9 +370,12 @@ class Econ(unittest.TestCase):
 
     # ---- REGRESSION 4e: a held lock never blocks a hook
     def test_regression_4e_hook_returns_within_lock_timeout(self):
-        holder = subprocess.Popen([sys.executable, "-c", "import fcntl,sys,time; f=open(sys.argv[1],'a'); "
+        holder = subprocess.Popen([sys.executable, "-c", "import sys,time; sys.path.insert(0, sys.argv[2]); "
+                                   "import gnoc_compat; gnoc_compat.install(); "   # the Windows fcntl
+                                   "import fcntl; f=open(sys.argv[1],'a'); "
                                    "fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); time.sleep(6)",
-                                   E.LEDGER], stdout=subprocess.PIPE, text=True)
+                                   E.LEDGER, os.path.dirname(os.path.abspath(__file__))],
+                                  stdout=subprocess.PIPE, text=True)
         try:
             holder.stdout.readline()
             t0 = time.time()

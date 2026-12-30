@@ -22,6 +22,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import gnoc_compat  # noqa: E402
 
 import gnoc_agent as G  # noqa: E402
 import gnoc_collab as C  # noqa: E402
@@ -97,8 +98,10 @@ class HandoffFilesAreSafe(Collab):
         pdir = os.path.join(self.ws, "targets", got["program"])
         with open(os.path.join(pdir, "PROGRAM.md")) as f:
             self.assertNotIn("SECRET_VALUE_42", f.read())
-        self.assertEqual(oct(os.stat(pdir).st_mode & 0o777), "0o700")
-        self.assertEqual(oct(os.stat(os.path.join(pdir, "PROGRAM.md")).st_mode & 0o777), "0o600")
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(oct(os.stat(pdir).st_mode & 0o777), "0o700")
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(oct(os.stat(os.path.join(pdir, "PROGRAM.md")).st_mode & 0o777), "0o600")
 
     def test_a_deleted_handoff_revokes_its_scope(self):
         from bbtools import lib_scope
@@ -183,7 +186,7 @@ class Pairing(Tmp):
             f.write("ssh-ed25519 OTHER someone@else\nfrom=\"10.0.0.0/24\" ssh-ed25519 AAAAOLD gnoc-link@here\n")
         # run just the key lines of the block against a temp HOME
         lines = [ln for ln in block.splitlines() if "authorized_keys" in ln or ".gnoc-ak" in ln]
-        subprocess.run(["bash", "-c", "\n".join(lines)], env=dict(os.environ, HOME=home), check=True)
+        subprocess.run([gnoc_compat.BASH, "-c", "\n".join(lines)], env=dict(os.environ, HOME=home), check=True)
         with open(ak) as f:
             text = f.read()
         self.assertIn("OTHER someone@else", text)

@@ -240,6 +240,7 @@ class OwnUnitsAreNotDrift(unittest.TestCase):
         found, _ = self.G.host_drift(snap, save=False)
         return [f for f in found if "drift:file" in str(f)]
 
+    @unittest.skipIf(os.name == "nt", "systemd units are Linux only")
     def test_an_installed_unit_is_vouched_and_a_tampered_one_is_not(self):
         svc, tmr = V._unit_files()
         with open(svc, "w") as fh:

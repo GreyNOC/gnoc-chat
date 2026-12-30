@@ -184,7 +184,7 @@ class SweLedger(unittest.TestCase):
         self.assertEqual(gnoc_modes.swe_history(["a.py"], "/nonexistent/x.jsonl"), ("", []))
 
     def test_record_never_raises_on_an_unwritable_path(self):
-        self.assertFalse(gnoc_modes.swe_record({"a": 1}, "/proc/nope/x.jsonl"))
+        self.assertFalse(gnoc_modes.swe_record({"a": 1}, os.path.join(os.path.abspath(__file__), "x.jsonl")))
         self.assertFalse(gnoc_modes.swe_record(None))
 
 

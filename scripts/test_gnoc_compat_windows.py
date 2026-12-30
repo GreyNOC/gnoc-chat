@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -353,6 +354,121 @@ class WindowsCommandResults(unittest.TestCase):
         self.assertIn("drive letter D:", note)
         self.assertIn("NEW PowerShell", note)
         self.assertIn("never run the same command twice", " ".join(note.split()))
+
+
+class WindowsPathsInTheGuards(unittest.TestCase):
+    """2026-12-30, from the Windows test run: guards that compared text missed the other slash and letter case."""
+
+    def test_a_save_waits_for_a_reader_then_lands(self):
+        calls = []
+
+        def busy(src, dst):
+            calls.append(src)
+            if len(calls) < 3:
+                raise PermissionError(13, "in use")
+        with mock.patch.object(os, "replace", busy):
+            gnoc_compat._patch_replace()
+            os.replace("a", "b")
+        self.assertEqual(len(calls), 3)
+
+    def test_a_lasting_refusal_is_still_raised(self):
+        def never(src, dst):
+            raise PermissionError(13, "denied")
+        with mock.patch.object(os, "replace", never):
+            gnoc_compat._patch_replace(wait_s=0.03)
+            self.assertRaises(PermissionError, os.replace, "a", "b")
+
+    def test_the_plugins_folder_is_refused_in_either_slash_and_case(self):
+        import gnoc_plugins
+        with mock.patch.object(gnoc_plugins, "_home", lambda: r"C:\Users\Me\gnochome"), \
+                mock.patch.object(gnoc_plugins, "plugins_dir", lambda: r"C:\Users\Me\gnochome\plugins"), \
+                mock.patch.object(os, "name", "nt"):
+            for cmd in ("cp x.py C:/Users/Me/gnochome/plugins/", r"copy x.py c:\users\me\GNOCHOME\Plugins\x.py"):
+                self.assertIn("refused", str(gnoc_plugins.model_write_refusal("bash", {"command": cmd})), cmd)
+            self.assertIsNone(gnoc_plugins.model_write_refusal("bash", {"command": r"copy x.py C:\work\plugins\x.py"}))
+
+
+class AskingIsNotSignalling(unittest.TestCase):
+    """Signal 0 is Ctrl-C on Windows: "is it alive?" interrupted the process or called a live chat dead."""
+
+    def setUp(self):
+        for name in ("kill", "killpg"):
+            if hasattr(os, name):
+                self.addCleanup(setattr, os, name, getattr(os, name))
+        self.sent = []
+        os.kill = lambda pid, sig: self.sent.append((pid, sig))
+
+    def test_zero_asks_and_sends_nothing(self):
+        with mock.patch.object(gnoc_compat, "pid_alive", lambda pid: pid == 7):
+            gnoc_compat._patch_kill()
+            self.assertIsNone(os.kill(7, 0))
+            self.assertRaises(ProcessLookupError, os.kill, 8, 0)
+        self.assertEqual(self.sent, [])
+
+    def test_a_real_signal_still_goes_through(self):
+        import signal
+        gnoc_compat._patch_kill()
+        os.kill(7, signal.SIGTERM)
+        self.assertEqual(self.sent, [(7, signal.SIGTERM)])
+
+    @unittest.skipUnless(WIN, "native Windows only")
+    def test_a_live_process_survives_being_asked(self):
+        import gnoc_session
+        import gnoc_subagents
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            for alive in (gnoc_session._alive, gnoc_subagents._alive):
+                self.assertTrue(alive(p.pid))
+            self.assertIsNone(p.poll())
+        finally:
+            p.kill()
+            p.wait()
+        self.assertFalse(gnoc_session._alive(p.pid))
+
+
+class DrivesAndCommandFiles(unittest.TestCase):
+    def test_a_hit_line_loses_its_place_and_keeps_its_text(self):
+        import gnoc_code
+        for hit in (r"C:\Users\me\c.ts:2:  async turn(x: string) {", "/home/me/c.ts:2:  async turn(x: string) {"):
+            self.assertEqual(gnoc_code._HIT.sub("", hit), "  async turn(x: string) {")
+
+    def test_a_bare_command_gets_its_full_path_but_never_the_current_folders(self):
+        elsewhere, here = os.path.join(os.sep, "tools", "npm.cmd"), os.path.join(os.getcwd(), "npm.cmd")
+        with mock.patch.object(gnoc_compat, "IS_WINDOWS", True):
+            with mock.patch("shutil.which", lambda n: elsewhere):
+                self.assertEqual(gnoc_compat.script_argv(["npm", "test"]), [elsewhere, "test"])
+            with mock.patch("shutil.which", lambda n: here):
+                self.assertEqual(gnoc_compat.script_argv(["npm", "test"]), ["npm", "test"])
+
+    def test_the_hunting_gate_loads_on_its_own(self):
+        r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import gnoc_session",
+                            os.path.dirname(os.path.abspath(__file__))], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class NulIsNotAKeyboard(unittest.TestCase):
+    def test_devnull(self):
+        with open(os.devnull) as fh:
+            self.assertFalse(gnoc_compat.is_console(fh))
+        self.assertFalse(gnoc_compat.is_console(None))
+
+    def test_a_stream_without_a_file_keeps_its_own_word(self):
+        class Window:
+            def isatty(self):
+                return True
+        self.assertTrue(gnoc_compat.is_console(Window()))
+
+
+class FileUrlsWithADrive(unittest.TestCase):
+    def test_every_spelling_is_one_repo(self):
+        import gnoc_repo
+        got = {gnoc_repo.parse_remote(u).url for u in (r"file://C:\Users\RUNNER~1\my work", "file://C:/Users/RUNNER~1/my work",
+                                                       "file:///C:/Users/RUNNER~1/my work")}
+        self.assertEqual(got, {"file:///C:/Users/RUNNER~1/my work"})
+
+    def test_a_file_url_with_a_host_is_left_alone(self):
+        import gnoc_repo
+        self.assertEqual(gnoc_repo.parse_remote("file://srv/acme/widget").host, "srv")
 
 
 if __name__ == "__main__":

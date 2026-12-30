@@ -390,7 +390,11 @@ def windows(target="local"):
 
 
 def summary(target, png, size, lines, wins, limit=120):
-    out = [f"{target} screen {size[0]}x{size[1]}  image {os.path.relpath(png, WS)}"]
+    try:
+        shown = os.path.relpath(png, WS)
+    except ValueError:   # Windows: the temp folder can be on another drive than the workspace
+        shown = png
+    out = [f"{target} screen {size[0]}x{size[1]}  image {shown}"]
     if wins:
         out.append("windows: " + " | ".join(f"{'*' if w['active'] else ''}{w['caption'][:50]} @({w['x']},{w['y']} "
                                             f"{w['w']}x{w['h']})" for w in wins[:12]))

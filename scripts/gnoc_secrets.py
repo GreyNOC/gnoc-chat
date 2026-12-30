@@ -38,7 +38,7 @@ _URL_SECRET_NAME = re.compile(r"(WEBHOOK|DSN|DATABASE_URL|REDIS_URL|MONGO\w*_URL
 # equal to a name we publish is already public, so excluding it removes no cover: anything that is BOTH a
 # real credential and one of these needs rotating, not redacting.
 PUBLIC_NAMES = frozenset({"grey-noc", "your-site.example", "your-site.example", "your-site.example"})
-_PATHISH = re.compile(r"^(~|\.{0,2})/")
+_PATHISH = re.compile(r"^(?:(~|\.{0,2})/|[A-Za-z]:[\\/])" if os.name == "nt" else r"^(~|\.{0,2})/")
 # Matched as a BEGIN marker plus a forward search for END, never as one lazy .*? pair: the pair form is
 # quadratic and took 57 s on 20 KB of repeated unterminated BEGIN markers (a model can paste that).
 # PGP's "PRIVATE KEY BLOCK" and lower-case markers too (QAQC r2: an armored PGP secret key passed every check)

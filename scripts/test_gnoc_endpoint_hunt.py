@@ -24,6 +24,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import gnoc_compat  # noqa: E402
 import gnoc_agent as G  # noqa: E402
 import gnoc_endpoint as E  # noqa: E402
 import gnoc_tools.net as N  # noqa: E402
@@ -423,7 +424,7 @@ class Gate(unittest.TestCase):
             payload = {"tool_name": "Bash", "tool_input": {"command": f"HUNT_TARGET={HANDLE} {cmd}"},
                        "cwd": self.ws, "session_id": "endpoint-hunt-test"}
             env = {k: v for k, v in os.environ.items() if k != "HUNT_TARGET"}
-            p = subprocess.run(["bash", hook], input=json.dumps(payload), capture_output=True, text=True,
+            p = subprocess.run([gnoc_compat.BASH, hook], input=json.dumps(payload), capture_output=True, text=True,
                                env=env, cwd=self.ws, timeout=30)
             return p.returncode, (p.stderr or p.stdout).strip()
 
@@ -1190,6 +1191,7 @@ class CodeCli(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
+    @unittest.skipIf(os.name == "nt", "the stand-in opencode is a shell script")
     def test_endpoint_hunt_runs_opencode_once_and_survives_a_fresh_home(self):
         env = dict(os.environ, HOME=self.home, GNOC_WORKSPACE=self.ws,
                    PATH=self.bin + os.pathsep + os.environ.get("PATH", ""))

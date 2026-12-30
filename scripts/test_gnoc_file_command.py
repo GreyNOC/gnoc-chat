@@ -244,7 +244,7 @@ class Gates(FileCommandBase):
         self.assertIn("submit-qaqc", out)
 
     def test_a_path_outside_drafts_is_refused(self):
-        rv, out, _ = self.run_file("/etc")
+        rv, out, _ = self.run_file(tempfile.gettempdir())   # a real folder on every system
         self.assertEqual(rv, "REFUSED")
         self.assertIn("not a draft directory", out)
 

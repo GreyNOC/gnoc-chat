@@ -359,6 +359,9 @@ def claude_workers() -> list[int]:
 
 
 def _alive(pid: int) -> bool:
+    if os.name == "nt":   # signal 0 is Ctrl-C there, and there is no zombie to reap
+        import gnoc_compat
+        return bool(gnoc_compat.pid_alive(pid))
     try:
         os.kill(pid, 0)
     except OSError:

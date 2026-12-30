@@ -495,6 +495,10 @@ class _SseTransport:
             # wake it, so the thread (and the server's session) would linger until the idle timeout
             try:
                 sock.shutdown(socket.SHUT_RDWR)
+                if os.name == "nt":
+                    # there shutdown does not wake the reader, and closing the stream below waits for the reader: a
+                    # server that never answered held the chat until IT hung up. Closing the handle wakes it.
+                    socket.close(sock.detach())
             except OSError:
                 pass
         for part in (getattr(self, "stream", None), self.conn):   # no stream yet when the handshake failed

@@ -198,7 +198,9 @@ def _rel_paths(repo, files):
     for f in files:
         p = os.path.realpath(os.path.join(root, os.path.expanduser(f)) if root and not os.path.isabs(
             os.path.expanduser(f)) else os.path.expanduser(f))
-        out.append(os.path.relpath(p, root) if root and (p + os.sep).startswith(root + os.sep) else f)
+        # "/" on Windows too: a "migrations/*" block never matched migrations\1.py
+        out.append(os.path.relpath(p, root).replace(os.sep, "/") if root and (p + os.sep).startswith(root + os.sep)
+                   else f)
     return list(dict.fromkeys(out + list(files)))
 
 

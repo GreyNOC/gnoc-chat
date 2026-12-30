@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gnoc_compat  # noqa: E402
 import gnoc_engine  # noqa: E402
 import gnoc_phone as P  # noqa: E402
 import llm_endpoints  # noqa: E402
@@ -271,9 +272,10 @@ class ThePhoneSide(unittest.TestCase):
         self.assertNotIn("@PHONE_PORT@", P.PHONE_SETUP)
         if shutil.which("bash"):
             import subprocess
-            r = subprocess.run(["bash", "-n"], input=P.PHONE_SETUP, text=True, capture_output=True)
+            r = subprocess.run([gnoc_compat.BASH, "-n"], input=P.PHONE_SETUP, text=True, capture_output=True)
             self.assertEqual((r.returncode, r.stderr), (0, ""))
 
+    @unittest.skipIf(os.name == "nt", "Termux is a phone")
     def test_inside_termux_the_engine_asks_for_the_android_build(self):
         with mock.patch.object(gnoc_engine, "on_android", return_value=True):
             self.assertEqual(gnoc_engine.pick_variant(), "android-arm64")

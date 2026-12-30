@@ -49,7 +49,7 @@ from gnoc_core.util import _now_z as _now
 HERE = os.path.dirname(os.path.abspath(__file__))
 WS = os.path.dirname(HERE)
 FILE = "finding.json"
-MANIFEST_REL = os.path.join("evidence", "MANIFEST.json")
+MANIFEST_REL = "evidence/MANIFEST.json"        # "/" on every system: the manifest travels with the bundle
 MANIFEST_DIRS = ("evidence", "panels")      # the bytes a gate judges and a triager receives
 MAX_READ = 50 * 1024 * 1024
 
@@ -222,7 +222,10 @@ def append_layer(draft, layer, verdict, reason="", by="code", family=None, input
 def _where(draft):
     """(bucket, program, slug) from reports/<bucket>/<program>/<slug>; a fixture outside reports/ is a draft."""
     d = os.path.realpath(draft)
-    rel = os.path.relpath(d, os.path.realpath(os.path.join(WS, "reports"))).split(os.sep)
+    try:
+        rel = os.path.relpath(d, os.path.realpath(os.path.join(WS, "reports"))).split(os.sep)
+    except ValueError:   # Windows: a draft on another drive has no relative path, so it is not under reports/
+        rel = [".."]
     if len(rel) >= 3 and rel[0] != "..":
         return rel[0], rel[1], rel[2]
     return "drafts", os.path.basename(os.path.dirname(d)), os.path.basename(d)
@@ -430,7 +433,7 @@ def validate(draft, rec=None):
 def _rel(p):
     try:
         r = os.path.relpath(p, WS)
-        return p if r.startswith("..") else r
+        return p if r.startswith("..") else r.replace(os.sep, "/")
     except ValueError:
         return p
 
@@ -449,7 +452,7 @@ def _covered(draft):
             dn.sort()
             for f in sorted(fn):
                 full = os.path.join(dp, f)
-                rel = os.path.relpath(full, draft)
+                rel = os.path.relpath(full, draft).replace(os.sep, "/")
                 if rel == MANIFEST_REL or f.endswith(".tmp") or not os.path.isfile(full):
                     continue
                 out.append(rel)

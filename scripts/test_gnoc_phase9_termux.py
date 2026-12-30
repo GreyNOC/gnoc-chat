@@ -27,6 +27,7 @@ APP = os.path.dirname(HERE)
 INSTALL_SH = next((p for p in (os.path.join(HERE, "gnoc_release_files", "install.sh"), os.path.join(APP, "install.sh"))
                    if os.path.isfile(p)), os.path.join(APP, "install.sh"))
 sys.path.insert(0, HERE)
+import gnoc_compat  # noqa: E402
 
 import gnoc_agent as G  # noqa: E402,F401 - the suite's convention: the facade loads first
 import gnoc_platform as P  # noqa: E402
@@ -139,6 +140,7 @@ class Detector(unittest.TestCase):
         self.assertIn("needs root or systemd, not available on Termux", msg)
         self.assertNotIn("sudo", msg)
 
+    @unittest.skipIf(os.name == "nt", "Termux is a phone")
     def test_crond_state(self):
         env = {"TERMUX_VERSION": "1", "PREFIX": "/t/data/data/com.termux/files/usr"}
         sv = "/t/data/data/com.termux/files/usr/var/service/crond"
@@ -185,7 +187,7 @@ class Installer(unittest.TestCase):
         base = {"HOME": self.home, "SHELL": "/bin/bash",
                 "PATH": os.pathsep.join([*path_extra, self.py_dir, "/usr/bin", "/bin"]), "PYTHON": sys.executable}
         base.update(env)
-        r = subprocess.run(["bash", os.path.join(self.app, "install.sh")], env=base, capture_output=True,
+        r = subprocess.run([gnoc_compat.BASH, os.path.join(self.app, "install.sh")], env=base, capture_output=True,
                            text=True, timeout=60, stdin=subprocess.DEVNULL)
         return r.returncode, r.stdout + r.stderr
 
@@ -204,6 +206,7 @@ class Installer(unittest.TestCase):
                 out.append(os.path.relpath(os.path.join(root, n), self.tmp))
         return sorted(out)
 
+    @unittest.skipIf(os.name == "nt", "Termux is a phone")
     def test_termux_dry_run_uses_pkg_and_termux_paths_and_changes_nothing(self):
         prefix, env = self._termux()
         before = self._created()
@@ -230,6 +233,7 @@ class Installer(unittest.TestCase):
         self.assertEqual(self._created(), before, "a dry run must not create or change anything")
         self.assertFalse(os.path.exists(self.log), "a dry run must not build the Python environment")
 
+    @unittest.skipIf(os.name == "nt", "Termux is a phone")
     def test_termux_detected_from_prefix_alone(self):
         prefix, env = self._termux(version="")
         rc, out = self.run_install({**env, "GNOC_INSTALL_DRY_RUN": "1"}, path_extra=[os.path.join(prefix, "bin")])
@@ -237,6 +241,7 @@ class Installer(unittest.TestCase):
         self.assertIn("Termux on Android", out)
         self.assertIn(os.path.join(prefix, "bin", "gnoc"), out)
 
+    @unittest.skipIf(os.name == "nt", "Termux is a phone")
     def test_termux_real_run_links_into_prefix_bin(self):
         prefix, env = self._termux()
         rc, out = self.run_install(env, path_extra=[os.path.join(prefix, "bin")])
@@ -265,6 +270,7 @@ class Installer(unittest.TestCase):
         self.assertIn("pkg install python git clang", out)
         self.assertNotIn("sudo", out)
 
+    @unittest.skipIf(os.name == "nt", "install.sh links a POSIX launcher; Windows has its own installer")
     def test_linux_dry_run_lists_the_desktop_actions_and_changes_nothing(self):
         before = self._created()
         rc, out = self.run_install({"GNOC_INSTALL_DRY_RUN": "1"})
@@ -279,6 +285,7 @@ class Installer(unittest.TestCase):
                             for a in actions), actions)
         self.assertEqual(self._created(), before)
 
+    @unittest.skipIf(os.name == "nt", "install.sh links a POSIX launcher; Windows has its own installer")
     def test_linux_real_run_is_the_pre_termux_behaviour(self):
         """What the installer did before this phase (checked against the old script in a sandbox): the launcher
         builds the environment with PYTHON set, the command is linked into ~/.local/bin, and one PATH line goes
@@ -299,6 +306,7 @@ class Installer(unittest.TestCase):
         with open(os.path.join(self.home, BASH_RC)) as fh:
             self.assertEqual(fh.read().count("export PATH="), 1)
 
+    @unittest.skipIf(os.name == "nt", "install.sh links a POSIX launcher; Windows has its own installer")
     def test_linux_missing_python_keeps_the_desktop_hint(self):
         rc, out = self.run_install({"PYTHON": "gnoc-no-such-python"})
         self.assertEqual(rc, 1)
@@ -509,6 +517,7 @@ class TermuxChecks(unittest.TestCase):
         self.assertEqual(T.sshd_settings("# PasswordAuthentication no\n")["password"], "yes")
         self.assertEqual(T.sshd_settings("Match User x\n  PasswordAuthentication no\n")["password"], "yes")
 
+    @unittest.skipIf(os.name == "nt", "Termux is a phone")
     def test_host_checks_on_a_faked_phone(self):
         files = {"/proc/net/tcp": TCP.format(uid=os.getuid()), "/proc/net/tcp6": TCP6,
                  "/p/etc/ssh/sshd_config": "PrintMotd yes\n"}
@@ -551,6 +560,7 @@ class DefenderOnTermux(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="gnoc-p9f-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
+    @unittest.skipIf(os.name == "nt", "Termux is a phone")
     def test_local_sweep_is_the_reduced_set_and_never_reads_ss(self):
         fake = ([("ssh:password", "warn", "ssh", "fact", "fix")], ["note"])
         with termux_env(self.tmp) as prefix, \
@@ -634,6 +644,7 @@ class DefenderOnTermux(unittest.TestCase):
                 self.assertIn("/defender schedule", msg)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "units")))
 
+    @unittest.skipIf(os.name == "nt", "Termux is a phone")
     def test_engine_boot_autostart_explains_termux_boot(self):
         import gnoc_engine as E
         with termux_env(self.tmp), mock.patch.object(E.subprocess, "run", side_effect=AssertionError("ran")):

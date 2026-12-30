@@ -24,12 +24,15 @@ Files: .claude/state/hunt-loop/sessions/<pid>.json
 """
 import contextlib
 import threading
+import gnoc_compat
 import json
 import os
 import signal
 import sys
 import time
 from datetime import datetime, timezone
+
+gnoc_compat.install()   # started on its own (a lane script asking for the gate) Windows has no SIGKILL to name below
 
 # shared helpers (consolidated from the per-module copies)
 from gnoc_core.util import _now_z as _now
@@ -58,6 +61,8 @@ _EXIT_SIGNALS = (signal.SIGHUP, signal.SIGTERM)
 
 
 def _alive(pid):
+    if os.name == "nt":   # signal 0 is Ctrl-C there, not a question
+        return gnoc_compat.pid_alive(pid)
     try:
         os.kill(int(pid), 0)
         return True

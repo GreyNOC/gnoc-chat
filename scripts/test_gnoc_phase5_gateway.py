@@ -1513,6 +1513,7 @@ class ServiceFiles(unittest.TestCase):
         self.assertIn("systemctl --user enable --now gnoc-gateway", msg)
         self.assertNotIn("TOKEN", text)
 
+    @unittest.skipIf(os.name == "nt", "Termux is a phone")
     def test_termux_gets_a_boot_script(self):
         env = {"TERMUX_VERSION": "0.118", "PREFIX": "/data/data/com.termux/files/usr"}
         ok, msg = self.svc.install(env=env, home=self.home)

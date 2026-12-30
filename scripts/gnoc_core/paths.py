@@ -209,7 +209,7 @@ def _near_paths(path, k=5, cap=4000):
     for comp in os.path.normpath(rel).split(os.sep)[:-1]:
         if len(comp) >= 6 and not os.path.isdir(os.path.join(base, comp)):
             for pat in (f"reports/*/*/{comp}*", f"targets/*/hunts/*{comp}*", f"targets/*/{comp}*"):
-                named += [os.path.relpath(x, STATE.ws) + ("/" if os.path.isdir(x) else "")
+                named += [os.path.relpath(x, STATE.ws).replace(os.sep, "/") + ("/" if os.path.isdir(x) else "")
                           for x in sorted(glob.glob(os.path.join(STATE.ws, pat)))[:3]]
     if not d or not _inside_ws(d) or os.path.realpath(d) in (os.path.realpath(STATE.ws), "/"):
         return list(dict.fromkeys(named))[:k]   # walking the whole workspace from its root only names noise
@@ -231,7 +231,7 @@ def _near_paths(path, k=5, cap=4000):
             scored.append((score, os.path.relpath(full, root() if _inside_root(full) else STATE.ws)))
         if seen > cap:
             break
-    close = [p for s, p in sorted(scored, reverse=True)[:k] if s > 0.45]
+    close = [p.replace(os.sep, "/") for s, p in sorted(scored, reverse=True)[:k] if s > 0.45]
     return list(dict.fromkeys(named + close))[:k]
 
 

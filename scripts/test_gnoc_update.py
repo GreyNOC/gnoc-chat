@@ -369,7 +369,8 @@ class AutoUpdate(Base):
     def test_launch_install_prints_only_the_new_launcher_on_stdout(self):
         new = os.path.join(self.tmp, "releases", "gnoc-chat-2026.11.19.9")
         os.makedirs(new)
-        open(os.path.join(new, "gnoc-launcher"), "w").close()
+        launcher = "gnoc-launcher.py" if os.name == "nt" else "gnoc-launcher"
+        open(os.path.join(new, launcher), "w").close()
 
         def fake_update(args, quiet=False):
             self.assertTrue(quiet)
@@ -381,7 +382,7 @@ class AutoUpdate(Base):
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
                 mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             self.assertTrue(self.U._launch_install("2026.11.19.1"))
-        self.assertEqual(out.getvalue(), os.path.join(new, "gnoc-launcher") + "\n")
+        self.assertEqual(out.getvalue(), os.path.join(new, launcher) + "\n")
         self.assertIn("chatter", err.getvalue())
 
     def test_a_failed_launch_install_is_remembered_and_never_raises(self):
@@ -392,6 +393,7 @@ class AutoUpdate(Base):
         self.assertEqual(out.getvalue(), "")
         self.assertIn("auto_failed_at", self.U._read_state())
 
+    @unittest.skipIf(os.name == "nt", "the Windows prompt polls the console, not a pipe")
     def test_prompt_times_out_to_none(self):
         r, w = os.pipe()
         try:

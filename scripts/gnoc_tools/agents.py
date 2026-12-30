@@ -849,7 +849,10 @@ def _oversized_file_in(tasks):
         "DELEGATE_FILE_CAP", "WS", "os", "re",
     )
     for t in tasks:
-        for tok in re.findall(r"(?<![\w-])(?:/|\.{0,2}/|targets/|hunts/|raw/)[\w./-]+", str(t or "")):
+        found = re.findall(r"(?<![\w-])(?:/|\.{0,2}/|targets/|hunts/|raw/)[\w./-]+", str(t or ""))
+        if os.name == "nt":   # C:\\captures\\big.json, which the pattern above cannot see
+            found += re.findall(r"(?<![\w-])[A-Za-z]:[\\/][\w.\\/~-]+", str(t or ""))
+        for tok in found:
             tok = tok.rstrip(".,;:)")
             cands = [tok]
             if not os.path.isabs(tok):

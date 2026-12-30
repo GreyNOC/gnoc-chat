@@ -501,7 +501,8 @@ class ToolsAndCommands(PluginCase):
 class ShellHooksStillWork(PluginCase):
     def test_a_user_shell_hook_still_blocks_with_a_plugin_enabled(self):
         with open(os.path.join(self.home, "hooks.json"), "w") as f:
-            json.dump({"pre_tool": [{"tools": "write_file", "command": "echo nope >&2; exit 2"}]}, f)
+            json.dump({"pre_tool": [{"tools": "write_file", "command": "[Console]::Error.WriteLine('nope'); exit 2"
+                                    if os.name == "nt" else "echo nope >&2; exit 2"}]}, f)
         self.plugin("observer", "def register(api):\n    api.on('post_tool', lambda ev: None)\n")
         out = G._exec("write_file", {"path": "a.txt", "content": "x"}, self.ctx)
         self.assertIn("BLOCKED by your user pre_tool hook", out)

@@ -196,7 +196,8 @@ class Formulas(unittest.TestCase):
         lift = ("formula save lift: L = 1/2*rho*v^2*S*CL, L lift N, rho density kg/m^3, v speed m/s, S wing area m^2, "
                 "CL lift coefficient")
         self.says(lift, "saved lift")
-        self.assertEqual(os.stat(self.path).st_mode & 0o077, 0, "private to the user")
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(os.stat(self.path).st_mode & 0o077, 0, "private to the user")
         self.says("formula lift where L = 5000 N, rho = 1.225 kg/m^3, S = 16 m^2, CL = 1.2 to km/h", "74.2307")
         self.says("formula list", "1 saved: lift")
         self.says(lift, "it replaced")

@@ -627,8 +627,10 @@ def _file_lock(path, busy):
             raise EngineError(busy, 409) from None
         yield
     finally:
+        if os.name == "nt":
+            fh.close()   # first: Windows deletes no open file, so the lock file was left behind after every pull
         if held:
-            with contextlib.suppress(OSError):
+            with contextlib.suppress(OSError):   # Windows: also refused while the next holder has it open
                 os.remove(path + ".lock")
         fh.close()
 

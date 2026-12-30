@@ -516,8 +516,8 @@ class ACompactedChatKeepsItsName(Base):
     def test_an_uncompacted_chat_and_an_all_harness_first_segment_fall_through(self):
         live = [{"role": "user", "content": "how far along are you?"}]
         self.assertEqual(self._saved_title(live, []), "how far along are you?")
-        shutil.rmtree(self.sess)
-        os.makedirs(self.sess)
+        shutil.rmtree(self.sess, ignore_errors=os.name == "nt")   # Windows keeps the open chat's own lock file
+        os.makedirs(self.sess, exist_ok=True)
         self.assertEqual(self._saved_title(live, [[{"role": "user", "content": G.WORK_CONTINUE}]]),
                          "how far along are you?", "a segment with only gnoc's prompts names nothing")
 

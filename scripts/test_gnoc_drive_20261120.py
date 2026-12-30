@@ -35,6 +35,7 @@ class Root(unittest.TestCase):
 class ASystemFileIsNotCalledMissing(Root):
     """d01-defend#5: read_file('/etc/group') said "no such file", and six bots spent seven minutes looking for it."""
 
+    @unittest.skipIf(os.name == "nt", "/etc is not on Windows")
     def test_an_existing_system_file_gets_the_read_that_works(self):
         out = G._exec("read_file", {"path": "/etc/hostname" if os.path.exists("/etc/hostname") else "/etc/passwd"},
                       self.ctx)
@@ -44,6 +45,7 @@ class ASystemFileIsNotCalledMissing(Root):
         self.assertIn("bash command='cat ", out)
         self.assertNotIn("no such file", out)
 
+    @unittest.skipIf(os.name == "nt", "/etc is not on Windows")
     def test_an_existing_system_dir_gets_ls(self):
         out = G._exec("list_dir", {"path": "/etc"}, self.ctx)
         self.assertIn("is outside what list_dir opens (", out)
@@ -68,6 +70,7 @@ class AWrongToolNamesTheRightOne(Root):
     """d01-defend#2: team(action='answer', answers=...) is defend's signature; "team needs brief" alone sent the lead
     round twice, then off talking about skip-perms."""
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_the_tool_these_arguments_fit_is_named(self):
         out = G._plan_call("team", {"action": "answer", "answers": {"x": "yes"}}, self.ctx, False, None)[2]
         self.assertIn("call defend with them instead", out)
@@ -97,6 +100,7 @@ class HostSecurityReadsAsDefender(unittest.TestCase):
            "explain how list comprehensions work", "rename ssh_keys to keys", "write a sysctl wrapper in utils.py",
            "check the firewall rules parser in fw.go"]
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_each_way_people_ask(self):
         for t in self.DEFENDER:
             self.assertEqual(gnoc_modes.detect(t), "defender", t)
@@ -126,6 +130,7 @@ class AQuestionAboutThisMachineGetsItsTools(unittest.TestCase):
     """d12-auto#1, traced: "is auto defense on" read as a world-knowledge question, got web_search/web_fetch only,
     and the lead reasoned "call defend with action=status" three times with no defend to call."""
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_machine_questions_are_not_world_questions(self):
         for t in ("is auto defense on", "is tor installed", "what did auto defense do in the last day"):
             self.assertFalse(G.is_general_question(t), t)
@@ -223,6 +228,7 @@ class AFollowUpKeepsTheDefenderMode(unittest.TestCase):
             s["mode"] = pinned
         return G.effective_mode(G.Ctx(s), query)
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_carry_over(self):
         self.assertEqual(self.mode(["lock this box down", "what did you do"], "skip the docker one, do the rest"),
                          "defender")
@@ -238,6 +244,7 @@ class AFollowUpKeepsTheDefenderMode(unittest.TestCase):
         self.assertIsNone(self.mode(["hello there"], "do the rest"))
         self.assertEqual(self.mode(["lock this box down"], "do the rest", pinned="swe"), "swe")
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_lockdown_phrasings_and_docker_the_build_tool(self):
         for t in ("lock this box down", "lock down this machine", "lock this machine down", "lock it down"):
             self.assertEqual(gnoc_modes.detect(t), "defender", t)
@@ -255,6 +262,7 @@ class Batch3(Root):
         for t in ("how were the pyramids built?", "what is a cve", "why is the sky blue?"):
             self.assertTrue(G.is_general_question(t), t)
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_an_incident_reads_as_defender(self):
         for t in ("i think someone got into my machine last night", "my laptop was hacked"):
             self.assertEqual(gnoc_modes.detect(t), "defender", t)
@@ -279,12 +287,14 @@ class Batch3(Root):
 
 
 class Batch4(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_port_requests_read_as_defender(self):
         for t in ("close 27036 to the lan but keep it on localhost", "block port 22/tcp", "27036 loopback only"):
             self.assertEqual(gnoc_modes.detect(t), "defender", t)
         for t in ("open port 8080 in main.py", "close the file handle in store.py"):
             self.assertNotEqual(gnoc_modes.detect(t), "defender", t)
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_alerts_and_allowed(self):
         self.assertFalse(G.is_general_question("is root login allowed"))
         for t in ("any new alerts since last time", "show recent alerts"):
@@ -500,8 +510,8 @@ class TheUsersCommandsRunWithTheUsersPython(unittest.TestCase):
     def test_the_projects_python_runs_its_tests(self):
         from gnoc_core import testing as T
         repo = os.path.join(self.tmp, "repo")
-        os.makedirs(os.path.join(repo, ".venv", "bin"))
-        py = os.path.join(repo, ".venv", "bin", "python")
+        py = os.path.join(repo, ".venv", *(("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")))
+        os.makedirs(os.path.dirname(py))
         os.symlink(sys.executable, py)
         self.assertEqual(T.project_python(repo), py, "a repo's own .venv comes first")
         argv, _ = T.test_argv(repo, os.path.join(repo, "test_x.py"))
@@ -1426,6 +1436,9 @@ class RealTurnsRunEndToEnd(Root):
         """Regex drive in a plain folder: "tested but not reviewed" -> "not a git repo: pass paths=[...]"."""
         import shutil as _sh
         from unittest import mock
+        for dp, _, names in os.walk(os.path.join(self.tmp, ".git")):
+            for n in names:
+                os.chmod(os.path.join(dp, n), 0o600)   # git's objects are read-only, which Windows will not delete
         _sh.rmtree(os.path.join(self.tmp, ".git"))
         seen = []
 
@@ -2953,6 +2966,7 @@ class ADefenderQuestionArrivesWithItsCheck(unittest.TestCase):
         self.assertEqual(seen, ["firewall"])
         self.assertNotIn("OUTPUT OF", str(asks[2:]))
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_an_invented_block_action_is_told_where_acting_lives(self):
         from gnoc_core import dispatch
         got = dispatch._plan_call("defend", {"action": "block", "target": "203.0.113.50"},
@@ -2985,7 +2999,10 @@ class ADefenderQuestionArrivesWithItsCheck(unittest.TestCase):
         from gnoc_tools import proc
         self.assertIn("printed NOTHING", proc.output_note("swapon -s", "", 0))
         self.assertIn("printed NOTHING", proc.output_note("ss -tln | grep :9999", "\n", 0))
-        self.assertEqual(proc.output_note("true", "", 0), "")
+        if os.name == "nt":   # PowerShell prints nothing for a write that worked, so silence is explained there
+            self.assertIn("SUCCEEDED", proc.output_note("true", "", 0))
+        else:
+            self.assertEqual(proc.output_note("true", "", 0), "")
         self.assertEqual(proc.output_note("swapon -s", "", 1), "")
         link = ("2: eno1: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500 qdisc fq_codel state DOWN mode DEFAULT\n"
                 "    link/ether cc:28:aa:49:71:75 brd ff:ff:ff:ff:ff:ff\n")
@@ -3124,6 +3141,7 @@ class DefenseRound16(unittest.TestCase):
         for act in dispatch._DEFEND_READS:
             self.assertFalse(G._needs_approval("defend", {"action": act}, ctx), act)
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_type_names_and_the_current_folder_are_dropped_from_a_defend_call(self):
         from gnoc_core.dispatch import _defend_repair as r
         self.assertEqual(r("defend", {"action": "exposure", "answers": "object", "apply": "boolean",
@@ -4236,8 +4254,9 @@ class Drive500BugBountyFixes(unittest.TestCase):
         ):
             self.assertFalse(G._bash_readonly(cmd), cmd)
             self.assertTrue(G._approval_required("bash", {"command": cmd}, ctx), cmd)
-        self.assertTrue(G._bash_readonly("awk '{print $1}' f"))
-        self.assertTrue(G._bash_readonly("awk 'BEGIN{if ($1 > 5) print}' f"))
+        if os.name != "nt":   # PowerShell has no awk to call read-only
+            self.assertTrue(G._bash_readonly("awk '{print $1}' f"))
+            self.assertTrue(G._bash_readonly("awk 'BEGIN{if ($1 > 5) print}' f"))
 
     def test_git_external_diff_and_textconv_ask(self):
         G.SKIP_PERMS[0] = False
@@ -4481,7 +4500,8 @@ class GnocNeverPausesItself20261123(unittest.TestCase):
         self.assertFalse(D.is_protected_proc("xmrig", "/tmp/xmrig", "xmrig"))
         ctx = G.Ctx({"sid": "t"})
         pre = G._plan_call("defend", {"action": "auto", "op": "pause", "pid": "123"}, ctx, False, None)[2] or ""
-        self.assertTrue(pre.startswith("refused: defend action=auto only switches"), pre)
+        if os.name != "nt":   # no defender there: the call is refused for that instead
+            self.assertTrue(pre.startswith("refused: defend action=auto only switches"), pre)
         self.assertIn("GNOC'S OWN", __import__("inspect").getsource(D.processes))   # batch 9: said in words
 
 
@@ -5143,7 +5163,8 @@ class ShellUndo20261123(unittest.TestCase):
             out = fs.undo(ctx, 2)
         self.assertEqual(open(a).read(), "keep me\n")
         self.assertEqual(open(b).read(), "port=22\n")
-        self.assertEqual(len(out), 2)
+        if os.name != "nt":   # PowerShell has no sed: only the rm happened
+            self.assertEqual(len(out), 2)
         self.assertEqual(proc._shell_snapshot(ctx, "rm -rf somedir"), {})   # recursive deletes are not kept
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -5774,7 +5795,7 @@ class JobLogsAndWorktreesFollowGnocHome20261210(unittest.TestCase):
     def _resolve(self, env):
         import gnoc_bg
         import gnoc_worktree
-        keys = ("GNOC_HOME", "GNOC_BG_DIR", "GNOC_WORKTREE_DIR", "HOME")
+        keys = ("GNOC_HOME", "GNOC_BG_DIR", "GNOC_WORKTREE_DIR", "HOME", "USERPROFILE")
         saved = {k: os.environ.get(k) for k in keys}
         try:
             for k in keys:
@@ -5804,7 +5825,7 @@ class JobLogsAndWorktreesFollowGnocHome20261210(unittest.TestCase):
 
     def test_without_either_it_is_still_the_users_gnoc_folder(self):
         u = os.path.join(self.d, "u")
-        self.assertEqual(self._resolve({"HOME": u}),
+        self.assertEqual(self._resolve({"HOME": u, "USERPROFILE": u}),
                          (os.path.join(u, ".gnoc", "bg"), os.path.join(u, ".gnoc", "worktrees")))
 
     def test_a_test_run_never_writes_into_the_real_home(self):

@@ -130,11 +130,19 @@ def smoke(name, on="local"):
 
 
 def _registry():
-    try:
-        with open(REGISTRY) as fh:   # called by touch() on every turn: do not leak the fd
-            return json.load(fh)
-    except (OSError, ValueError):
-        return []
+    for left in range(50, -1, -1):
+        try:
+            with open(REGISTRY) as fh:   # called by touch() on every turn: do not leak the fd
+                return json.load(fh)
+        except PermissionError:
+            # Windows refuses the open for the instant another chat is swapping the file in. Reading that as "no
+            # models" let the next save write the empty list over the real one, so wait for the swap to finish.
+            if os.name != "nt" or not left:
+                return []
+            time.sleep(0.01)
+        except (OSError, ValueError):
+            return []
+    return []
 
 
 def _save_registry(rows):

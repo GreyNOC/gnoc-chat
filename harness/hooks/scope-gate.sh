@@ -178,6 +178,10 @@ esac
 
 CWD=$(printf '%s' "$PAYLOAD" | jq -r '.cwd // empty' 2>/dev/null) || exit 0
 [ -z "$CWD" ] && CWD=$(pwd 2>/dev/null || echo "")
+# Native Windows sends C:\Users\... (and its jq ends lines with CR). The lookups below split on "/", so the workspace
+# was never found and every in-scope host was refused.
+CWD=${CWD%$'\r'}
+case "$CWD" in [A-Za-z]:*) CWD=${CWD//\\//} ;; esac
 
 # Locate the workspace root (the path component up to and including the workspace).
 ROOT=$(printf '%s' "$CWD" | sed -n 's#\(.*/.gnoc\)/.*#\1#p' 2>/dev/null)

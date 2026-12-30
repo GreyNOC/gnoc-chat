@@ -846,9 +846,14 @@ def model_write_refusal(tool, args, root=None):
         return None
     if tool in ("bash", "bg"):
         cmd = str(args.get("command") or args.get("cmd") or args.get("text") or "")
-        home = os.path.realpath(_home())
-        mentions = bool(_SHELL_MENTION.search(cmd)) or plugins_dir() in cmd or os.path.realpath(plugins_dir()) in cmd \
-            or ((bool(_SHELL_HOME.search(cmd)) or home in cmd) and bool(_SHELL_PLUG.search(cmd)))
+
+        def same(s):   # Windows takes either slash and any letter case, so C:/Users/X names C:\\users\\x
+            return s.replace("\\", "/").lower() if os.name == "nt" else s
+        seen = same(cmd)
+        homes = {same(_home()), same(os.path.realpath(_home()))}
+        dirs = {same(plugins_dir()), same(os.path.realpath(plugins_dir()))}
+        mentions = bool(_SHELL_MENTION.search(seen)) or any(d in seen for d in dirs) \
+            or ((bool(_SHELL_HOME.search(seen)) or any(h in seen for h in homes)) and bool(_SHELL_PLUG.search(seen)))
         if not mentions:
             return None
         # a plain look is fine (ls, cat, sha256sum ...); anything that could write is refused

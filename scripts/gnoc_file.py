@@ -280,7 +280,7 @@ def attachments(d):
     for dp, dn, fn in os.walk(d):
         dn[:] = sorted(x for x in dn if not x.startswith(".") and x not in ("__pycache__", "node_modules"))
         for f in sorted(fn):
-            rel = os.path.relpath(os.path.join(dp, f), d)
+            rel = os.path.relpath(os.path.join(dp, f), d).replace(os.sep, "/")
             if _PANEL.search(f) and rel not in top:
                 panels.append((rel, os.path.getsize(os.path.join(dp, f))))
     return att, panels, secret
