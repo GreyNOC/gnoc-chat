@@ -119,6 +119,13 @@ def script_argv(argv):
     """argv as this system can start it: Windows runs no `#!` line, so a script gets its interpreter in front."""
     if not IS_WINDOWS or isinstance(argv, str) or not argv:
         return argv
+    if not os.path.dirname(argv[0]):
+        # npm, npx and tsc are .cmd files there, which start only by full path. Never one from the current folder: a
+        # repository could bring its own npm.cmd.
+        import shutil
+        found = shutil.which(argv[0])
+        if found and os.path.dirname(os.path.abspath(found)) != os.getcwd():
+            argv = [found, *argv[1:]]
     try:
         with open(argv[0], "rb") as fh:
             first = fh.readline(200)

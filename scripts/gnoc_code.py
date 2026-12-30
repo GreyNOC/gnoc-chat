@@ -76,6 +76,10 @@ _NOT_DEF = re.compile(r"^\s*(return|if|else|for|while|switch|catch|await|new|thr
                       r"^\s*[\w.]+\s*\(.*\)\s*;\s*$")
 
 
+# the "file:line:" in front of a hit; a Windows path has a ":" of its own after the drive letter
+_HIT = re.compile(r"^(?:[A-Za-z]:(?=[\\/]))?[^:]*:\d+:")
+
+
 def _rg(root, pattern, extra=(), timeout=45):
     """ripgrep when it is installed as a binary, else GNU grep -E (same \\s and \\b), skipping vendored dirs.
     A timeout returns what a search of this size can honestly give - nothing - instead of raising into the
@@ -115,7 +119,7 @@ def find_symbol(root, name, limit=40):
     pats = [re.compile(p) for p in _def_patterns(short)]
     defs = []
     for ln in hits:
-        text = ln.split(":", 2)[-1]
+        text = _HIT.sub("", ln)
         if not _NOT_DEF.match(text) and any(p.search(text) for p in pats):
             defs.append(ln)
     defs = list(dict.fromkeys(defs))

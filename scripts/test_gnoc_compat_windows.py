@@ -426,6 +426,26 @@ class AskingIsNotSignalling(unittest.TestCase):
         self.assertFalse(gnoc_session._alive(p.pid))
 
 
+class DrivesAndCommandFiles(unittest.TestCase):
+    def test_a_hit_line_loses_its_place_and_keeps_its_text(self):
+        import gnoc_code
+        for hit in (r"C:\Users\me\c.ts:2:  async turn(x: string) {", "/home/me/c.ts:2:  async turn(x: string) {"):
+            self.assertEqual(gnoc_code._HIT.sub("", hit), "  async turn(x: string) {")
+
+    def test_a_bare_command_gets_its_full_path_but_never_the_current_folders(self):
+        elsewhere, here = os.path.join(os.sep, "tools", "npm.cmd"), os.path.join(os.getcwd(), "npm.cmd")
+        with mock.patch.object(gnoc_compat, "IS_WINDOWS", True):
+            with mock.patch("shutil.which", lambda n: elsewhere):
+                self.assertEqual(gnoc_compat.script_argv(["npm", "test"]), [elsewhere, "test"])
+            with mock.patch("shutil.which", lambda n: here):
+                self.assertEqual(gnoc_compat.script_argv(["npm", "test"]), ["npm", "test"])
+
+    def test_the_hunting_gate_loads_on_its_own(self):
+        r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import gnoc_session",
+                            os.path.dirname(os.path.abspath(__file__))], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class NulIsNotAKeyboard(unittest.TestCase):
     def test_devnull(self):
         with open(os.devnull) as fh:

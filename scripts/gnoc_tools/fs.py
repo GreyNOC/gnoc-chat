@@ -806,7 +806,8 @@ def t_grep(ctx, pattern, path=".", glob=None, around=0, max_hits=5, ignore_case=
     if not files_only and not context:
         per = {}
         for l in lines:
-            f = l.split(":", 1)[0]
+            drive = 2 if os.name == "nt" and l[1:2] == ":" else 0   # C:\... has a ":" of its own
+            f = l[:drive] + l[drive:].split(":", 1)[0]
             per[f] = per.get(f, 0) + 1
         # one named file: grep prints no file name, so the count is the whole output
         capped = ([path] if len(lines) >= per_file else []) if one_file else [f for f, n in per.items() if n >= per_file]
