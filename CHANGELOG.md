@@ -5,6 +5,11 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+- **Several agents share one loaded model at once.** The engine starts llama-server with 4 parallel slots on a
+  unified KV cache (`-np 4 -kvu`, `gnoc engine parallel [auto | N]`, `GNOC_ENGINE_PARALLEL`): the slots share the
+  model's window, so one request still gets all of it, and concurrent requests (delegate, swarm) decode together
+  instead of queueing. Measured on an 8 GB RX 7700S: four concurrent requests on an 8B went from 25 to 51
+  tokens/s in all (a single request unchanged); on a 35B from 18 to 25. `gnoc engine parallel 1` turns it off.
 - **A long turn no longer has its reply cut off at the output limit.** The reasoning budget is clamped to the
   room the prompt leaves (the code toolset is ~14k tokens of a 32k window), compaction holds a share of the
   window back for the reply, and after a cut the turn folds its own older steps so the retry has room. A cut is

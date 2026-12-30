@@ -28,6 +28,8 @@ has to know which of the two is listening.
     gnoc engine context [auto | N] [--gpu NAME | --gpu all]
                                       the context window for each GPU: auto (the default) is the biggest window that
                                       keeps the whole model on that GPU; N fixes it (tokens, e.g. 32768 or 64k)
+    gnoc engine parallel [auto | N]   how many requests one loaded model answers at once: N slots share its window
+                                      (default 4, 1 = one at a time). Several agents then run together.
     gnoc engine update                the newest llama.cpp build, when there is one (older builds are removed)
     gnoc engine run <model> ["question"]
                                       talk to a model in this terminal (starts the server if it is not running)
@@ -65,6 +67,10 @@ Settings (environment):
     GNOC_ENGINE_EMBED_BATCH  the longest input an embedding takes at once, in tokens (default 4096); longer is cut
     GNOC_ENGINE_CTX          context window for every GPU: a number, or auto (default: what `gnoc engine context`
                              set for this GPU, else auto; 16384 on the CPU)
+    GNOC_ENGINE_PARALLEL     requests one loaded model answers at once: auto (default 4), a number 1..16, or 1/off.
+                             The slots share the window (unified KV); one request alone is as fast as before, and
+                             several agents (delegate, swarm) decode together: 4 at once on an 8B went from 25 to
+                             51 tokens/s in all, on a 35B from 18 to 25.
     GNOC_ENGINE_FIT_MARGIN   MiB of GPU memory auto leaves free for the desktop and other programs (default 1024;
                              320-512 when more would push layers of the model off the GPU)
     GNOC_ENGINE_AUTO_MAX     the largest window auto picks (default 131072)
@@ -126,7 +132,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.7.1"   # 1.7.1: an unload asked for during a load is kept; 1.7.0: tuned against stock llama-server (tight margin, MoE batches, q8 cache under 64k); 1.6.1: engram tables (--ple), load errors say why; 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
+VERSION = "1.8.0"   # 1.8.0: parallel slots (4) on a unified KV cache: several agents decode together; 1.7.1: an unload asked for during a load is kept; 1.7.0: tuned against stock llama-server (tight margin, MoE batches, q8 cache under 64k); 1.6.1: engram tables (--ple), load errors say why; 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
 HOME = os.environ.get("GNOC_ENGINE_HOME") or os.path.expanduser("~/.local/share/gnoc-chat/engine")
 MODELS = os.environ.get("GNOC_MODELS_DIR") or os.path.expanduser("~/.local/share/gnoc-chat/models")
 BLOBS = os.path.join(MODELS, "blobs")
@@ -153,6 +159,15 @@ LOG = os.path.join(HOME, "engine.log")
 DEFAULT_CTX = 32768   # the CPU, an embedding runner, or a llama.cpp too old to fit the window to the GPU
 with contextlib.suppress(ValueError):
     DEFAULT_CTX = max(2048, int(os.environ.get("GNOC_ENGINE_CTX", "32768")))
+# PARALLEL SLOTS (2026-12-30): the harness runs several agents at once (delegate / swarm: 3 by default, up to 8),
+# each its own request. llama-server with ONE slot answers them one after another: 3 requests of 96 tokens on the
+# 35B took 15.9 s together (18.1 tok/s). With -np 4 on a unified KV cache (-kvu) 3 ran in 13.6 s (21.1 tok/s) and 4
+# in 15.2 s (25.3 tok/s), while one request alone stayed as fast as before (21.4 vs 21.2 tok/s). On an 8B that fits
+# the GPU, 4 at once went from 25.2 to 50.8 tok/s in all (single request unchanged, 22.4 vs 22.5). Unified KV is
+# what keeps the window: plain -np N gives each slot ctx/N tokens, so slots are only used on a build that knows
+# -kvu; the shared pool is the model's window, and llama.cpp pauses the newest request when it overflows.
+DEFAULT_PARALLEL = 4
+MAX_PARALLEL = 16
 # CONTEXT PER GPU (GreyNOC 2026-11-25: "can we have the harness assign context allotments based on the user's
 # hardware? or give the user the choice of how much context on each gpu"). "auto", the default, starts llama-server
 # with -c 0 and llama.cpp's own fit: the biggest window that keeps EVERY layer on the GPU with FIT_MARGIN MiB left
@@ -2557,6 +2572,44 @@ def ctx_choice(name=None):
     return v or parse_ctx(d.get("*")) or "auto"
 
 
+def _parallel_file():
+    return os.path.join(HOME, "parallel.json")
+
+
+def parallel_settings():
+    """{'slots': 'auto' | N}, what `gnoc engine parallel` saved."""
+    try:
+        with open(_parallel_file()) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def parse_parallel(v):
+    """'auto' (the default), or a slot count 1..MAX_PARALLEL; 0/off/1 -> 1; None when it is neither."""
+    t = str(v if v is not None else "").strip().lower()
+    if t in ("", "auto", "default"):
+        return "auto"
+    if t in ("off", "no", "none", "false", "single"):
+        return 1
+    if re.fullmatch(r"\d+", t):
+        return max(1, min(MAX_PARALLEL, int(t)))
+    return None
+
+
+def parallel_choice():
+    """How many requests one runner answers at once: GNOC_ENGINE_PARALLEL, else `gnoc engine parallel`, else 4.
+    With unified KV the slots share the model's window; one request alone is served as fast as with one slot."""
+    env = parse_parallel(os.environ.get("GNOC_ENGINE_PARALLEL", ""))
+    if isinstance(env, int):
+        return env
+    saved = parse_parallel(parallel_settings().get("slots"))
+    if isinstance(saved, int):
+        return saved
+    return DEFAULT_PARALLEL
+
+
 def can_fit_ctx():
     """True when the window can be fitted to a real GPU: one is there, and this llama.cpp has --fit-ctx."""
     if soft_gpu_marked() or "none" in shlex.split(os.environ.get("GNOC_ENGINE_ARGS", "")):
@@ -3457,8 +3510,19 @@ class Runner:
         self.log = os.path.join(runners_dir(), re.sub(r"[^\w.-]+", "_", self.name)[-80:] + ".log")
         self.proc = None
 
+    def _slots(self, exe):
+        """Requests this runner answers at once: 1 for vectors, and on a build without --kv-unified (plain -np N
+        would split the window between the slots), else parallel_choice(). With -kvu the slots share the one
+        window: a request alone still gets all of it, and several decode together."""
+        self.parallel = 1
+        if getattr(self, "embed", False) or not server_supports(exe, "--kv-unified"):
+            return 1
+        self.parallel = parallel_choice()
+        return self.parallel
+
     def _command(self, exe):
-        """The llama-server command line for this model: one slot with the whole window, no web page, no network."""
+        """The llama-server command line for this model: the whole window (shared by the slots when the build has
+        unified KV), no web page, no network."""
         free = free_vram_mib() if not getattr(self, "cpu_only", False) else None
         free_b = (free << 20) if free is not None else gpu()[1]
         auto, size, kv, spill = getattr(self, "auto", False), int(self.man.get("size") or 0), [], False
@@ -3480,8 +3544,10 @@ class Runner:
         win = (["-c", "0", "--fit-target", str(self.margin), "--fit-ctx", str(AUTO_MIN)] if auto else
                ["-c", str(self.ctx)] + (["--fit-target", str(self.margin)]
                                         if self.margin != 1024 and server_supports(exe, "--fit-target") else []))
+        slots = self._slots(exe)
         cmd = [exe, "-m", blob_path(self.man["model"]), "--host", "127.0.0.1", "--port", str(self.port),
-               *win, "-np", "1", "--no-webui", "--offline", "--jinja", "-lv", "4",
+               *win, "-np", str(slots), *(["-kvu"] if slots > 1 else []),
+               "--no-webui", "--offline", "--jinja", "-lv", "4",
                # prompt batch 512, as Ollama runs it: 2048 was ~2-4% slower on long prompts on an RX 7700S (Vulkan),
                # and 1024/2048 micro-batches slower still (engine QAQC against Ollama, 2026-11-23)
                *self._batch_args()]
@@ -4789,6 +4855,7 @@ def ps():
                     "digest": r.man.get("digest") or "", "details": _details(r.man),
                     "expires_at": exp.isoformat(), "size_vram": r.size_vram(), "context_length": r.ctx,
                     "context_auto": bool(getattr(r, "auto", False)), "runner": "llamacpp",
+                    "parallel": int(getattr(r, "parallel", 1) or 1),
                     "active": max(0, int(getattr(r, "active", 0) or 0) - int(getattr(r, "reading_ahead", 0)))})
         if r.man.get("mmproj") and r.text_only():
             out[-1]["vision_note"] = (f"text only: llama.cpp {build_info().get('tag') or ''} cannot load its vision "
@@ -6002,7 +6069,8 @@ def _status():
     print(f"  store       {MODELS}  ({len(models())} models)")
     if kind == "gnoc":
         for m in api(at, "/api/ps", timeout=5).get("models") or []:
-            print(f"  loaded      {m['name']}  ctx {m.get('context_length')}  {_where(m)}")
+            print(f"  loaded      {m['name']}  ctx {m.get('context_length')}  {_where(m)}"
+                  + (f"  {int(m['parallel'])} slots at once" if int(m.get("parallel") or 1) > 1 else ""))
     return 0
 
 
@@ -6080,7 +6148,9 @@ def _cmd_ps(rest, opt):
         return 1
     rows = api(_at(), "/api/ps", timeout=5).get("models") or []
     for m in rows:
-        print(f"  {m['name']:<60} ctx {m.get('context_length')}  {_where(m)}  until {str(m.get('expires_at'))[11:19]}")
+        print(f"  {m['name']:<60} ctx {m.get('context_length')}"
+              + (f"  {int(m['parallel'])} slots" if int(m.get("parallel") or 1) > 1 else "")
+              + f"  {_where(m)}  until {str(m.get('expires_at'))[11:19]}")
         if m.get("gpu_note"):
             print(f"    {m['gpu_note']}")
         if m.get("vision_note"):
@@ -6140,6 +6210,42 @@ def _cmd_context(rest, opt):
     if isinstance(v, int) and v > 32768:
         print(_say("  a fixed window bigger than the GPU holds moves model layers to the CPU, which is much slower: "
                    "auto never does"))
+    return 0
+
+
+def _parallel_words(v):
+    return ("auto: 4 slots (several agents answer together)" if v == "auto"
+            else f"{int(v)} slot" + ("s" if int(v) != 1 else ""))
+
+
+def _cmd_parallel(rest, opt):
+    """gnoc engine parallel [auto | N]: how many requests one loaded model answers at once (slots share the window)."""
+    if not rest:
+        print(f"  parallel   {_parallel_words(parallel_choice())}"
+              + ("   (set by GNOC_ENGINE_PARALLEL)"
+                 if isinstance(parse_parallel(os.environ.get("GNOC_ENGINE_PARALLEL")), int) else ""))
+        saved = parse_parallel(parallel_settings().get("slots"))
+        if isinstance(saved, int):
+            print(f"  saved      {_parallel_words(saved)}")
+        print(_say("  change it: gnoc engine parallel auto | 4 | 1   (1 = one request at a time; the slots share "
+                   "the window)"))
+        return 0
+    v = parse_parallel(rest[0])
+    if v is None:
+        print(_say("usage: gnoc engine parallel [auto | N]   (N slots, 1..16; 0 or off = 1)"))
+        return 2
+    os.makedirs(HOME, exist_ok=True)
+    tmp = _parallel_file() + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"slots": v}, f, indent=1)
+    os.replace(tmp, _parallel_file())
+    print(f"parallel: {_parallel_words(v)}")
+    at = _at()
+    if who(at, 1) == "gnoc":   # a runner keeps the slots it was started with: free it so the next load uses them
+        for m in api(at, "/api/ps", timeout=5).get("models") or []:
+            with contextlib.suppress(Exception):
+                api(at, "/api/generate", {"model": m["name"], "keep_alive": 0}, timeout=60)
+                print(f"  unloaded {m['name']}: it loads with {_parallel_words(v)} on its next request")
     return 0
 
 
@@ -6780,7 +6886,8 @@ COMMANDS = {"help": (_cmd_help, False), "-h": (_cmd_help, False), "--help": (_cm
             "logs": (_cmd_logs, False), "search": (_cmd_search, True), "files": (_cmd_files, True),
             "share": (_cmd_share, False), "self-update": (_cmd_self_update, False),
             "image": (_cmd_image, True), "image-install": (_cmd_image_install, False),
-            "context": (_cmd_context, False), "check": (_cmd_check, False), "repair": (_cmd_repair, True),
+            "context": (_cmd_context, False), "parallel": (_cmd_parallel, False),
+            "check": (_cmd_check, False), "repair": (_cmd_repair, True),
             "quantize": (_cmd_quantize, True)}
 
 
