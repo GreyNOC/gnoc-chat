@@ -7,6 +7,7 @@ import time
 
 WS = (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(WS, "scripts"))
+import gnoc_compat  # noqa: E402
 import gnoc_session as S  # noqa: E402
 
 FAIL = []
@@ -36,7 +37,7 @@ try:
 
     # the lane harness must get PAST the session gate (it will then fail on its own
     # preconditions - empty brief/probes, ollama - which is exactly what we want to see)
-    r = subprocess.run(["bash", os.path.join(WS, "scripts/opencode-lane.sh"),
+    r = subprocess.run([gnoc_compat.BASH, os.path.join(WS, "scripts/opencode-lane.sh"),
                         "program-104", "zzz-gate-test", "/dev/null", "/dev/null"],
                        capture_output=True, text=True, cwd=WS, timeout=60)
     out = (r.stdout + r.stderr)

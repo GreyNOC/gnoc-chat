@@ -20,6 +20,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import gnoc_compat  # noqa: E402
 
 import gnoc_agent as G  # noqa: E402
 import gnoc_bg  # noqa: E402
@@ -328,7 +329,7 @@ class TheScopeHookIsNotFooledByLookalikes(unittest.TestCase):
     def run_hook(self, cmd):
         ws = os.path.dirname(HERE)
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": f"HUNT_TARGET=gatewayco {cmd}"}, "cwd": ws})
-        return subprocess.run(["bash", os.path.join(ws, ".claude/hooks/scope-gate.sh")], input=payload, text=True,
+        return subprocess.run([gnoc_compat.BASH, os.path.join(ws, ".claude/hooks/scope-gate.sh")], input=payload, text=True,
                               capture_output=True, cwd=ws, timeout=30).returncode
 
     def test(self):

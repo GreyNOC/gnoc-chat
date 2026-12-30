@@ -506,7 +506,8 @@ class ProviderConfig(unittest.TestCase):
         self.assertTrue(ok)
         with open(self.custom) as f:
             self.assertNotIn("wire", json.load(f)["plain"])
-        self.assertEqual(oct(os.stat(self.custom).st_mode & 0o777), "0o600")
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(oct(os.stat(self.custom).st_mode & 0o777), "0o600")
 
     def test_an_unknown_wire_is_refused_and_a_bad_stored_one_skipped(self):
         ok, msg = gnoc_cloud.add_provider("x", "http://127.0.0.1:9", "m", api_key=KEY, wire="cohere")
@@ -526,7 +527,8 @@ class ProviderConfig(unittest.TestCase):
             self.assertTrue(ok)
             with open(gnoc_cloud.SECRETS) as f:
                 self.assertIn("ANTHROPIC_API_KEY=" + KEY, f.read())
-            self.assertEqual(oct(os.stat(gnoc_cloud.SECRETS).st_mode & 0o777), "0o600")
+            if os.name != "nt":   # Windows has no owner-only mode bits
+                self.assertEqual(oct(os.stat(gnoc_cloud.SECRETS).st_mode & 0o777), "0o600")
             url, mdl, hdrs = gnoc_cloud.endpoint("anthropic")
             os.environ.pop("ANTHROPIC_API_KEY", None)
         self.assertTrue(url.endswith("/v1/messages"))

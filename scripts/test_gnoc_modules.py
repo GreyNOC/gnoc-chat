@@ -41,7 +41,8 @@ import gnoc_oast as OAST  # noqa: E402
 import gnoc_plan as PLAN  # noqa: E402
 import gnoc_ws as WS  # noqa: E402
 
-ROOT = os.geteuid() == 0  # chmod does not stop root, so the "not writable" cases are skipped there
+# chmod does not stop root, nor anybody writing INTO a folder on Windows: the "not writable" cases are skipped there
+ROOT = os.name == "nt" or os.geteuid() == 0
 
 
 def _readonly(path):
@@ -360,7 +361,7 @@ class Monitor(Tmp):
         MON.prune(keep=0)
         self.assertTrue(os.path.exists(MON._path(sid, "json")))
 
-    @unittest.skipIf(ROOT, "root ignores file modes")
+    @unittest.skipIf(ROOT, "root, and Windows for a folder, ignore file modes")
     def test_unwritable_registry_never_raises(self):
         os.makedirs(MON.DIR)
         _readonly(MON.DIR)
@@ -723,7 +724,7 @@ class Goal(Tmp):
         self.assertEqual(errs, [])
         self.assertEqual(GOAL.load()["text"], "achieve ato on gatewayco")
 
-    @unittest.skipIf(ROOT, "root ignores file modes")
+    @unittest.skipIf(ROOT, "root, and Windows for a folder, ignore file modes")
     def test_unwritable_goal_dir_reports_instead_of_raising(self):
         GOAL.set_goal("achieve ato on gatewayco")
         _readonly(os.path.dirname(GOAL.PATH))
@@ -882,7 +883,7 @@ class Learn(Tmp):
 
     def test_correction_on_unwritable_book_does_not_raise(self):
         if ROOT:
-            self.skipTest("root ignores file modes")
+            self.skipTest("root, and Windows for a folder, ignore file modes")
         os.makedirs(L.DIR, exist_ok=True)
         _readonly(L.DIR)
         self.assertIsNone(L.capture_correction("Never put the handle in the User-Agent header"))
@@ -899,7 +900,7 @@ class Learn(Tmp):
         self.assertTrue(L.reinforce("L1"))
         self.assertTrue(L.retire("L1", "test"))
 
-    @unittest.skipIf(ROOT, "root ignores file modes")
+    @unittest.skipIf(ROOT, "root, and Windows for a folder, ignore file modes")
     def test_recall_on_unwritable_book_still_returns(self):
         L.add("Always fire the serial control before the burst", "the user said so", "pref", "*", "greynoc")
         _readonly(L.DIR)
@@ -958,7 +959,7 @@ class Modes(Tmp):
         self.assertEqual(MODES.check_verdict(127, "")[0], "not-run")
         self.assertEqual(MODES.check_verdict(1, "ModuleNotFoundError: x")[0], "not-run")
         self.assertEqual(MODES.check_verdict(0, None)[0], "clean")
-        self.assertTrue(MODES.normalize_check("assert f(1)==2", ("m",)).startswith("python3 -c 'from m import *"))
+        self.assertTrue(MODES.normalize_check("assert f(1)==2", ("m",)).startswith(f"{MODES.python_cmd()} -c 'from m import *"))
         self.assertEqual(MODES.normalize_check("pytest -q"), "pytest -q")
 
     def test_verify_findings_no_fd_leak_and_missing_fields(self):

@@ -57,7 +57,8 @@ class Rules(Base):
         self.assertTrue(P.remove(1)[0])
         self.assertEqual([r[2] for r in P.rows()], ["bash(pytest *)"])
         self.assertFalse(P.remove(9)[0])
-        self.assertEqual(os.stat(P.path()).st_mode & 0o077, 0)   # the file is private
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(os.stat(P.path()).st_mode & 0o077, 0)   # the file is private
 
     def test_what_cannot_be_allowed(self):
         for rule in ("bash(*)", "bash", "bg(*)", "scan", "claude_worker", "desktop", "git(push *)", "nonsense rule"):

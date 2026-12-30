@@ -319,7 +319,8 @@ class Backends(Home):
         tmr = open(os.path.join(d, "gnoc-schedule-1a2b3c4d.timer")).read()
         self.assertIn('ExecStart="/opt/gnoc 1/gnoc" "schedule" "run" "1a2b3c4d"', svc)
         self.assertIn("OnCalendar=Mon,Tue,Wed,Thu,Fri *-*-* 9:0:00", tmr)
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(d, "gnoc-schedule-1a2b3c4d.timer")).st_mode), 0o600)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(d, "gnoc-schedule-1a2b3c4d.timer")).st_mode), 0o600)
         self.assertIn(["systemctl", "--user", "enable", "--now", "gnoc-schedule-1a2b3c4d.timer"],
                       [c for c, _ in r.calls])
         S.uninstall(rec, runner=r)
@@ -386,8 +387,10 @@ class AddListRemove(Home):
         self.assertEqual(rec["prompt"], "summarise the CI failures")
         self.assertEqual(rec["snapshot"]["effort"], "low")
         self.assertEqual(rec["snapshot"]["model"]["lead"], "fake-lead")
-        self.assertEqual(stat.S_IMODE(os.stat(S._rec_path(sid)).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(S.sched_dir()).st_mode), 0o700)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(S._rec_path(sid)).st_mode), 0o600)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(S.sched_dir()).st_mode), 0o700)
         self.assertEqual(rec["caps"], {"wall_s": 900, "tokens": 200000})   # the README's 15 minutes / ~200k tokens
         listing = S.command("list")
         for want in (sid, "cron '0 9 * * 1-5'", "allow bash(pytest *)", "deny bash(rm -rf *)", "effort low",
@@ -495,7 +498,8 @@ class ARun(Home):
 
     def report(self, text):
         path = text.rsplit("report ", 1)[1].strip()
-        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         with open(path) as fh:
             return fh.read()
 
@@ -566,7 +570,8 @@ class ARun(Home):
         code, text = S.run("c0ffee01")
         self.assertIn("written to the file", text)
         out = S.out_dir("c0ffee01")
-        self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o700)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o700)
         self.assertEqual(len([f for f in os.listdir(out) if f.endswith(".md")]), 1)
 
     def test_desktop_delivery(self):

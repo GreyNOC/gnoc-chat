@@ -27,6 +27,7 @@ APP = os.path.dirname(HERE)
 INSTALL_SH = next((p for p in (os.path.join(HERE, "gnoc_release_files", "install.sh"), os.path.join(APP, "install.sh"))
                    if os.path.isfile(p)), os.path.join(APP, "install.sh"))
 sys.path.insert(0, HERE)
+import gnoc_compat  # noqa: E402
 
 import gnoc_agent as G  # noqa: E402,F401 - the suite's convention: the facade loads first
 import gnoc_platform as P  # noqa: E402
@@ -185,7 +186,7 @@ class Installer(unittest.TestCase):
         base = {"HOME": self.home, "SHELL": "/bin/bash",
                 "PATH": os.pathsep.join([*path_extra, self.py_dir, "/usr/bin", "/bin"]), "PYTHON": sys.executable}
         base.update(env)
-        r = subprocess.run(["bash", os.path.join(self.app, "install.sh")], env=base, capture_output=True,
+        r = subprocess.run([gnoc_compat.BASH, os.path.join(self.app, "install.sh")], env=base, capture_output=True,
                            text=True, timeout=60, stdin=subprocess.DEVNULL)
         return r.returncode, r.stdout + r.stderr
 

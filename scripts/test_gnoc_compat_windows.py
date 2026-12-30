@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -353,6 +354,38 @@ class WindowsCommandResults(unittest.TestCase):
         self.assertIn("drive letter D:", note)
         self.assertIn("NEW PowerShell", note)
         self.assertIn("never run the same command twice", " ".join(note.split()))
+
+
+class WindowsPathsInTheGuards(unittest.TestCase):
+    """2026-12-30, from the Windows test run: guards that compared text missed the other slash and letter case."""
+
+    def test_a_save_waits_for_a_reader_then_lands(self):
+        calls = []
+
+        def busy(src, dst):
+            calls.append(src)
+            if len(calls) < 3:
+                raise PermissionError(13, "in use")
+        with mock.patch.object(os, "replace", busy):
+            gnoc_compat._patch_replace()
+            os.replace("a", "b")
+        self.assertEqual(len(calls), 3)
+
+    def test_a_lasting_refusal_is_still_raised(self):
+        def never(src, dst):
+            raise PermissionError(13, "denied")
+        with mock.patch.object(os, "replace", never):
+            gnoc_compat._patch_replace(wait_s=0.03)
+            self.assertRaises(PermissionError, os.replace, "a", "b")
+
+    def test_the_plugins_folder_is_refused_in_either_slash_and_case(self):
+        import gnoc_plugins
+        with mock.patch.object(gnoc_plugins, "_home", lambda: r"C:\Users\Me\gnochome"), \
+                mock.patch.object(gnoc_plugins, "plugins_dir", lambda: r"C:\Users\Me\gnochome\plugins"), \
+                mock.patch.object(os, "name", "nt"):
+            for cmd in ("cp x.py C:/Users/Me/gnochome/plugins/", r"copy x.py c:\users\me\GNOCHOME\Plugins\x.py"):
+                self.assertIn("refused", str(gnoc_plugins.model_write_refusal("bash", {"command": cmd})), cmd)
+            self.assertIsNone(gnoc_plugins.model_write_refusal("bash", {"command": r"copy x.py C:\work\plugins\x.py"}))
 
 
 if __name__ == "__main__":

@@ -98,7 +98,8 @@ class Registry(Tmp):
     def test_a_node_is_saved_owner_only_and_reloaded(self):
         self.node()
         self.assertEqual(M.load_nodes()["lab"]["addr"], "192.168.1.20:11434")
-        self.assertEqual(oct(os.stat(self.nodes).st_mode & 0o777), "0o600")
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(oct(os.stat(self.nodes).st_mode & 0o777), "0o600")
         self.assertEqual(M.node_hosts(), {"lab": "192.168.1.20:11434"})
 
     def test_a_record_edited_to_the_internet_is_ignored(self):
@@ -225,7 +226,8 @@ class Bootstrap(unittest.TestCase):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 self.assertEqual(N.cmd_bootstrap(Namespace(out=path)), 0)
-            self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
+            if os.name != "nt":   # Windows has no owner-only mode bits
+                self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
             self.assertIn("GNOC_NODE_BOOTSTRAP", open(path).read())
             self.assertIn("wrote", out.getvalue())
 

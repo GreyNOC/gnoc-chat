@@ -85,7 +85,8 @@ class Econ(unittest.TestCase):
         for n in E.ROSTER + ("hunter", "chat"):
             self.assertEqual(b[n], 1000, n)
         self.assertEqual(b["treasury"], 100000)
-        self.assertEqual(oct(os.stat(E._key_path()).st_mode & 0o777), "0o600")
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(oct(os.stat(E._key_path()).st_mode & 0o777), "0o600")
         ok, n, _ = E.verify_chain()
         self.assertTrue(ok)
         self.assertEqual(n, len(E.ROSTER) + 3)

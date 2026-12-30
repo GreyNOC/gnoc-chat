@@ -21,6 +21,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
+import gnoc_compat  # noqa: E402
 
 
 def _load_script(name):
@@ -97,7 +98,8 @@ class ScreenshotTempFilesArePrivate(unittest.TestCase):
         self.assertNotEqual(a, b)
         for p in (a, b):
             self.assertTrue(os.path.isfile(p))
-            self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
+            if os.name != "nt":   # Windows has no owner-only mode bits
+                self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
 
     def test_no_mktemp_left(self):
         with open(os.path.join(HERE, "gnoc_computer.py"), encoding="utf-8") as fh:
@@ -263,7 +265,7 @@ class ImmunefiScopeUsesTheFetchedJson(unittest.TestCase):
             fh.write("import json\nprint(json.dumps(%r))\n" % (self.FAKE,))
 
     def _run(self, *args):
-        return subprocess.run(["bash", os.path.join(self.root, "scripts", "immunefi-scope.sh"), *args],
+        return subprocess.run([gnoc_compat.BASH, os.path.join(self.root, "scripts", "immunefi-scope.sh"), *args],
                               capture_output=True, text=True, timeout=60)
 
     def test_fetched_assets_reach_scope_and_program(self):

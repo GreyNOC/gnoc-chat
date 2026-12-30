@@ -363,8 +363,10 @@ class StateAndScopeHardening(_Tmp):
 
     def test_state_files_and_directory_are_private(self):
         G.save_profile(G.load_profile())
-        self.assertEqual(stat.S_IMODE(os.stat(G.STATE).st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(os.stat(G._path("profile", None)).st_mode), 0o600)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(G.STATE).st_mode), 0o700)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(G._path("profile", None)).st_mode), 0o600)
 
     def test_baseline_can_be_reset_only_on_request(self):
         G.save_baseline({"initialized": True, "neighbors": {}})
@@ -539,7 +541,8 @@ class AlertsAndTriageHardening(unittest.TestCase):
         a, _ = A.raise_alert(title="x\x1b[2J", evidence="abc")
         self.assertEqual(a["evidence"], ["abc"])
         self.assertNotIn("\x1b", a["title"])
-        self.assertEqual(stat.S_IMODE(os.stat(A.STORE).st_mode), 0o600)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(stat.S_IMODE(os.stat(A.STORE).st_mode), 0o600)
 
     def test_malformed_event_does_not_break_the_queue(self):
         with open(A.STORE, "w") as fh:

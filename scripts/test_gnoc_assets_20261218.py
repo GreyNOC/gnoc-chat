@@ -26,6 +26,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import gnoc_compat  # noqa: E402
 import gnoc_assets as A  # noqa: E402
 import gnoc_agent as G  # noqa: E402
 import gnoc_endpoint as E  # noqa: E402
@@ -848,7 +849,7 @@ class HookGate(unittest.TestCase):
         # a known-good PATH: another test in the same process can leave a stripped PATH behind, and the
         # hook fails OPEN when its jq call is not found (the exact reason this is asserted in setUp too)
         env["PATH"] = os.pathsep.join(["/usr/bin", "/bin", os.environ.get("PATH", "")])
-        p = subprocess.run(["bash", self.hook], input=json.dumps(payload), capture_output=True, text=True,
+        p = subprocess.run([gnoc_compat.BASH, self.hook], input=json.dumps(payload), capture_output=True, text=True,
                            env=env, cwd=self.ws, timeout=30)
         return p.returncode, (p.stderr or p.stdout).strip()
 

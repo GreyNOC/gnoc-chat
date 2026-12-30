@@ -563,7 +563,7 @@ class EnsureWorkspace(unittest.TestCase):
         os.symlink(mine, self.hooks)
         self.run_it()
         self.run_it(jq=False)
-        self.assertEqual(os.readlink(self.hooks), mine)
+        self.assertTrue(os.path.samefile(self.hooks, mine))   # readlink adds \\?\ on Windows
 
     def test_an_install_without_shipped_hooks_only_makes_folders(self):
         shutil.rmtree(os.path.join(self.app, "harness"))

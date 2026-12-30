@@ -94,7 +94,7 @@ def tests_for(r, changed, cap=6):
             if hit:
                 scored[t] = max(len(k) for k in hit)
     ranked = sorted(scored, key=lambda t: (-scored[t], len(t)))
-    return [os.path.relpath(t, r) for t in ranked[:cap]]
+    return [os.path.relpath(t, r).replace(os.sep, "/") for t in ranked[:cap]]   # "/" on Windows too, as git prints
 
 
 def narrow_test_hint(r, changed):

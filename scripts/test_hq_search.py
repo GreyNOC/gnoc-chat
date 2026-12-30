@@ -22,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HQ = os.path.join(HERE, "hq")
 LIVE_DB = os.path.join(HERE, "..", ".hunt-index", "hunts.db")
 sys.path.insert(0, HERE)
+import gnoc_compat  # noqa: E402
 import hq_search  # noqa: E402
 
 DDL = """
@@ -59,7 +60,7 @@ def build_fixture(path):
 
 
 def hq(db, *words, timeout=60):
-    return subprocess.run([HQ, "search", *words], capture_output=True, text=True, timeout=timeout,
+    return subprocess.run([gnoc_compat.BASH, HQ, "search", *words], capture_output=True, text=True, timeout=timeout,
                           env=dict(os.environ, HUNT_DB=db), stdin=subprocess.DEVNULL)
 
 

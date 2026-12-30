@@ -50,8 +50,8 @@ class Base(unittest.TestCase):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="gnoc-p10-"))
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(self.home)
-        self.saved_env = {k: os.environ.get(k) for k in ("HOME",)}
-        os.environ["HOME"] = self.home
+        self.saved_env = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE")}
+        os.environ["HOME"] = os.environ["USERPROFILE"] = self.home
         gnoc_secrets.register_extra("TEST_KEY", SECRET)
 
     def tearDown(self):
@@ -301,7 +301,8 @@ class TheCommandLine(Base):
         dest = os.path.join(self.tmp, "sub", "export.jsonl")
         code, out, err = self.run_cli(["--format", "openai", "--from", p, "--out", dest])
         self.assertEqual((code, out), (0, ""))
-        self.assertEqual(os.stat(dest).st_mode & 0o777, 0o600)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(os.stat(dest).st_mode & 0o777, 0o600)
         with open(dest) as f:
             T.validate_openai(json.loads(f.readline()))
         self.assertIn(dest, err)
@@ -391,7 +392,8 @@ class HeldActionsAreHeld(Base):
         finally:
             os.chdir(here)
         self.assertEqual(G._ACTIVE_ROOT[0], self.root)
-        self.assertEqual(os.stat(out).st_mode & 0o777, 0o600)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(os.stat(out).st_mode & 0o777, 0o600)
         with open(out) as f:
             rec = json.load(f)
         self.assertEqual((rec["id"], [h["tool"] for h in rec["held"]]), ("c1", ["write_file"]))
@@ -518,7 +520,8 @@ class TheBatchPool(Base):
         self.assertEqual([r["id"] for r in res], [f"p{n}" for n in range(1, 6)])
         self.assertTrue(all(1 <= r["running"] <= 2 for r in res), [r["running"] for r in res])
         self.assertEqual(summary["ok"], 5)
-        self.assertEqual(os.stat(os.path.join(self.out, "trajectories.jsonl")).st_mode & 0o777, 0o600)
+        if os.name != "nt":   # Windows has no owner-only mode bits
+            self.assertEqual(os.stat(os.path.join(self.out, "trajectories.jsonl")).st_mode & 0o777, 0o600)
 
     def test_a_timeout_kills_the_child_and_its_children(self):
         t0 = time.time()

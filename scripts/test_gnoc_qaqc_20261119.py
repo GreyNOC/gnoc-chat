@@ -97,6 +97,7 @@ class ReadOnlyBashMeansReadOnly(unittest.TestCase):
     def test_writes_are_not_read_only(self):
         self.assertEqual([c for c in self.WRITES if G._bash_readonly(c)], [])
 
+    @unittest.skipIf(os.name == "nt", "the agent's shell is PowerShell there: bash quoting is not modelled, so it asks")
     def test_reads_stay_read_only(self):
         self.assertEqual([c for c in self.READS if not G._bash_readonly(c)], [])
 
@@ -360,7 +361,7 @@ class TestDiscovery(Repo):
         self.assertTrue(T._TEST_NAME.search("foo_test.py"))
         self.write("pkg/sub/tests/test_a.py", "")
         self.write("scripts/test_b.py", "")
-        found = {os.path.relpath(p, self.repo) for p in T.find_test_files(self.repo)}
+        found = {os.path.relpath(p, self.repo).replace(os.sep, "/") for p in T.find_test_files(self.repo)}
         self.assertIn("pkg/sub/tests/test_a.py", found)
         self.assertIn("scripts/test_b.py", found)
 
@@ -428,7 +429,7 @@ class PromptLine(Repo):
         with open(os.path.join(home, "notes.txt"), "w") as f:
             f.write("HOME NOTE")
         self.write("README.md", "README BODY")
-        with mock.patch.dict(os.environ, {"HOME": home}):
+        with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
             out = G.expand_mentions("see @~/notes.txt and @README.md.")
         self.assertIn("HOME NOTE", out)
         self.assertIn("README BODY", out)

@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+import gnoc_compat
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPORTS_SH = os.path.join(HERE, "reports.sh")
 
@@ -13,7 +15,7 @@ REPORTS_SH = os.path.join(HERE, "reports.sh")
 def build_status(ws):
     """Run `reports.sh status` against a fixture workspace and return the generated STATUS.md."""
     env = dict(os.environ, WS=ws)
-    subprocess.run(["bash", REPORTS_SH, "status"], env=env, cwd=ws,
+    subprocess.run([gnoc_compat.BASH, REPORTS_SH, "status"], env=env, cwd=ws,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
     with open(os.path.join(ws, "reports", "STATUS.md")) as fh:
         return fh.read()
@@ -97,7 +99,7 @@ class DraftCountPerProgram(unittest.TestCase):
                     with open(os.path.join(d, "HELD-REASON.md"), "w") as fh:
                         fh.write("**Unlock:** a second account\n")
         # WS: this checkout's own workspace (reports.sh otherwise falls back to its install default)
-        subprocess.run(["bash", REPORTS_SH, "status"],
+        subprocess.run([gnoc_compat.BASH, REPORTS_SH, "status"],
                        capture_output=True, text=True, timeout=180, cwd=ws, env=dict(os.environ, WS=ws))
         self.text = open(os.path.join(ws, "reports/STATUS.md")).read()
         self.ws = ws
@@ -138,7 +140,7 @@ class UnderscoreProgramHandles(unittest.TestCase):
     def setUp(self):
         import subprocess
         self.ws = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        subprocess.run(["bash", os.path.join(self.ws, "scripts/reports.sh"), "status"],
+        subprocess.run([gnoc_compat.BASH, os.path.join(self.ws, "scripts/reports.sh"), "status"],
                        capture_output=True, text=True, timeout=180, cwd=self.ws, env=dict(os.environ, WS=self.ws))
         self.rows = [ln.split("\t") for ln in
                      open(os.path.join(self.ws, ".claude/state/hunt-loop/pipeline.tsv")).read().splitlines()

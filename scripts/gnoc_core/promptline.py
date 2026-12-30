@@ -192,7 +192,8 @@ def export_transcript(agent, path=None):
         "WS", "_now", "_title_of", "contextlib", "json", "os", "re", "root",
     )
     if path:
-        if not re.fullmatch(r"[\w./~-]+", path):
+        # a Windows path also has a drive letter and backslashes; the folder check below still bounds it
+        if not re.fullmatch(r"(?:[A-Za-z]:)?[\w./\\~-]+" if os.name == "nt" else r"[\w./~-]+", path):
             return None, "usage: /export [name.md]  (letters, digits, / . _ - ~ only)"
         if not path.endswith(".md"):
             path += ".md"

@@ -1263,7 +1263,8 @@ class SharedWithAnotherComputer(unittest.TestCase):
             conf = E.share(True, 11471)
             self.assertEqual(conf["addr"], "0.0.0.0:11471")
             self.assertGreaterEqual(len(conf["key"]), 24)
-            self.assertEqual(os.stat(os.path.join(self.tmp, "share.json")).st_mode & 0o777, 0o600)
+            if os.name != "nt":   # Windows has no owner-only mode bits
+                self.assertEqual(os.stat(os.path.join(self.tmp, "share.json")).st_mode & 0o777, 0o600)
             self.assertEqual(E.addr(), ("0.0.0.0", 11471))
             self.assertEqual(E.engine_key(), conf["key"])
             self.assertEqual(E.share(True)["key"], conf["key"], "a second share on keeps the paired key")

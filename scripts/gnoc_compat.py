@@ -567,6 +567,25 @@ def hide_child_consoles():
     subprocess.Popen._gnoc_hidden = True
 
 
+def _patch_replace(wait_s=0.5):
+    """os.replace on Windows fails while ANOTHER process or thread has the target open, even only to read it; POSIX
+    just swaps the name. Every state file here is saved with os.replace and read by other chats, so a save that met
+    a reader raised PermissionError and was lost. Retry for a moment; a refusal that lasts is still raised."""
+    import time
+    real = os.replace
+
+    def replace(src, dst, **kw):
+        end = time.monotonic() + wait_s
+        while True:
+            try:
+                return real(src, dst, **kw)
+            except PermissionError:
+                if time.monotonic() >= end:
+                    raise
+                time.sleep(0.01)
+    os.replace = replace
+
+
 def install():
     """Make the Windows process look enough like POSIX for gnoc. A no-op anywhere else, and idempotent."""
     if not IS_WINDOWS or _INSTALLED[0]:
@@ -579,6 +598,7 @@ def install():
     except ImportError:
         sys.modules["readline"] = _readline_module()
     _patch_select()
+    _patch_replace()
     import signal
     for name in ("SIGKILL", "SIGHUP", "SIGQUIT"):
         if not hasattr(signal, name):

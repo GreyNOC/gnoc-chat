@@ -16,6 +16,8 @@ import os
 import subprocess
 import unittest
 
+import gnoc_compat
+
 WS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GATE = os.path.join(WS, ".claude", "hooks", "scope-gate.sh")
 
@@ -25,7 +27,7 @@ def gate(command, program="anthropic"):
     payload = ('{"tool_name":"Bash","tool_input":{"command":%s}}'
                % __import__("json").dumps(command))
     env = dict(os.environ, HUNT_TARGET=program)
-    r = subprocess.run(["bash", GATE], input=payload, text=True, capture_output=True,
+    r = subprocess.run([gnoc_compat.BASH, GATE], input=payload, text=True, capture_output=True,
                        cwd=WS, env=env, timeout=60)
     return r.returncode != 0, (r.stderr or "")
 
