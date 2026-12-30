@@ -668,6 +668,19 @@ def _loaded_local_models(loading=True):
         return names
 
 
+def stays_loaded(host, model):
+    """True for the lead model on this computer while neither GNOC_KEEP_ALIVE nor GNOC_CLOSE_LINGER is set: it stays in
+    memory between messages and between chats, so a chat starts at once (2026-12-29). `/bot off` frees it."""
+    if host != "local" or os.environ.get("GNOC_KEEP_ALIVE") or os.environ.get("GNOC_CLOSE_LINGER"):
+        return False
+    import llm_endpoints
+    try:
+        name, at = llm_endpoints.split(role_spec("lead"))
+    except Exception:  # noqa: BLE001 - no lead that can be read: nothing to keep
+        return False
+    return at == "local" and name.removesuffix(":latest") == str(model).removesuffix(":latest")
+
+
 def close_linger():
     """Seconds a loaded model stays after the last chat closes (GNOC_CLOSE_LINGER, default 10m; 0 frees it at once).
     The user 2026-12-29: freed at once, the 35B was loaded again by every new chat, about 14 seconds each time."""
@@ -692,7 +705,7 @@ def release_local_models():
     linger = close_linger()
     ready = set(_loaded_local_models(loading=False)) if linger else set()
     return sum(set_keep_alive(name, linger if name in ready else 0)
-               for name in dict.fromkeys(n for n in _loaded_local_models() if n))
+               for name in dict.fromkeys(n for n in _loaded_local_models() if n) if not stays_loaded("local", name))
 
 
 def set_keep_alive(name, secs):
