@@ -68,6 +68,7 @@ class AWrongToolNamesTheRightOne(Root):
     """d01-defend#2: team(action='answer', answers=...) is defend's signature; "team needs brief" alone sent the lead
     round twice, then off talking about skip-perms."""
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_the_tool_these_arguments_fit_is_named(self):
         out = G._plan_call("team", {"action": "answer", "answers": {"x": "yes"}}, self.ctx, False, None)[2]
         self.assertIn("call defend with them instead", out)
@@ -97,6 +98,7 @@ class HostSecurityReadsAsDefender(unittest.TestCase):
            "explain how list comprehensions work", "rename ssh_keys to keys", "write a sysctl wrapper in utils.py",
            "check the firewall rules parser in fw.go"]
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_each_way_people_ask(self):
         for t in self.DEFENDER:
             self.assertEqual(gnoc_modes.detect(t), "defender", t)
@@ -126,6 +128,7 @@ class AQuestionAboutThisMachineGetsItsTools(unittest.TestCase):
     """d12-auto#1, traced: "is auto defense on" read as a world-knowledge question, got web_search/web_fetch only,
     and the lead reasoned "call defend with action=status" three times with no defend to call."""
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_machine_questions_are_not_world_questions(self):
         for t in ("is auto defense on", "is tor installed", "what did auto defense do in the last day"):
             self.assertFalse(G.is_general_question(t), t)
@@ -223,6 +226,7 @@ class AFollowUpKeepsTheDefenderMode(unittest.TestCase):
             s["mode"] = pinned
         return G.effective_mode(G.Ctx(s), query)
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_carry_over(self):
         self.assertEqual(self.mode(["lock this box down", "what did you do"], "skip the docker one, do the rest"),
                          "defender")
@@ -238,6 +242,7 @@ class AFollowUpKeepsTheDefenderMode(unittest.TestCase):
         self.assertIsNone(self.mode(["hello there"], "do the rest"))
         self.assertEqual(self.mode(["lock this box down"], "do the rest", pinned="swe"), "swe")
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_lockdown_phrasings_and_docker_the_build_tool(self):
         for t in ("lock this box down", "lock down this machine", "lock this machine down", "lock it down"):
             self.assertEqual(gnoc_modes.detect(t), "defender", t)
@@ -255,6 +260,7 @@ class Batch3(Root):
         for t in ("how were the pyramids built?", "what is a cve", "why is the sky blue?"):
             self.assertTrue(G.is_general_question(t), t)
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_an_incident_reads_as_defender(self):
         for t in ("i think someone got into my machine last night", "my laptop was hacked"):
             self.assertEqual(gnoc_modes.detect(t), "defender", t)
@@ -279,12 +285,14 @@ class Batch3(Root):
 
 
 class Batch4(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_port_requests_read_as_defender(self):
         for t in ("close 27036 to the lan but keep it on localhost", "block port 22/tcp", "27036 loopback only"):
             self.assertEqual(gnoc_modes.detect(t), "defender", t)
         for t in ("open port 8080 in main.py", "close the file handle in store.py"):
             self.assertNotEqual(gnoc_modes.detect(t), "defender", t)
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_alerts_and_allowed(self):
         self.assertFalse(G.is_general_question("is root login allowed"))
         for t in ("any new alerts since last time", "show recent alerts"):
@@ -2953,6 +2961,7 @@ class ADefenderQuestionArrivesWithItsCheck(unittest.TestCase):
         self.assertEqual(seen, ["firewall"])
         self.assertNotIn("OUTPUT OF", str(asks[2:]))
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_an_invented_block_action_is_told_where_acting_lives(self):
         from gnoc_core import dispatch
         got = dispatch._plan_call("defend", {"action": "block", "target": "203.0.113.50"},
@@ -3124,6 +3133,7 @@ class DefenseRound16(unittest.TestCase):
         for act in dispatch._DEFEND_READS:
             self.assertFalse(G._needs_approval("defend", {"action": act}, ctx), act)
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_type_names_and_the_current_folder_are_dropped_from_a_defend_call(self):
         from gnoc_core.dispatch import _defend_repair as r
         self.assertEqual(r("defend", {"action": "exposure", "answers": "object", "apply": "boolean",

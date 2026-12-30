@@ -220,6 +220,7 @@ class ReadChecks(unittest.TestCase):
 
 
 class Mode(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_detects_defense_requests_only(self):
         self.assertEqual(gnoc_modes.detect("harden this server please"), "defender")
         self.assertEqual(gnoc_modes.detect("am i compromised? something is eating cpu"), "defender")

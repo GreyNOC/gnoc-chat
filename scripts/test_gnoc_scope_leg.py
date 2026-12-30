@@ -101,6 +101,7 @@ class LegGate(unittest.TestCase):
         self.assertEqual(lib_scope.leg_allows(f"https://{IDP}/", self.prog, LEG, "GET", root=self.tmp),
                          (False, "no-leg-file"))
 
+    @unittest.skipIf(os.name == "nt", "Windows has no owner-only mode bits")
     def test_a_group_writable_file_is_refused(self):
         os.chmod(self.legfile, 0o664)
         self.assertEqual(lib_scope.leg_allows(f"https://{IDP}/", self.prog, LEG, "GET", root=self.tmp),

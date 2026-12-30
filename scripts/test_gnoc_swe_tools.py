@@ -505,9 +505,11 @@ class TestHooks(RepoCase):
         self.write("migrations/1.sql", "x\n")
         self.write("app.py", "a = 1\n")
         self.user_hooks({"pre_tool": [{"tools": "edit_file|write_file", "files": "migrations/*",
-                                       "command": "echo 'generated: never hand-edit' >&2; exit 2"}],
+                                       "command": "[Console]::Error.WriteLine('generated: never hand-edit'); exit 2"
+                                       if os.name == "nt" else "echo 'generated: never hand-edit' >&2; exit 2"}],
                          "post_tool": [{"tools": "edit_file", "files": "*.py",
-                                        "command": "echo checked $GNOC_FILES"}]})
+                                        "command": "echo \"checked $env:GNOC_FILES\"" if os.name == "nt"
+                                        else "echo checked $GNOC_FILES"}]})
         out = self.ex("edit_file", {"path": "migrations/1.sql", "old": "x", "new": "y"})
         self.assertIn("BLOCKED by your user pre_tool hook", out)
         self.assertIn("never hand-edit", out)

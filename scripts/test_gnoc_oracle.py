@@ -151,6 +151,7 @@ class CommitVerify(Base):
         self.assertIn("inside the workspace", O.verify(PROG, oid, ["/etc/passwd"])[1])
         self.assertEqual(O.verify(PROG, "o-nope", [c])[0], "failed")
 
+    @unittest.skipIf(os.name == "nt", "Windows has no owner-only mode bits")
     def test_seal_secret_is_0600_and_no_tool_returns_it(self):
         oid, pre = self.xur()
         c = self.cap(body=pre, headers=AH)

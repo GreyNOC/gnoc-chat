@@ -122,6 +122,7 @@ class TheModelCannotSchedule(Home):
         ("claude_worker", {"agent": "claude", "brief": "add a crontab line that runs the backup every night"}),
     ]
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_each_shape_is_refused_by_the_dispatch(self):
         ctx = G.Ctx({"sid": "p6-model"})
         G._ACTIVE_ROOT[0] = self.home
@@ -149,6 +150,7 @@ class TheModelCannotSchedule(Home):
             G.SKIP_PERMS[0] = saved
         self.assertIn("only the user sets a schedule", pre or "")
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_the_vulnwatch_timer_is_the_users_too(self):
         """Phase 0 audit: the vulnwatch systemd timer escaped the user-only rule. defend(vulnwatch, op=on) fell
         through to a status read, but bash reached `gnoc_vulnwatch.py timer on` and a one-shot `gnoc chat
@@ -257,6 +259,7 @@ class ScheduleIsTypedOnly(Home):
         self._slash("/schedule list", tty=False)
         self.assertEqual(self.calls, ["list"])
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_defender_schedule_is_typed_only(self):
         import gnoc_defender
         self.agent._typed_line = None
@@ -264,6 +267,7 @@ class ScheduleIsTypedOnly(Home):
             self._slash("/defender schedule hourly")
         self.assertTrue(any("refused, nothing changed" in o for o in self.out), self.out)
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_defender_vulnwatch_on_is_typed_only(self):
         import gnoc_vulnwatch
         self.agent._typed_line = None

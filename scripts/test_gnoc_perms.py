@@ -281,6 +281,7 @@ class InTheGate(Base):
         _n, _a, pre = G._plan_call("read_file", {"path": "x.py"}, self.ctx, False, None)
         self.assertNotIn("output limit", pre or "")
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_one_own_server_refusal_ends_every_other_route(self):
         """Defense batch 11: refused kill on gnoc's llama-server, the lead tried kill -9, pm2 stop, defend respond
         four times and an edit of a defender lock file, then told them to run kill -9 on it."""
@@ -305,6 +306,7 @@ class InTheGate(Base):
         _n, _a, pre = G._plan_call("grep", {"pattern": "TODO", "path": home}, self.ctx, False, None)
         self.assertNotIn("not found by searching the home folder", pre or "")
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_closing_alerts_without_an_id_gets_one_line_per_alert(self):
         """Defense batch 12: "close the ones that are just pending updates" ended in "Action needed:
         defend(action=ack ...)", which the user cannot type anywhere."""
@@ -316,6 +318,7 @@ class InTheGate(Base):
         self.assertIn("`/defender alerts ack A-1`", pre or "")
         self.assertIn("`/defender alerts ack A-2`", pre or "")
 
+    @unittest.skipIf(os.name == "nt", "the defender checks a Linux machine; gnoc says so on Windows")
     def test_only_he_sets_a_schedule(self):
         """Defense batch 14: the lead ran gnoc chat -s-p "/defender schedule hourly" and defend(sweep, target=
         'schedule hourly'). Jobs never create jobs."""
