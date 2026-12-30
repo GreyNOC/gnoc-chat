@@ -74,6 +74,9 @@ Settings (environment):
                              a chat up without reading it again (default: a tenth of the free disk, 8192 at most; 0: off,
                              and what was kept is deleted). Kept 7 days, on this computer only. Not on Windows
     GNOC_ENGINE_KEEP_ALIVE   how long an idle model stays loaded (default 5m)
+    GNOC_ENGINE_FIT_MEMORY   0: work out how a model bigger than the GPU is split on every load (about 5 s) instead of
+                             using the split that worked last time
+    GNOC_PRELOAD             0: do not load the model that was in memory for good when the engine starts
     GNOC_ENGINE_AUTO_QUANT   0: never make a too-big model smaller by itself (default 1)
     GNOC_ENGINE_AUTO_UPDATE  0: never fetch a newer llama.cpp for a model too new for this one (default 1)
     GNOC_ENGINE_MAX_LOADED   models kept loaded at once (default 1)
@@ -3379,6 +3382,63 @@ def _free_port():
         return s.getsockname()[1]
 
 
+# ------------------------------------------------------------------ what earlier loads taught
+# llama.cpp tries a dozen splits before it loads a model bigger than the GPU: 5.2 s of a 19 s load on an RX 7700S,
+# with the same answer every time (2026-12-29). The answer is kept, with the free GPU memory it was worked out for.
+_OFF = ("0", "off", "no", "false")
+_LOADS_LOCK = threading.Lock()
+FIT_LESS_MIB, FIT_MORE_MIB, FIT_KEPT = 96, 600, 4   # less free than then: it may not fit. Much more: a better split does
+_FIT_SET = re.compile(r"set ngl_per_device\[0\]\.\(n_layer, n_part, overflow_type\)=\((\d+), (\d+), (\w+)\), "
+                      r"id_dense_start=0\b")
+_FIT_SAID = re.compile(r": (\d+) layers \((\d+) overflowing\)")
+_FIT_PART = {"ATTN": "ffn_(up|gate|gate_up|down).*", "UP": "ffn_(gate|gate_up|down).*"}   # llama.cpp's own patterns
+LOADING_NOW: dict = {}     # {model: the Runner starting it}, for ps()
+
+
+def _loads_file():
+    return os.path.join(HOME, "loads.json")
+
+
+def _loads():
+    try:
+        with open(_loads_file()) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    return {k: d[k] if isinstance(d, dict) and isinstance(d.get(k), dict) else {} for k in ("fit", "seconds")}
+
+
+def _loads_change(change):
+    """change(d) on what is kept, written whole. Quiet: without it a load only takes longer."""
+    with _LOADS_LOCK, contextlib.suppress(OSError):
+        d = _loads()
+        change(d)
+        os.makedirs(HOME, exist_ok=True)
+        tmp = f"{_loads_file()}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            json.dump(d, f)
+        os.replace(tmp, _loads_file())
+
+
+def fit_from_log(log):
+    """The llama-server arguments for the split its own fit chose, from its log, or None when this is not the one
+    shape handled here: one GPU, every layer on it, the experts of the last layers in RAM."""
+    chose, said = _FIT_SET.findall(log), _FIT_SAID.findall(log)
+    ngl = re.search(r"offloaded (\d+)/\d+ layers to GPU", log)
+    if not chose or not said or not ngl or re.search(r"ngl_per_device\[[1-9]", log):
+        return None
+    n, part, kind = int(chose[-1][0]), int(chose[-1][1]), chose[-1][2]
+    if kind not in _FIT_PART or not 0 < part <= n or (str(n), str(part)) != said[-1]:
+        return None
+    rest = r"ffn_(up|down|gate_up|gate)_(ch|)exps"
+    ot = [f"blk\\.{i}\\.{_FIT_PART[kind] if i == n - part else rest}=CPU" for i in range(n - part, n)]
+    return ["-ngl", ngl[1], "-ot", ",".join(ot)]
+
+
+LOAD_STAGES = (("common_params_fit_impl", "fitting it to the graphics card"), ("load_tensors:", "reading its weights"),
+               ("warming up", "warming up"), ("load_hparams: projector", "loading the part that reads images"))
+
+
 class Runner:
     """One llama-server process serving one model at one context size."""
 
@@ -3464,6 +3524,71 @@ class Runner:
         self.batch = max(512, min(int(self.ctx or EMBED_BATCH), EMBED_BATCH))
         return ["-b", str(self.batch), "-ub", str(self.batch)]
 
+    def _fit_key(self, cmd):
+        """What the split depends on besides free memory: the build, the model and every argument but the port."""
+        i = cmd.index("--port")
+        return hashlib.sha256("\0".join([str(gpu()), *cmd[:i], *cmd[i + 2:]]).encode()).hexdigest()[:24]
+
+    def _known_fit(self, cmd):
+        """cmd with the split that worked last time in place of llama.cpp's search for one, or cmd as it is."""
+        self.fit_used, self.fit_key, self.fit_free = None, "", None
+        if getattr(self, "no_known_fit", False) or getattr(self, "cpu_only", False) or "num_gpu" in self.hw \
+                or os.environ.get("GNOC_ENGINE_ARGS") or not server_supports(cmd[0], "--fit-target") \
+                or os.environ.get("GNOC_ENGINE_FIT_MEMORY", "1").strip().lower() in _OFF:
+            return cmd
+        free = free_vram_mib()
+        if free is None:
+            return cmd
+        self.fit_key, self.fit_free = self._fit_key(cmd), free
+        rows = _loads()["fit"].get(self.fit_key)
+        try:
+            fits = [r for r in rows or [] if -FIT_LESS_MIB <= free - int(r["free"]) <= FIT_MORE_MIB
+                    and int(r["ctx"]) > 0 and int(r["gpu"]) > 0 and all(isinstance(a, str) for a in r["args"])]
+            row = max(fits, key=lambda r: int(r["free"]))
+        except (TypeError, ValueError, KeyError):   # nothing kept that suits, or a damaged file
+            return cmd
+        out, skip = [], False
+        for i, a in enumerate(cmd):
+            if skip:
+                skip = False
+            elif a in ("--fit-target", "--fit-ctx"):
+                skip = True
+            else:
+                out.append(str(row["ctx"]) if i and cmd[i - 1] == "-c" else a)
+        self.fit_used = row
+        return out + list(row["args"]) + ["--fit", "off"]
+
+    def forget_fit(self):
+        key, used = getattr(self, "fit_key", ""), getattr(self, "fit_used", None)
+        if key and used:
+            _loads_change(lambda d: d["fit"].update({key: [r for r in d["fit"].get(key) or [] if r != used]}))
+
+    def _learn_load(self):
+        """After a load that worked: how long it took, and the split to use next time."""
+        key, head = getattr(self, "fit_key", ""), self._log_head()
+        on_gpu = (placement(head) or (0, 0))[0]
+        used = getattr(self, "fit_used", None)
+        if used and abs(on_gpu - int(used["gpu"])) > 0.02 * int(used["gpu"]):
+            self.forget_fit()          # this build places it differently: let it work the split out again
+        args = fit_from_log(head) if key and not used and on_gpu else None
+        row = {"free": self.fit_free, "ctx": self.ctx, "gpu": on_gpu, "args": args} if args else None
+
+        def change(d):
+            d["seconds"][self.name] = round(self.loaded_in, 1)
+            if row:
+                d["fit"][key] = ([r for r in d["fit"].get(key) or [] if r.get("free") != row["free"]] + [row])[-FIT_KEPT:]
+                for old in list(d["fit"])[:-40]:
+                    del d["fit"][old]
+        _loads_change(change)
+
+    def load_progress(self):
+        """{'stage', 'seconds', 'expect'} of the load in progress; expect is how long the last one took, or 0."""
+        head = self._log_head() if self.proc else ""     # until it is started the log is the last load's
+        at, stage = max(((head.rfind(mark), text) for mark, text in LOAD_STAGES), default=(-1, ""))
+        return {"name": shown(self.name), "stage": stage if at >= 0 else "starting",
+                "seconds": round(time.time() - getattr(self, "began", time.time()), 1),
+                "expect": getattr(self, "expect", 0)}
+
     def _healthy(self):
         with contextlib.suppress(OSError, http.client.HTTPException):
             c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
@@ -3476,10 +3601,21 @@ class Runner:
 
     def start(self):
         """Start llama-server and wait until the model is loaded. Raises when it exits or takes too long."""
+        self.began = getattr(self, "began", None) or time.time()
+        with contextlib.suppress(TypeError, ValueError):
+            self.expect = float(_loads()["seconds"].get(self.name) or 0)
+        LOADING_NOW[self.name] = self
+        try:
+            return self._start_server()
+        finally:
+            if LOADING_NOW.get(self.name) is self:
+                LOADING_NOW.pop(self.name, None)
+
+    def _start_server(self):
         exe = server_path()
         if not exe:
             raise EngineError("llama.cpp is not installed: run  gnoc engine install", 503)
-        cmd = self._command(exe)
+        cmd = self._known_fit(self._command(exe))
         self.disk_cache = "--cache-disk" in cmd
         if not self.embed:
             tidy_disk_cache(self.disk_cache)
@@ -3531,6 +3667,7 @@ class Runner:
                 self.stop()
                 self.auto, self.ctx, self.port = False, AUTO_MAX, _free_port()
                 return self.start()
+        self._learn_load()
         return self
 
     def live_ctx(self):
@@ -3923,6 +4060,16 @@ class Pool:
             return r.start()
         except EngineError as e:
             err, (too_new, proj) = e, r.failure()
+        if getattr(r, "fit_used", None):
+            print(f"gnoc-engine: {shown(r.name)}: the split kept from an earlier load did not work; working it out again",
+                  flush=True)
+            r.forget_fit()
+            r = make()
+            r.no_known_fit = True
+            try:
+                return r.start()
+            except EngineError as e:
+                err, (too_new, proj) = e, r.failure()
         if getattr(r, "margin", FIT_MARGIN) < FIT_MARGIN and _OUT_OF_MEMORY.search(r.failure_text() + r._log_end()):
             print(f"gnoc-engine: {shown(r.name)}: out of GPU memory with {r.margin} MiB left free; loading it again with "
                   f"{FIT_MARGIN}", flush=True)
@@ -4640,7 +4787,7 @@ def ps():
                     "digest": r.man.get("digest") or "", "details": _details(r.man),
                     "expires_at": exp.isoformat(), "size_vram": r.size_vram(), "context_length": r.ctx,
                     "context_auto": bool(getattr(r, "auto", False)), "runner": "llamacpp",
-                    "active": int(getattr(r, "active", 0) or 0)})
+                    "active": max(0, int(getattr(r, "active", 0) or 0) - int(getattr(r, "reading_ahead", 0)))})
         if r.man.get("mmproj") and r.text_only():
             out[-1]["vision_note"] = (f"text only: llama.cpp {build_info().get('tag') or ''} cannot load its vision "
                                       "projector, so it cannot read images (gnoc engine update)")
@@ -4666,6 +4813,9 @@ def ps():
              for k, (t, e) in list(_QUANT_QUEUE.items())]
     # a model being loaded is in no row yet: without its name a client sees "nothing loaded" and cannot say "loading"
     row = {"models": out, "loading": [shown(k) for k in sorted(POOL.loading)]}
+    now = [r.load_progress() for r in list(LOADING_NOW.values())]
+    if now:
+        row["loading_progress"] = now
     return dict(row, quantizing=jobs) if jobs else row
 
 
@@ -5045,11 +5195,13 @@ class Handler(BaseHTTPRequestHandler):
         ka = body.get("keep_alive")
         base = {"model": shown(canon(name)), "created_at": _now().isoformat(), "done": True}
         base[field] = {"role": "assistant", "content": ""} if field == "message" else ""
+        if ka is not None:
+            keep_resident(name, body if keep_alive_secs(ka) < 0 else None)
         if ka is not None and keep_alive_secs(ka) == 0:
             POOL.unload(name)
             return self._send(dict(base, done_reason="unload"))
-        with self._runner(body, name):
-            pass
+        with self._runner(body, name) as r:
+            read_ahead(r, body.get("read_ahead"))
         self._send(dict(base, done_reason="load"))
 
     def _embed(self, body, texts):
@@ -5378,6 +5530,76 @@ class _Server(ThreadingHTTPServer):
         self.server_name, self.server_port = str(self.server_address[0]), self.server_address[1]
 
 
+def _resident_file():
+    return os.path.join(HOME, "resident.json" if _PORT in (None, 11434) else f"resident-{_PORT}.json")
+
+
+def _resident():
+    try:
+        with open(_resident_file()) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) and isinstance(d.get("model"), str) else None
+    except (OSError, ValueError):
+        return None
+
+
+def keep_resident(name, body):
+    """Write down the model a caller loaded for good (keep_alive below 0), so a restarted engine loads it again before
+    anybody asks. body None: this model is no longer kept for good."""
+    with contextlib.suppress(OSError):
+        if body is None:
+            if canon((_resident() or {}).get("model") or "") == canon(name):
+                os.remove(_resident_file())
+            return
+        opts = body.get("options")
+        row = {"model": name, "num_ctx": opts.get("num_ctx") if isinstance(opts, dict) else None,
+               "read_ahead": body.get("read_ahead")}
+        os.makedirs(HOME, exist_ok=True)
+        tmp = f"{_resident_file()}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:   # it holds a prompt
+            json.dump(row, f)
+        os.replace(tmp, _resident_file())
+
+
+# A few words too, not only the prompt: writing one token at a time runs other GPU programs and touches other experts than
+# reading does, and the first real answer waited up to 1.5 s after its first token for them (35B, RX 7700S, 2026-12-29).
+READ_AHEAD_TOKENS = 8
+
+
+def read_ahead(r, ask):
+    """Have a loaded model read a prompt nobody is waiting for ("read_ahead": a chat body, gnoc's own field), so the
+    first message that starts the same way finds it read, and the model's pages in memory. Never beside another request."""
+    if not isinstance(ask, dict) or not isinstance(ask.get("messages"), list) or not ask["messages"] or r.active != 1:
+        return
+    body = {"messages": ask["messages"], "think": ask.get("think"), "options": {"num_predict": READ_AHEAD_TOKENS}}
+    r.reading_ahead = 1
+    try:
+        for _ in chat_stream(r, body, r.man):
+            pass
+    except Exception as e:  # noqa: BLE001 - the message itself says what is wrong
+        print(f"gnoc-engine: {shown(r.name)}: reading ahead failed: {str(e)[:200]}", flush=True)
+    finally:
+        r.reading_ahead = 0
+
+
+def load_resident():
+    """Load the model that was in memory for good when the last engine stopped. -> its name, or ''."""
+    row = _resident()
+    if not row or os.environ.get("GNOC_PRELOAD", "1").strip().lower() in _OFF:
+        return ""
+    try:
+        ctx = row.get("num_ctx")
+        r = POOL.take(row["model"], ctx if isinstance(ctx, int) else None, -1)
+        try:
+            read_ahead(r, row.get("read_ahead"))
+        finally:
+            POOL.give(r, -1)
+    except Exception as e:  # noqa: BLE001 - removed, or no room for it now: the first message says it properly
+        print(f"gnoc-engine: {row['model']} was not loaded at start: {str(e)[:200]}", flush=True)
+        return ""
+    return str(row["model"])
+
+
 def serve(host=None, port=None):
     h, p = addr()
     host, port = host or h, port or p
@@ -5398,6 +5620,7 @@ def serve(host=None, port=None):
             POOL.reap()
 
     threading.Thread(target=reaper, daemon=True).start()
+    threading.Thread(target=load_resident, daemon=True, name="gnoc-engine-resident").start()
 
     def bye(*_a):
         threading.Thread(target=srv.shutdown, daemon=True).start()

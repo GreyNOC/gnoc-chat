@@ -81,6 +81,8 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
   `hypothesize` tournament no longer leaves the phase asking for another. See `docs/plans/hunt-stuck-loops.md`.
 - Hunt watch refactor (`main`, 2026-12-12): the hunt loop's per-turn checks moved into `gnoc_hunt_watch`,
   fixing overwritten nudges and counts that leaked into later chats. See `docs/plans/hunt-watch.md`.
+- First reply (`perf/first-reply`, 2026-12-29): the lead is loaded by the engine at start and stays loaded, its GPU
+  split is remembered, and a greeting shows from its first word. See `docs/plans/first-reply.md`.
 - Long-horizon drive fixes (`main`, 2026-12-12): found driving an 8-part build through gnoc code. A build request is no
   longer read as a question, runaway reasoning is cut short, test results nobody ran are sent back, a duplicate
   definition is refused, no "fix it" once the tools are off, "let me know when ready" no longer ends the work, a

@@ -220,6 +220,20 @@ _PREAMBLE_OPEN = re.compile(
     r"|key\s+points\b|(?:according\s+to|per|from)\s+the\s+system\s+prompt\b|the\s+system\s+prompt\s+"
     r"(?:says|said|asks|tells|wants|requires)\b|the\s+(?:instructions|guidelines)\s+(?:say|ask|tell)\b"
     r"|this\s+is\s+(?:just\s+)?(?:a\s+)?(?:simple\s+)?(?:greeting|small\s+talk)\b)", re.I)
+# The words those openers can start with. A reply whose first word is none of them ("Hello!") is an answer already.
+_PREAMBLE_WORDS = frozenset(("okay ok alright all hmm so well now the user i i'll let let's we key according per from this "
+                             "analyze analyse analyzing analysing review reviewing look looking go break process "
+                             "understand parse").split())
+_FIRST_WORD = re.compile(r"([A-Za-z'\u2019]*)(.?)", re.S)
+
+
+def _may_open_preamble(s):
+    """False as soon as what has arrived rules an untagged preamble out: "Hey" is the start of none of its words."""
+    word, after = _FIRST_WORD.match(s).groups()
+    word = re.sub(r"^hmm+$", "hmm", word.lower().replace("\u2019", "'"))
+    return bool(word) and (word in _PREAMBLE_WORDS if after else any(w.startswith(word) for w in _PREAMBLE_WORDS))
+
+
 _BULLET = re.compile(r"^(?:[-*•◦‣]|\d+[.)])\s")
 
 
@@ -262,9 +276,9 @@ def split_untagged_reasoning(text):
 
 class PreambleGate:
     """Live-stream hold for a call sent with thinking OFF: the text is held until its first line shows whether it
-    opens with an untagged reasoning preamble. Not a preamble: everything is released at once (a normal answer is
-    delayed by one line). A preamble: held until the first non-preamble line, then the answer streams and the
-    preamble is in .reasoning (the caller shows it as the thinking block or drops it). Capped, so a reply that never
+    opens with an untagged reasoning preamble. Not a preamble: everything is released at once (at its
+    first word, or after one line when that word could open a preamble). A preamble: held until the first non-preamble
+    line, then the answer streams and the preamble is in .reasoning (the caller shows it as the thinking block or drops it). Capped, so a reply that never
     resolves is still shown."""
     CAP = 2000
 
@@ -279,6 +293,8 @@ class PreambleGate:
         if not s:
             return ""
         first = s.split("\n", 1)[0].strip()
+        if not _may_open_preamble(s):
+            return self._release(self.buf)              # it cannot be one: shown from its first word
         if "\n" not in s and len(s) < 400:
             return ""                                   # the first line is not finished: undecided
         if not _PREAMBLE_OPEN.match(first):

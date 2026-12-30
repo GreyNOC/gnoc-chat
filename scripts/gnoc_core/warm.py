@@ -93,6 +93,8 @@ def _load(model, host):
             return False   # another chat is using a different model: do not take the memory from under it
     body = {"model": model, "keep_alive": cpumode.keep_alive(host, model, llm.KEEP_ALIVE),
             "options": {"num_ctx": ctx_for(host, model)}}
+    if host == "local" and not (others_open() or llm._other_chats_open()):
+        body["read_ahead"] = _greeting(model)     # beside another chat it would push that chat's conversation out
     if not _OPEN[0]:
         return False       # closed while this was getting ready: nothing would free it again
     req = urllib.request.Request(f"http://{llm_endpoints.HOSTS[host]}/api/generate", json.dumps(body).encode(),
@@ -100,6 +102,16 @@ def _load(model, host):
     with urllib.request.urlopen(req, timeout=LOAD_TIMEOUT) as r:
         r.read()
     return True
+
+
+def _greeting(model):
+    """The chat body of an opening "hello": read ahead, a first greeting of any wording is answered at once (0.4-1.1 s
+    to the first word instead of 3.5 on a 35B). gnoc's own engine takes it; any other server ignores the field."""
+    from .llm import _chat_think
+    from .prompts import small_talk_system
+    return {"messages": [{"role": "system", "content": small_talk_system(None)},    # it reads nothing from the chat
+                         {"role": "user", "content": "hello"}],
+            "think": _chat_think(model, True)}
 
 
 def load_lead():

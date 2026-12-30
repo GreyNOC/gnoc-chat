@@ -5,6 +5,12 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+- **"hello" is answered sooner.** The engine starts loading your lead model as soon as it starts, an update's restart
+  included. It remembers how a model bigger than the graphics card was split, which cut about 5 seconds from each load
+  on an 8 GB card. The greeting prompt is read ahead, and a greeting shows from its first word, not its first line.
+- **The lead model stays in memory between chats.** `/bot off` frees it now. `GNOC_KEEP_ALIVE=10m` or
+  `GNOC_CLOSE_LINGER=0` brings back the old behaviour. Other models are still freed 10 minutes after the last chat.
+- **"Loading the model" says how far it is:** the stage, the percentage and the time left, from the last load.
 - **A chat opened soon after the last one closed starts at once.** The model stays loaded for 10 minutes after the last
   chat closes, then it is freed. `GNOC_CLOSE_LINGER=0` frees it when the chat closes, as before.
 - **`/bot off` frees the model's memory now**, and `/bot on` loads it again. With no chat open: `gnoc chat "/bot off"`.

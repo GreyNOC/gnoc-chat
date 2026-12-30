@@ -170,9 +170,9 @@ the engine starts at `127.0.0.1:11439`, adopts the models Ollama already downloa
 second copy), and gnoc uses it from then on. Ollama keeps running for anything else that uses it. Say
 no and gnoc uses the Ollama as it is.
 
-**Memory.** Opening gnoc loads the lead model (`GNOC_PRELOAD=0` waits for the first message). A model stays loaded 10 minutes after the last message (`GNOC_KEEP_ALIVE` changes it), and
-closing your last `gnoc chat` frees it 10 minutes later (`/bot off` frees it now, `GNOC_CLOSE_LINGER=0` at every close), so the engine holds no model memory while gnoc is not in
-use. (Native Windows needs nothing here.) On WSL, Windows gets that memory back only when WSL hands it over: add this to
+**Memory.** Opening gnoc loads the lead model (`GNOC_PRELOAD=0` waits for the first message). The lead on this computer then stays in memory, between chats too, so
+the next chat answers at once, and the engine loads it again when it restarts. `/bot off` frees it now. To have it freed by itself, set `GNOC_KEEP_ALIVE=10m`
+(10 minutes after the last message or chat) or `GNOC_CLOSE_LINGER=0` (when the last chat closes). Any other model is freed after 10 minutes. (Native Windows needs nothing here.) On WSL, Windows gets that memory back only when WSL hands it over: add this to
 `%UserProfile%\.wslconfig` and run `wsl --shutdown` once, and it is returned as soon as it is freed:
 
 ```ini
@@ -859,7 +859,8 @@ differences between two machines are settings like these.
 | `GNOC_MODELS_DIR` | where the engine keeps downloaded models | `~/.local/share/gnoc-chat/models` |
 | `GNOC_ENGINE_ARGS` | extra `llama-server` arguments for every model, for example `-ngl 99` | unset |
 | `GNOC_ENGINE_DISK_CACHE` | MiB of disk for conversations a model has already read, so it picks a chat up without reading it again after it was unloaded; `0` turns it off and deletes them (not on Windows) | a tenth of the free disk, at most 8192 |
-| `GNOC_ENGINE_KEEP_ALIVE` | how long an idle model stays in memory | `5m` (the chat asks for 10 minutes) |
+| `GNOC_ENGINE_KEEP_ALIVE` | how long an idle model stays in memory | `5m` (the chat keeps its lead model loaded, others 10 minutes) |
+| `GNOC_ENGINE_FIT_MEMORY` | `0`: work out the GPU split of a model bigger than the card on every load (about 5 s) instead of using the one that worked last time | on |
 | `GNOC_ENGINE_MAX_LOADED` | models kept loaded at the same time | `1` |
 | `GNOC_ENGINE_KEY` | a key that callers on other computers must send (`Authorization: Bearer ...`); set it whenever the engine listens on a network address | unset |
 | `HACKERONE_HANDLE` | your researcher handle, for the identification header a bug-bounty program asks for (also read from `secrets.env`) | unset: no identification header is sent |

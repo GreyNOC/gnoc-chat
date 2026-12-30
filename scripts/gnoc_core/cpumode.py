@@ -275,6 +275,9 @@ def keep_alive(host, model, default):
     """Reloading is cheap; re-reading the whole prompt after an unload is minutes. Keep it longer on the CPU."""
     if os.environ.get("GNOC_KEEP_ALIVE"):
         return default
+    from . import llm
+    if llm.stays_loaded(host, model):
+        return -1
     try:
         return CPU_KEEP_ALIVE if offload(host, model) == "cpu" else default
     except Exception:  # noqa: BLE001
@@ -351,10 +354,12 @@ def stable_tools(store, host, model, candidates, fitted, budget, tokens):
 
 WATCH_AFTER_S = 1.0     # an answer that starts sooner needs no explaining (and no request to ask about it)
 WATCH_EVERY_S = 2.0
+WATCH_LOAD_S = 0.7      # while it loads the line counts down
 LOAD_STALL_S = 600.0    # a 20 GB file from a slow disk takes minutes; the engine has its own load timeout
 _owner = [None]         # the thread whose model call the spinner on screen is about (Spinner.start sets it)
 _IDLE = {"until": 0.0, "first": 0.0, "state": None, "expect": 0.0, "phase": "", "since": 0.0, "beat": 0.0, "done": 0,
-         "cached": 0, "total": 0, "name": "", "about": "", "chars": 0, "n": 0, "told": False, "wall": 0.0, "id": None, "thread": None}
+         "cached": 0, "total": 0, "name": "", "about": "", "chars": 0, "n": 0, "told": False, "wall": 0.0, "id": None, "thread": None,
+         "load": None}
 _call.update(_IDLE)
 
 
@@ -400,7 +405,7 @@ def _watch(call_id, addr, model):
             return
         if where:
             _phase(where)
-        time.sleep(WATCH_EVERY_S)
+        time.sleep(WATCH_LOAD_S if where == "load" else WATCH_EVERY_S)
 
 
 def _where(addr, model):
@@ -414,6 +419,9 @@ def _where(addr, model):
     if not isinstance(rows, list):
         return ""
     names = {str(model), str(model) + ":latest"}
+    now = d.get("loading_progress")
+    _call["load"] = next((x for x in now if isinstance(x, dict) and x.get("name") in names), None) \
+        if isinstance(now, list) else None
     row = next((x for x in rows if isinstance(x, dict) and names & {x.get("name"), x.get("model")}), None)
     if row is None:
         return "load"
@@ -456,6 +464,18 @@ def beat():
     return _call["beat"]
 
 
+def _load_text(row):
+    """'reading its weights, 62%, about 5s left' from the engine's loading_progress row, or ''."""
+    try:
+        stage, spent, expect = str(row["stage"]), float(row["seconds"]), float(row["expect"])
+    except (TypeError, KeyError, ValueError):
+        return ""
+    if expect <= 0 or spent > expect * 1.5:    # the first load of this model, or nothing like the last one
+        return f"{stage}, {_span(spent)} so far"
+    left = expect - spent
+    return f"{stage}, {min(99, int(100 * spent / expect))}%" + (f", about {_span(left)} left" if left >= 1 else "")
+
+
 def doing():
     """(what, detail) for the status line while the model has no words to show, else ("", "")."""
     c = dict(_call)
@@ -466,7 +486,7 @@ def doing():
         return "", ""
     for_s = time.time() - c["since"]
     if c["phase"] == "load":
-        return "Loading the model", "into memory; only the first message waits for this"
+        return "Loading the model", _load_text(c["load"]) or "into memory; only the first message waits for this"
     if c["phase"] == "queue":
         return "Waiting for the model", "it is finishing another request first"
     if c["phase"] == "read":
