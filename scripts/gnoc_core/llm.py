@@ -1535,10 +1535,31 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
     # has no text to show, and how many tokens it may think for at this effort (the engine then closes the think
     # block, so the step goes on to its answer or its call instead of being cut and asked again)
     from . import llmwire as _wire
-    think_budget = _wire._think_budget(ctx_for(host, model))
+    _ctx_n = ctx_for(host, model)
+    think_budget = _wire._think_budget(_ctx_n)
     body["progress"] = True
     if think is not False and modelkind.think_kind(model, host) == "switch":
-        body["think_budget"] = max(1, think_budget // 4)
+        _think_toks = max(1, think_budget // 4)
+        # A REPLY SHARES THE WINDOW WITH ITS PROMPT. The effort budget was sized from the whole window, so a
+        # prompt that already fills most of it (the code toolset is ~14k tokens of a 32k window) let the
+        # reasoning spend the reply's room: the reply then hit the output limit while it was writing its
+        # tool call, three times in a row, and the tool was switched off for the turn (drive 2026-12-30).
+        # Hold back room for the reply and give reasoning at most 40% of what is actually left.
+        try:
+            _used = _approx_tokens(messages)
+            if tools:
+                _used += len(json.dumps(tools)) // 3
+            _used += sum(len(json.dumps(m.get("tool_calls") or "")) for m in messages
+                         if isinstance(m, dict)) // 3
+            _room = int(_ctx_n) - _used
+        except Exception:   # noqa: BLE001 - a budget is advisory; the call must still go
+            _room = None
+        if _room is not None and _room <= 1024:
+            body["think"] = False          # no room left to think: go straight to the answer or the call
+        else:
+            if _room:
+                _think_toks = min(_think_toks, max(256, _room - max(1024, (_room * 3) // 5)))
+            body["think_budget"] = max(1, _think_toks)
     body["keep_alive"] = cpumode.keep_alive(host, model, KEEP_ALIVE)
     wall = cpumode.read_timeout(host, model, timeout, LLM_READ_TIMEOUT, body)
     cpumode.call_started(host, model, body, wall)

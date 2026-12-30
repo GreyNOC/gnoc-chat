@@ -290,7 +290,12 @@ def _compact(msgs, ctx_tokens, keep_from=None, overhead=0, hunt=True, lineage=No
     ) = bind(
         "NOTES_TAG", "_merge_notes", "_note_lines", "_trim_tool", "json",
     )
-    budget = int(max(ctx_tokens - overhead, ctx_tokens * 0.35) * 2.6)   # overhead: tool schemas, see _tool_tokens
+    # The reply (reasoning plus the answer or the tool call) comes out of the SAME window as the prompt,
+    # so hold a share of it back. Without this, the history was allowed to fill (ctx - overhead) tokens:
+    # on a 32k window with the code toolset (~14k tokens of schema) that left the reply only ~6k, and a
+    # thinking lead's reply ran into the output limit while writing its tool call (drive 2026-12-30).
+    reply = max(6000, int(ctx_tokens * 0.25)) if ctx_tokens >= 8192 else 0
+    budget = int(max(ctx_tokens - overhead - reply, ctx_tokens * 0.35) * 2.6)   # overhead: tool schemas
 
     def size():
         return sum(len(m.get("content") or "") + len(json.dumps(m.get("tool_calls") or "")) for m in msgs)

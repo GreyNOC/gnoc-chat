@@ -68,6 +68,14 @@ def _poll_note(ctx, name, args):
 _VERIFY_TOOLS = {"run_tests", "lint", "typecheck"}
 
 
+# A RE-READ or RE-VERIFY after a FILE edit is new work too, not a repeat. `code_review` and a bash test
+# run after the file changed were refused as "already made this exact call 3 times" right after an
+# edit, so the fix could not be checked (drive 2026-12-30: `python verify_unification.py`, then
+# `code_review(paths=["verify_unification.py"])`). Keyed to a FILE-EDIT epoch that only the edit tools
+# advance, so a bash command that writes cannot reset the counter by running again.
+_RECHECK_TOOLS = {"code_review", "bash", "read_file", "grep", "find_file", "list_dir", "web_fetch"}
+
+
 _EDIT_TOOLS = {"edit_file", "write_file", "apply_patch"}
 
 
@@ -85,6 +93,8 @@ def _advance_edit_epoch(ctx, name, args, result):
         mutated = name == "bash" and not _bash_readonly((args or {}).get("command", ""))
     if mutated:
         ctx.s["_edit_epoch"] = int(ctx.s.get("_edit_epoch", 0) or 0) + 1
+        if name in _EDIT_TOOLS:
+            ctx.s["_file_edit_epoch"] = int(ctx.s.get("_file_edit_epoch", 0) or 0) + 1
     return mutated
 
 
@@ -291,7 +301,7 @@ def _near_note(ctx, name, args):
     )
     if name not in NEAR_TOOLS or not _near_on():
         return None
-    sig = _norm_sig(name, args)
+    sig = _norm_sig(name, args) + f"|fepoch={ctx.s.get('_file_edit_epoch', 0)}"   # a re-read after an edit is new
     seen = ctx.s.setdefault("_near", {})
     seen[sig] = seen.get(sig, 0) + 1
     hist = ctx.s.setdefault("_near_hist", [])
@@ -366,11 +376,11 @@ def _always_asks(name):
 def _repeat_note(ctx, name, args):
     """The same call with the same arguments a 4th time in a session is a loop, not a probe: refuse it and say so."""
     (
-        REPEAT_LIMIT, _REPEAT_LIMIT_BY_TOOL, _SKIP_REPEAT, _VERIFY_TOOLS, _bash_cap_note, _near_note,
+        REPEAT_LIMIT, _REPEAT_LIMIT_BY_TOOL, _SKIP_REPEAT, _VERIFY_TOOLS, _RECHECK_TOOLS, _bash_cap_note, _near_note,
         _turn_volume_note, json,
     ) = bind(
-        "REPEAT_LIMIT", "_REPEAT_LIMIT_BY_TOOL", "_SKIP_REPEAT", "_VERIFY_TOOLS", "_bash_cap_note", "_near_note",
-        "_turn_volume_note", "json",
+        "REPEAT_LIMIT", "_REPEAT_LIMIT_BY_TOOL", "_SKIP_REPEAT", "_VERIFY_TOOLS", "_RECHECK_TOOLS", "_bash_cap_note",
+        "_near_note", "_turn_volume_note", "json",
     )
     volume = _turn_volume_note(ctx, name, args)
     if volume:
@@ -401,6 +411,8 @@ def _repeat_note(ctx, name, args):
     sig = name + json.dumps(args, sort_keys=True, default=str)
     if name in _VERIFY_TOOLS:  # a re-run after an edit is a new call, not a loop
         sig += f"|epoch={ctx.s.get('_edit_epoch', 0)}"
+    elif name in _RECHECK_TOOLS:  # ...and so is a re-test/re-review after a FILE changed (see _RECHECK_TOOLS)
+        sig += f"|fepoch={ctx.s.get('_file_edit_epoch', 0)}"
     seen = ctx.s.setdefault("_calls", {})
     seen[sig] = seen.get(sig, 0) + 1
     if len(seen) > 400:

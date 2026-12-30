@@ -5,6 +5,11 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+- **A long turn no longer has its reply cut off at the output limit.** The reasoning budget is clamped to the
+  room the prompt leaves (the code toolset is ~14k tokens of a 32k window), compaction holds a share of the
+  window back for the reply, and after a cut the turn folds its own older steps so the retry has room. A cut is
+  no longer counted as a refusal, so `edit_file` and `write_file` are not switched off; and a test run or a
+  `code_review` after an edit is no longer refused as a repeated call.
 - **Windows fixes.** A running chat was taken for a closed one, so hunts were refused. Hosts in scope were refused
   too, because the scope check could not find the workspace. A save that met another chat reading the file was lost,
   and the model list could be emptied. A hook that blocks `migrations/*` did not match on Windows. A line from a

@@ -1844,6 +1844,21 @@ class Agent:
                     # (training runs 2026-10-22: 24-25 calls on "what is the next probe on gatewayco")
                     msgs.append({"role": "user", "content": "3 tool steps left in this turn: make only the call "
                                  "that settles the answer, then answer."})
+                if state.pop("fold_after_cut", False) and len(msgs) - 6 > turn_start:
+                    # The previous reply hit the output limit while writing a call: the window had no room
+                    # left for it, because compaction never folds THIS turn (keep_from). Fold the older
+                    # steps of this turn into the notes (the newest six messages stay whole, so the model
+                    # still reads what it just got) and let the retry finish the call instead of being cut
+                    # again and again until the tool is switched off (drive 2026-12-30).
+                    _anchor = msgs[turn_start] if 0 <= turn_start < len(msgs) else None
+                    _n0, _keep = len(msgs), len(msgs) - 6
+                    _compact(msgs, ctx_for(host, model), keep_from=_keep,
+                             overhead=_tool_tokens(tools), **compact_fast)
+                    if len(msgs) != _n0:
+                        _at = next((i for i, x in enumerate(msgs) if x is _anchor), None)
+                        turn_start = _at if _at is not None else min(max(0, _keep + len(msgs) - _n0), len(msgs))
+                        say(dim("  ⎿  ") + orange("✻ ") + dim(
+                            "folded the earlier steps of this turn into the notes so the next reply has room"))
                 turn_start += _compact(msgs, ctx_for(host, model), keep_from=turn_start,   # never folds THIS turn
                                        overhead=_tool_tokens(tools), **compact_fast)
                 state["streaming"], state["md"], state["carry"], state["in_think"] = False, None, "", False
@@ -2016,6 +2031,7 @@ class Agent:
                     # dispatcher refuses, so nothing half-written reaches the disk and the model is told why.
                     _fn = m["tool_calls"][-1].setdefault("function", {})
                     _fn["arguments"] = {"_cut_at_output_limit": str(_fn.get("name") or "the call")}
+                    state["fold_after_cut"] = True   # give the retry room (see the top of the step loop)
                     say(dim("  ⎿  ") + orange("✻ ") + dim("its last call was cut off at the output limit; not run"))
                 _long = m.pop("_think_long", None)
                 if m.pop("_think_loop", None):
@@ -2212,9 +2228,11 @@ class Agent:
                         say(dim("  ⎿  ") + orange("✻ ") + dim("it needs this machine's tools for that; giving them back"))
                         msgs.append({"role": "user", "content": "You now have your tools for files, commands and this "
                                      "machine. Make that call again, then answer from its output."})
-                    _dead = sum(1 for hm in msgs[turn_start:] if hm.get("role") == "tool" and __import__("re").match(
-                        r"\s*(?:refused|not run|bad arguments|no such (?:file|directory|path)|unknown or unavailable)",
-                        str(hm.get("content") or "")))
+                    _dead = sum(1 for hm in msgs[turn_start:] if hm.get("role") == "tool"
+                                and "your reply reached the output limit" not in str(hm.get("content") or "")
+                                and __import__("re").match(
+                                    r"\s*(?:refused|not run|bad arguments|no such (?:file|directory|path)|"
+                                    r"unknown or unavailable)", str(hm.get("content") or "")))
                     # ... or three EXACT repeats refused: the desktop session asked to move a file that was never made
                     # and ran ls / list_dir / find_symbol / defend processes / change_dir four times EACH (2026-11-23)
                     _reps = sum(1 for hm in msgs[turn_start:] if hm.get("role") == "tool" and "you already made this "
@@ -3125,8 +3143,9 @@ class Agent:
                                  "what you did find, what could not be done, and the exact command or call that is "
                                  "waiting for my approval."})
                     continue
-                _refused_now = sum(1 for hm in msgs[turn_start:] if hm.get("role") == "tool" and _re.match(
-                    r"\s*(?:refused|not run)\b", str(hm.get("content") or "")))
+                _refused_now = sum(1 for hm in msgs[turn_start:] if hm.get("role") == "tool"
+                                   and "your reply reached the output limit" not in str(hm.get("content") or "")
+                                   and _re.match(r"\s*(?:refused|not run)\b", str(hm.get("content") or "")))
                 if promise and _refused_now >= 3 and not state.get("futile_answer_pushed"):
                     # "someone is brute forcing ssh": `sudo awk ... /var/log/auth.log` was refused four times (sudo needs
                     # a password; then the repeat breaker), and the promise push sent it back twice to "check the

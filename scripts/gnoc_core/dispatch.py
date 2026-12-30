@@ -1416,6 +1416,11 @@ def run_tools(calls, ctx, interactive, prefix="  ", allowed=None):
         streak = ctx.s.setdefault("_refusals", {})
         for i, ((name, _a, _pre), res) in enumerate(zip(plan, results)):
             txt = str(res or "")
+            if "your reply reached the output limit" in txt:
+                # Not a refusal of the call: the reply was cut by the window while it was still writing
+                # the arguments. Counting it as a refusal switched edit_file/write_file off after three
+                # cuts, and the turn ended with the work undone (drive 2026-12-30).
+                continue
             if re.match(r"\s*(refused|not run|bad arguments|budget exhausted|no raw capture|no saved identity|no such (file|identity|folder|directory)|unknown or unavailable|route wall|route closed|GHOST-PATH)\b", txt, re.I) \
                     or re.search(r"\bis a directory, not a file\b|\bwas already shown in full\b", txt[:200]):
                 streak[name] = streak.get(name, 0) + 1
