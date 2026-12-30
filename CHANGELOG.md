@@ -5,6 +5,12 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+- **A question that needs many files no longer ends in the same files being read over and over.** On a small window
+  the older reads of a turn were cut to their first lines, so the model read them again, which cut the next ones.
+  A shortened read now keeps the file's outline with line numbers. A turn whose steps show nothing new is told to
+  move on after three such steps, and answers from what it has after six, also with `/effort steps 0`.
+- **A page you name is opened.** "analyze chat.example.com/docs" keeps `web_fetch` on a small window and says to open
+  the page first, and "the signup process" no longer runs a check of this computer's processes.
 - **Several agents share one loaded model at once.** The engine starts llama-server with 4 parallel slots on a
   unified KV cache (`-np 4 -kvu`, `gnoc engine parallel [auto | N]`, `GNOC_ENGINE_PARALLEL`): the slots share the
   model's window, so one request still gets all of it, and concurrent requests (delegate, swarm) decode together

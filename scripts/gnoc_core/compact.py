@@ -14,6 +14,7 @@ import re
 
 from . import lineage as _lineage
 from . import llmwire as _llmwire
+from . import reread as _reread
 from . import summary as _summary
 from .runtime import bind
 from .session import _own_text
@@ -178,7 +179,9 @@ def _trim_tool(m, cap, tag, hunt=True):
     if len(c) > cap and "tool output trimmed]" not in c:
         keep = _paths(c, hunt)
         fails = _failures(c[cap:], max(400, cap // 2))   # what the cut part said failed, and why
-        m["content"] = (c[:cap] + f"\n[{tag}]" + (("\nfailures in the part cut away:\n" + fails) if fails else "")
+        # a file read keeps its outline, not its first lines: the imports alone sent the lead back to read it again
+        plan = _reread.outline(c, max(cap, 600)) if m.get("tool_name") == "read_file" else ""
+        m["content"] = ((plan + f"\n({_reread.OUTLINE_NOTE})" if plan else c[:cap]) + f"\n[{tag}]" + (("\nfailures in the part cut away:\n" + fails) if fails else "")
                         + (("\nfiles: " + ", ".join(keep[:8])) if keep else ""))
         _llmwire.WINDOW_CUTS[0] += 1   # a whole-file read in it is no longer on screen (read_file checks this)
 
@@ -304,6 +307,8 @@ def _compact(msgs, ctx_tokens, keep_from=None, overhead=0, hunt=True, lineage=No
     # the originals, taken before anything is cut, so the archive holds what the model actually saw
     before = list(msgs) if (lineage is not None and over) else None
     originals = {id(m): copy.deepcopy(m) for m in before} if before is not None else None
+    if over and _reread.drop_copies(msgs, "older tool output trimmed"):
+        _llmwire.WINDOW_CUTS[0] += 1
     tool_idx = [i for i, m in enumerate(msgs) if m["role"] == "tool"]
     for i in tool_idx[:-6]:
         if size() <= budget:

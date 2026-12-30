@@ -127,8 +127,40 @@ def redteam_checks(text):
     return " ".join(dict.fromkeys(want))
 
 
+# A PAGE HE NAMED: on a 16k window web_fetch was trimmed off the turn that asked about one, so it could not be opened
+# (Windows drive, 2026-12-30). A bare domain needs a well-known ending: "service.py" and "README.md" are files.
+_NAMED_PAGE = re.compile(r"(?<![\w@/.-])(?:https?://[^\s<>\"')\]]+|(?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|ai|app|co|gov|edu|"
+                         r"info|me|uk|de|fr|es|eu|us|ca|jp|cloud|tech|xyz|site|online)(?![\w-]|\.\w)(?:/[^\s<>\"')\]]*)?)", re.I)
+_READ_VERB = re.compile(r"\b(?:analy[sz]e|look\s+(?:at|over|through)|read|review|check(?:\s+out)?|explain|summari[sz]e|"
+                        r"describe|understand|walk\s+(?:me\s+)?through|what\s+(?:is|does)|how\s+does)\b", re.I)
+
+
+def named_page(text):
+    """The first web address in the message ("" when there is none)."""
+    m = _NAMED_PAGE.search(str(text or ""))
+    return m.group(0).rstrip(".,;:!?") if m else ""
+
+
+def page_to_read(text):
+    """The address of a page this message asks to have read, or "". A bare domain is not a page ("what is
+    example.com's IP" is a lookup). Not when it asks for a change (the address is then what to write), a security
+    test, or something about this computer."""
+    t = str(text or "")
+    page = named_page(t)
+    if "/" not in page or re.match(r"(?i)(?:https?://)?(?:localhost|127\.|0\.0\.0\.0|10\.|192\.168\.)", page):
+        return ""
+    rest = t.replace(page, " ")
+    # "set up" and "write-up" are nouns here; _SWE_VERB is the list the tool choice already uses for a code change
+    if not _READ_VERB.search(rest) or _SWE_VERB.search(rest) or _ATTACKY.search(rest) or about_this_machine(rest) \
+            or redteam_checks(t) is not None:
+        return ""
+    return page
+
+
 def _turn_core(user_text, hunting=False, in_code=False):
     base = _turn_core_base(user_text, hunting, in_code)
+    if not hunting and named_page(user_text):
+        base = tuple(dict.fromkeys(tuple(base or ()) + ("web_fetch",)))
     if not hunting and (about_this_machine(user_text) or _DESKTOP_INTENT.search(str(user_text or ""))):
         # the screen/mouse/keyboard tool must survive a tight code-repo budget when that is what was asked for
         base = tuple(dict.fromkeys(tuple(base or ()) + ("desktop",)))

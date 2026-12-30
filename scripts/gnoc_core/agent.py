@@ -1339,6 +1339,13 @@ class Agent:
                                  "(action=wlan / gateway / discover / devices) is "
                                  "The user's call and asks them first: say what it would add and let them decide."
                                  if _act == "network" else "") + "]")
+        if not is_directive and not _defend_hinted and "web_fetch" in __import__("gnoc_agent").TOOLS:
+            from . import fit as _fitu
+            _page = _fitu.page_to_read(own_text)
+            if _page:
+                # "analyze the process chat.example.com/osint" read 14 local files 47 times and never opened the page
+                user_text += (f"\n\n[gnoc: this message is about the page {_page}. Open it with web_fetch first and "
+                              "answer from what it says; look at local files only for what the page does not show.]")
         self._turn_rule = None
         self._quoted_untrusted = False
         self._after_quote = False
@@ -2228,6 +2235,23 @@ class Agent:
                         say(dim("  ⎿  ") + orange("✻ ") + dim("it needs this machine's tools for that; giving them back"))
                         msgs.append({"role": "user", "content": "You now have your tools for files, commands and this "
                                      "machine. Make that call again, then answer from its output."})
+                    from . import reread as _reread
+                    _loop = "" if state.get("futile_pushed") else _reread.note_step(
+                        self.ctx.s, [((c.get("function") or {}).get("name"), _args(c)) for c in m["tool_calls"]],
+                        [hm.get("content") for hm in msgs[before:] if hm.get("role") == "tool"])
+                    if _loop == "nudge":
+                        say(dim("  ⎿  ") + orange("✻ ") + dim("the last steps read nothing new; telling it to move on"))
+                        msgs.append({"role": "user", "content": _reread.NUDGE})
+                    elif _loop == "stop":
+                        # 47 reads of the same 14 files and no answer (Windows drive 2026-12-30, gnoc_core/reread.py):
+                        # with /effort steps 0 neither the step limit nor the volume cap was there to end it
+                        state["futile_pushed"] = True
+                        say(dim("  ⎿  ") + orange("✻ ") + dim("it keeps reading the same things; telling it to answer "
+                                                              "from what it has"))
+                        _off = self.ctx.s.setdefault("_turn_off", [])
+                        _off.extend(n for n in ((_t.get("function") or {}).get("name") for _t in tools)
+                                    if n and n not in _off)
+                        msgs.append({"role": "user", "content": _reread.STOP})
                     _dead = sum(1 for hm in msgs[turn_start:] if hm.get("role") == "tool"
                                 and "your reply reached the output limit" not in str(hm.get("content") or "")
                                 and __import__("re").match(

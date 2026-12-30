@@ -2,6 +2,7 @@
 import contextlib
 import os
 import re
+from . import reread as _reread
 from .runtime import bind
 
 
@@ -356,7 +357,7 @@ def _reset_turn_rails(s):
     # _verdict_tries joined 2026-11-19: it was never cleared, so "VERDICT_RETRIES per turn" lasted the session
     # _web_seen/_web_empty (2026-12-11): web_search and web_fetch repeats and empty searches, counted per turn
     for k in ("_turn_off", "_refusals", "_turn_calls", "_calls", "_near", "_near_hist", "_osc_told", "_verdict_tries",
-              "_web_seen", "_web_empty", "_poll_same"):
+              "_web_seen", "_web_empty", "_poll_same", "_reread"):
         s.pop(k, None)
 
 
@@ -408,7 +409,7 @@ def _repeat_note(ctx, name, args):
         # already switched off this turn: say so, rather than the repeat note, which made the model re-send it
         return (f"refused: {name} is switched off for the rest of this turn (a loop breaker fired). "
                 "Do not call it again: answer from what you have.")
-    sig = name + json.dumps(args, sort_keys=True, default=str)
+    sig = name + json.dumps(_reread.canon(name, args), sort_keys=True, default=str)
     if name in _VERIFY_TOOLS:  # a re-run after an edit is a new call, not a loop
         sig += f"|epoch={ctx.s.get('_edit_epoch', 0)}"
     elif name in _RECHECK_TOOLS:  # ...and so is a re-test/re-review after a FILE changed (see _RECHECK_TOOLS)
@@ -433,6 +434,12 @@ def _repeat_note(ctx, name, args):
             if name not in turn_off:
                 turn_off.append(name)
             off = f" {name} is switched off for the rest of this turn."
+        if name in ("read_file", "list_dir", "find_file", "grep"):
+            # "it will not change the answer: another encoding, another host" is advice for a probe. A file read
+            # again was shortened to fit the window, and the way to a detail in it is a narrower look.
+            return (f"refused: you already made this exact {name} call {seen[sig] - 1} times and nothing has changed "
+                    "since. If its text was shortened to fit the window, grep for the detail you need or read only "
+                    "those lines (offset, limit); otherwise answer from what you have." + off)
         return (f"refused: you already made this exact {name} call {seen[sig] - 1} times. Repeating it will not "
                 "change the answer: mutate the input (another field, encoding, handler, sibling object or host) "
                 "or move to the next hypothesis." + off)
