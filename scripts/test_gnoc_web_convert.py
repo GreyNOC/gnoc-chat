@@ -214,6 +214,7 @@ class ShellErrorWall(unittest.TestCase):
 class LeadNeedsTheKillByte(unittest.TestCase):
     def test_a_public_sink_2xx_without_the_kill_byte_is_not_a_lead(self):
         import gnoc_hunt as H, json, tempfile
+        os.makedirs(os.path.join(H.WS, ".claude", "state"), exist_ok=True)
         d = tempfile.mkdtemp(dir=os.path.join(H.WS, ".claude", "state"))   # check_evidence wants a workspace path
         self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
         def cap(name, body):

@@ -5,6 +5,11 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+- **Windows fixes.** A running chat was taken for a closed one, so hunts were refused. Hosts in scope were refused too,
+  because the scope check could not find the workspace. A save that met another chat reading the file was lost, and the
+  model list could be emptied. A hook that blocks `migrations/*` did not match on Windows. A line from a program with no
+  keyboard counted as typed. `file://C:\...` repositories can be cloned, PDFs are read with Git's own `pdftotext`, and an
+  MCP server that never answers no longer holds the chat after its timeout.
 - **"hello" is answered sooner.** The engine starts loading your lead model as soon as it starts, an update's restart
   included. It remembers how a model bigger than the graphics card was split, which cut about 5 seconds from each load
   on an 8 GB card. The greeting prompt is read ahead, and a greeting shows from its first word, not its first line.

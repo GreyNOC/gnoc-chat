@@ -2301,7 +2301,7 @@ def finding_artifact(program: str, finding_id: int, out_dir: str | None = None, 
     rel = target
     ws_abs = os.path.abspath(WS)
     if os.path.abspath(target).startswith(ws_abs + os.sep):
-        rel = os.path.relpath(target, ws_abs)
+        rel = os.path.relpath(target, ws_abs).replace(os.sep, "/")
     with _closed(connect(db_path)) as conn:
         with conn:
             exp = _ensure_exploration_conn(conn, program)

@@ -98,6 +98,7 @@ class T10WorkerLaneBinding(unittest.TestCase):
         self.pids.append(pid)
         return pid
 
+    @unittest.skipIf(os.name == "nt", "the stand-in claude is a shell script and is ended by process group")
     def test_worker_is_registered_and_dies_with_the_chat(self):
         path = S.open_session(sid="t10", program=PROG)
         out = A.t_claude_worker(A.Ctx({"program": PROG}), "recon-scout", "map the fixture host and report back the routes")
@@ -110,6 +111,7 @@ class T10WorkerLaneBinding(unittest.TestCase):
         S.close_session()
         self.assertTrue(_reap(pid), "the worker outlived the chat")
 
+    @unittest.skipIf(os.name == "nt", "the stand-in claude is a shell script and is ended by process group")
     def test_no_session_keeps_todays_behaviour_and_says_so(self):
         out = A.t_claude_worker(A.Ctx({"program": PROG}), "recon-scout", "map the fixture host and report back the routes")
         self._pid_of(out)

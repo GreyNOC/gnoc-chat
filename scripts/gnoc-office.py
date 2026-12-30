@@ -801,20 +801,28 @@ STOP_FILE = os.path.join(HUNTLOOP, "STOP")
 
 
 def _traffic_watermark(path, size):
-    """(ts, id) of the last row in the log now, so a resync after a trim can tell new rows from drawn ones."""
+    """(ts, ids) of the last rows in the log now, so a resync after a trim can tell new rows from drawn ones. ALL the
+    ids that share that ts: a coarse clock (Windows ticks every 15 ms) stamps a whole burst alike, and remembering
+    only the last one drew the rest of the burst again."""
     try:
         with open(path, "rb") as fh:
-            fh.seek(max(0, size - 4096))
+            fh.seek(max(0, size - 200000))
             lines = fh.read().decode("utf-8", "replace").splitlines()
     except OSError:
-        return 0.0, None
+        return 0.0, []
+    last, ids = None, []
     for ln in reversed(lines):
         try:
             r = json.loads(ln)
         except ValueError:
             continue
-        return float(r.get("ts") or 0), r.get("id")
-    return 0.0, None
+        ts = float(r.get("ts") or 0)
+        if last is None:
+            last = ts
+        elif ts != last:
+            break
+        ids.append(r.get("id"))
+    return last or 0.0, ids
 
 
 def d_traffic():
@@ -832,9 +840,9 @@ def d_traffic():
     size, ino = st.st_size, st.st_ino
     off = _LAST_SEEN.get("traffic_off")
     if off is None:
-        ts, rid = _traffic_watermark(TRAFFIC_FILE, size)
+        ts, ids = _traffic_watermark(TRAFFIC_FILE, size)
         _LAST_SEEN.update({"traffic_off": size, "traffic_ino": ino, "traffic_ts": ts,
-                           "traffic_ids": [rid] if rid else []})
+                           "traffic_ids": ids})
         return {"n": 0}
     # a trim replaces the file (new inode) or truncates it (smaller than our offset); either way our byte
     # offset means nothing any more, so re-read the tail and let the watermark say what is actually new. A

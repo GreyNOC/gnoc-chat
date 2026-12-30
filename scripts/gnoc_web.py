@@ -221,10 +221,22 @@ def pdf_text(data):
     if not exe:
         return None, ("this is a PDF, and no PDF reader is installed here (`pip install pypdf`, or the poppler-utils "
                       "package); look for an HTML version")
+    import os
+    import tempfile
+    src, tmp = "-", ""
     try:
-        r = subprocess.run([exe, "-q", "-l", "60", "-enc", "UTF-8", "-", "-"], input=data, capture_output=True, timeout=25)
+        if os.name == "nt":   # the pdftotext that comes with Git for Windows reads files, not stdin
+            fd, tmp = tempfile.mkstemp(suffix=".pdf")
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            src = tmp
+        r = subprocess.run([exe, "-q", "-l", "60", "-enc", "UTF-8", src, "-"], input=b"" if tmp else data,
+                           capture_output=True, timeout=25)
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, f"the PDF could not be read ({type(e).__name__})"
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.unlink(tmp)
     text = r.stdout.decode("utf-8", "replace").replace("\f", "\n")
     return (text, "") if text.strip() else (None, "the PDF has no text that can be read (scanned pages?)")
 

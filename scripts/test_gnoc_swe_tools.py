@@ -378,6 +378,10 @@ class TestTypecheck(RepoCase):
         with open(p, "w") as f:
             f.write("#!/bin/sh\n" + script)
         os.chmod(p, os.stat(p).st_mode | stat.S_IEXEC)
+        if os.name == "nt":   # Windows starts no "#!" script by name
+            import gnoc_compat
+            with open(p + ".cmd", "w") as f:
+                f.write(f'@"{gnoc_compat.BASH}" "{p}" %*\n')
         return b
 
     def test_nothing_to_check(self):
@@ -410,6 +414,7 @@ class TestBackground(RepoCase):
         self.assertIn("stopped srv", self.ex("bg", {"action": "stop", "name": "srv"}))
         self.assertNotIn("running,", self.ex("bg", {"action": "list"}))
 
+    @unittest.skipIf(os.name == "nt", "cat reading stdin and test -t are a POSIX shell")
     def test_send_to_stdin_and_new_output_only(self):
         self.ex("bg", {"action": "start", "name": "cat", "command": "cat", "wait": 0})
         self.ex("bg", {"action": "send", "name": "cat", "text": "hello there"})
@@ -417,6 +422,7 @@ class TestBackground(RepoCase):
         self.assertIn("hello there", out)
         self.assertIn("(no new output)", self.ex("bg", {"action": "output", "name": "cat"}))
 
+    @unittest.skipIf(os.name == "nt", "cat reading stdin and test -t are a POSIX shell")
     def test_tty_mode(self):
         self.ex("bg", {"action": "start", "name": "t", "command": "test -t 0 && echo IS_A_TTY; sleep 5",
                        "tty": True, "wait": 2})

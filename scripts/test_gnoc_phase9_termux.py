@@ -270,6 +270,7 @@ class Installer(unittest.TestCase):
         self.assertIn("pkg install python git clang", out)
         self.assertNotIn("sudo", out)
 
+    @unittest.skipIf(os.name == "nt", "install.sh links a POSIX launcher; Windows has its own installer")
     def test_linux_dry_run_lists_the_desktop_actions_and_changes_nothing(self):
         before = self._created()
         rc, out = self.run_install({"GNOC_INSTALL_DRY_RUN": "1"})
@@ -284,6 +285,7 @@ class Installer(unittest.TestCase):
                             for a in actions), actions)
         self.assertEqual(self._created(), before)
 
+    @unittest.skipIf(os.name == "nt", "install.sh links a POSIX launcher; Windows has its own installer")
     def test_linux_real_run_is_the_pre_termux_behaviour(self):
         """What the installer did before this phase (checked against the old script in a sandbox): the launcher
         builds the environment with PYTHON set, the command is linked into ~/.local/bin, and one PATH line goes
@@ -304,6 +306,7 @@ class Installer(unittest.TestCase):
         with open(os.path.join(self.home, BASH_RC)) as fh:
             self.assertEqual(fh.read().count("export PATH="), 1)
 
+    @unittest.skipIf(os.name == "nt", "install.sh links a POSIX launcher; Windows has its own installer")
     def test_linux_missing_python_keeps_the_desktop_hint(self):
         rc, out = self.run_install({"PYTHON": "gnoc-no-such-python"})
         self.assertEqual(rc, 1)

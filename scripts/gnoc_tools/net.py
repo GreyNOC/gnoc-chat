@@ -1339,7 +1339,7 @@ def _repo_path(text):
         return None
     cand = t if os.path.isabs(t) else os.path.join(WS, t)
     if os.path.isfile(cand) and os.path.realpath(cand).startswith(os.path.realpath(WS) + os.sep):
-        return os.path.relpath(os.path.realpath(cand), os.path.realpath(WS))
+        return os.path.relpath(os.path.realpath(cand), os.path.realpath(WS)).replace(os.sep, "/")
     return None
 
 

@@ -181,7 +181,7 @@ def _clip(s):
 
 def session_messages(path):
     """One transcript -> a gnoc-shaped message list (user / assistant with tool_calls / tool)."""
-    rows, sub = [], "/subagents/" in path   # a subagent transcript is all sidechain rows: keep them there
+    rows, sub = [], "/subagents/" in path.replace(os.sep, "/")   # a subagent transcript is all sidechain rows: keep them there
     with open(path, errors="ignore") as fh:
         lines = fh.readlines()
     for line in lines:
@@ -327,7 +327,7 @@ def build(max_chars=40000):
                     for c in m.get("tool_calls", []):
                         n = c["function"]["name"]
                         stats["calls"][n] = stats["calls"].get(n, 0) + 1
-                rec = {"session": sid, "subagent": "/subagents/" in path,
+                rec = {"session": sid, "subagent": "/subagents/" in path.replace(os.sep, "/"),
                        "messages": [{"role": "system", "content": SYSTEM}] + redact_obj(w), "tools": TOOLS}
                 fh.write(json.dumps(rec) + "\n")
                 stats[split] += 1

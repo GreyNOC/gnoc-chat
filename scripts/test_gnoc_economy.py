@@ -370,9 +370,12 @@ class Econ(unittest.TestCase):
 
     # ---- REGRESSION 4e: a held lock never blocks a hook
     def test_regression_4e_hook_returns_within_lock_timeout(self):
-        holder = subprocess.Popen([sys.executable, "-c", "import fcntl,sys,time; f=open(sys.argv[1],'a'); "
+        holder = subprocess.Popen([sys.executable, "-c", "import sys,time; sys.path.insert(0, sys.argv[2]); "
+                                   "import gnoc_compat; gnoc_compat.install(); "   # the Windows fcntl
+                                   "import fcntl; f=open(sys.argv[1],'a'); "
                                    "fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); time.sleep(6)",
-                                   E.LEDGER], stdout=subprocess.PIPE, text=True)
+                                   E.LEDGER, os.path.dirname(os.path.abspath(__file__))],
+                                  stdout=subprocess.PIPE, text=True)
         try:
             holder.stdout.readline()
             t0 = time.time()

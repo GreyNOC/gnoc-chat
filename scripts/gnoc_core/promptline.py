@@ -137,10 +137,10 @@ def _mention_paths(word):
         bases.append(WS)
     for b in bases:
         for c in sorted(glob.glob(os.path.join(b, word) + "*")):
-            out.append(os.path.relpath(c, root()) + ("/" if os.path.isdir(c) else ""))
+            out.append(os.path.relpath(c, root()).replace(os.sep, "/") + ("/" if os.path.isdir(c) else ""))
             if os.path.isdir(c):   # one level of look-ahead: 'src' completes src/app.py, not just src/
                 for child in sorted(glob.glob(os.path.join(c, "*")))[:20]:
-                    out.append(os.path.relpath(child, root()) + ("/" if os.path.isdir(child) else ""))
+                    out.append(os.path.relpath(child, root()).replace(os.sep, "/") + ("/" if os.path.isdir(child) else ""))
     return list(dict.fromkeys(out))[:50]
 
 

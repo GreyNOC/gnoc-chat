@@ -62,7 +62,8 @@ class Home(unittest.TestCase):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="gnoc-p6-"))
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(os.path.join(self.home, ".config", "gnoc"))
-        self.env = mock.patch.dict(os.environ, {"HOME": self.home, "GNOC_HOME": os.path.join(self.home, ".gnoc"),
+        self.env = mock.patch.dict(os.environ, {"HOME": self.home, "USERPROFILE": self.home,
+                                                "GNOC_HOME": os.path.join(self.home, ".gnoc"),
                                                 "XDG_CONFIG_HOME": os.path.join(self.home, ".config")})
         self.env.start()
         for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_OWNER_CHAT_ID", "TELEGRAM_API_BASE", "TERMUX_VERSION",

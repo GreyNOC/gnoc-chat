@@ -25,7 +25,8 @@ def _from_terminal(sys_mod):
     if KEYBOARD_ELSEWHERE[0]:
         return True
     try:
-        return bool(sys_mod.stdin and sys_mod.stdin.isatty())
+        import gnoc_compat
+        return gnoc_compat.is_console(sys_mod.stdin)   # not isatty(): on Windows NUL says yes to that
     except (AttributeError, ValueError, OSError):
         return False
 

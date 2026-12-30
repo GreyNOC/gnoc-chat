@@ -1933,7 +1933,7 @@ def t_run_tests(ctx, files=None, timeout=600, name=None, coverage=False):
         p = _inside_ws(f)
         if p and os.path.isdir(p):
             # "run the whole test folder": files=['test/'] was answered "no test file test/ in the active repo"
-            inside = sorted(os.path.relpath(x, r) for x in _testing.find_test_files(r)
+            inside = sorted(os.path.relpath(x, r).replace(os.sep, "/") for x in _testing.find_test_files(r)
                             if os.path.realpath(x).startswith(os.path.realpath(p).rstrip(os.sep) + os.sep))
             if not inside:
                 return f"no test files under {f} in the active repo"
@@ -1943,8 +1943,8 @@ def t_run_tests(ctx, files=None, timeout=600, name=None, coverage=False):
             continue
         if not p or not os.path.isfile(p):
             return f"no test file {f} in the active repo"
-        rel = os.path.relpath(p, r)
-        in_test_dir = any(part in ("test", "tests", "__tests__", "spec", "specs") for part in rel.split(os.sep)[:-1])
+        rel = os.path.relpath(p, r).replace(os.sep, "/")
+        in_test_dir = any(part in ("test", "tests", "__tests__", "spec", "specs") for part in rel.split("/")[:-1])
         if not _testing._TEST_NAME.search(os.path.basename(p)) and not in_test_dir:
             # A SOURCE file handed to run_tests: `node --test src/slug.js` runs it, finds no test, exits 0, and
             # the lead reported "All tests passed" in a repo whose slug test fails (multi-file drive 2026-11-21).

@@ -1191,6 +1191,7 @@ class CodeCli(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
+    @unittest.skipIf(os.name == "nt", "the stand-in opencode is a shell script")
     def test_endpoint_hunt_runs_opencode_once_and_survives_a_fresh_home(self):
         env = dict(os.environ, HOME=self.home, GNOC_WORKSPACE=self.ws,
                    PATH=self.bin + os.pathsep + os.environ.get("PATH", ""))

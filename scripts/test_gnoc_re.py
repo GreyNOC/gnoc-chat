@@ -154,7 +154,9 @@ class NeverExecutes(unittest.TestCase):
         finally:
             R.subprocess.run = real
         for cmd in seen:
-            self.assertIn(os.path.basename(str(cmd[0])), R._READONLY_TOOLS, cmd)
+            name = os.path.basename(str(cmd[0]))
+            name = os.path.splitext(name)[0].lower() if os.name == "nt" else name   # file.EXE
+            self.assertIn(name, R._READONLY_TOOLS, cmd)
         src = open(os.path.join(HERE, "gnoc_re.py"), encoding="utf-8").read()
         self.assertNotIn("import socket", src, "an IOC must never be contacted")
         self.assertNotIn("os.system(", src)

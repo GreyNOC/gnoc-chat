@@ -586,6 +586,49 @@ def _patch_replace(wait_s=0.5):
     os.replace = replace
 
 
+def _patch_kill():
+    """os.kill(pid, 0) asks "is it running?" everywhere else. On Windows signal 0 IS CTRL_C_EVENT, so the question
+    failed for a live process or interrupted it: a live chat looked dead, and with it every gate that asks for one.
+    An explicit signal.CTRL_C_EVENT (an enum, not a plain 0) still goes through."""
+    real = os.kill
+
+    def _probe(pid):
+        if not pid_alive(pid):
+            raise ProcessLookupError(3, "No such process")
+
+    def kill(pid, sig):
+        if type(sig) is int and sig == 0:
+            return _probe(pid)
+        return real(pid, sig)
+
+    def killpg(pgid, sig):   # every gnoc "group" is a process tree
+        if type(sig) is int and sig == 0:
+            return _probe(pgid)
+        return kill_tree(pgid)
+    os.kill = kill
+    if not hasattr(os, "killpg"):
+        os.killpg = killpg
+
+
+def is_console(stream):
+    """True when `stream` is a real console. Windows' isatty() also says yes to NUL, which is what a tool's
+    subprocess gets as stdin, so a line nobody typed counted as typed."""
+    if not stream or not stream.isatty():
+        return False
+    if not IS_WINDOWS:
+        return True
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return True   # not a file at all: a window's own stream, whose isatty() is its word
+    import ctypes
+    import msvcrt
+    mode = ctypes.c_ulong()
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)   # type: ignore[attr-defined]
+    handle = ctypes.c_void_p(msvcrt.get_osfhandle(fd))   # type: ignore[attr-defined]
+    return bool(k32.GetConsoleMode(handle, ctypes.byref(mode)))
+
+
 def install():
     """Make the Windows process look enough like POSIX for gnoc. A no-op anywhere else, and idempotent."""
     if not IS_WINDOWS or _INSTALLED[0]:
@@ -603,8 +646,7 @@ def install():
     for name in ("SIGKILL", "SIGHUP", "SIGQUIT"):
         if not hasattr(signal, name):
             setattr(signal, name, signal.SIGTERM)
-    if not hasattr(os, "killpg"):
-        os.killpg = lambda pgid, sig: kill_tree(pgid)   # noqa: E731 - every gnoc "group" is a process tree
+    _patch_kill()
     if not hasattr(os, "getpgid"):
         os.getpgid = lambda pid: pid   # noqa: E731
     if not hasattr(os, "getuid"):

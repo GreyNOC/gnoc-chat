@@ -17,7 +17,7 @@ import threading
 import time
 import unittest
 
-WS = os.environ.get("GNOC_WS", (os.environ.get("GNOC_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+WS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the code beside this test, never GNOC_WS's
 
 
 def load(name, path):
@@ -200,6 +200,14 @@ class OfficeTailer(unittest.TestCase):
         self.rewrite_keeping_last(200)             # trim with nothing new to read
         self.assertEqual(self.office.d_traffic()["n"], 0)
         self.assertEqual(len(self.office.TRAFFIC), 0)
+
+    def test_a_burst_with_one_timestamp_is_not_drawn_again(self):
+        """Windows' clock ticks every 15 ms, so a whole burst can carry one ts."""
+        with open(self.office.TRAFFIC_FILE, "a") as f:
+            f.writelines(json.dumps(row(i, ts=1000.0)) + "\n" for i in range(300))
+        self.office.d_traffic()
+        self.rewrite_keeping_last(200)
+        self.assertEqual(self.office.d_traffic()["n"], 0)
 
     def test_busy_log_keeps_flowing_across_repeated_trims(self):
         self.append(range(100))

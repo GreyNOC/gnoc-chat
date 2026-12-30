@@ -295,6 +295,7 @@ class WhatFitsThisComputer(unittest.TestCase):
         self.assertEqual([E.fit_word(x, b) for x in (7e9, 15e9, 30e9)],
                          ["fits", "runs partly on the CPU (slower)", "too big for the 6 GB GPU"])
 
+    @unittest.skipIf(os.name == "nt", "os.sysconf is POSIX")
     def test_memory_that_cannot_be_read_limits_nothing(self):
         with mock.patch.object(E, "gpu", return_value=("", 0)), mock.patch("os.sysconf", side_effect=ValueError):
             self.assertEqual(E.fit_budget(), (float("inf"), float("inf"), ""))
@@ -1141,6 +1142,7 @@ class NvidiaRunsOnCuda(unittest.TestCase):
         self.E.HOME = self.saved
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    @unittest.skipIf(os.name == "nt", "it plays a Linux machine, and Windows paths do not")
     def test_an_nvidia_card_on_linux_gets_the_cuda_build_and_its_runtime(self):
         E = self.E
         with unittest.mock.patch.object(E, "gpu", return_value=("nvidia", 16 << 30)), \

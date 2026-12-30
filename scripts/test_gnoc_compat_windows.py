@@ -388,5 +388,68 @@ class WindowsPathsInTheGuards(unittest.TestCase):
             self.assertIsNone(gnoc_plugins.model_write_refusal("bash", {"command": r"copy x.py C:\work\plugins\x.py"}))
 
 
+class AskingIsNotSignalling(unittest.TestCase):
+    """Signal 0 is Ctrl-C on Windows: "is it alive?" interrupted the process or called a live chat dead."""
+
+    def setUp(self):
+        for name in ("kill", "killpg"):
+            if hasattr(os, name):
+                self.addCleanup(setattr, os, name, getattr(os, name))
+        self.sent = []
+        os.kill = lambda pid, sig: self.sent.append((pid, sig))
+
+    def test_zero_asks_and_sends_nothing(self):
+        with mock.patch.object(gnoc_compat, "pid_alive", lambda pid: pid == 7):
+            gnoc_compat._patch_kill()
+            self.assertIsNone(os.kill(7, 0))
+            self.assertRaises(ProcessLookupError, os.kill, 8, 0)
+        self.assertEqual(self.sent, [])
+
+    def test_a_real_signal_still_goes_through(self):
+        import signal
+        gnoc_compat._patch_kill()
+        os.kill(7, signal.SIGTERM)
+        self.assertEqual(self.sent, [(7, signal.SIGTERM)])
+
+    @unittest.skipUnless(WIN, "native Windows only")
+    def test_a_live_process_survives_being_asked(self):
+        import gnoc_session
+        import gnoc_subagents
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            for alive in (gnoc_session._alive, gnoc_subagents._alive):
+                self.assertTrue(alive(p.pid))
+            self.assertIsNone(p.poll())
+        finally:
+            p.kill()
+            p.wait()
+        self.assertFalse(gnoc_session._alive(p.pid))
+
+
+class NulIsNotAKeyboard(unittest.TestCase):
+    def test_devnull(self):
+        with open(os.devnull) as fh:
+            self.assertFalse(gnoc_compat.is_console(fh))
+        self.assertFalse(gnoc_compat.is_console(None))
+
+    def test_a_stream_without_a_file_keeps_its_own_word(self):
+        class Window:
+            def isatty(self):
+                return True
+        self.assertTrue(gnoc_compat.is_console(Window()))
+
+
+class FileUrlsWithADrive(unittest.TestCase):
+    def test_every_spelling_is_one_repo(self):
+        import gnoc_repo
+        got = {gnoc_repo.parse_remote(u).url for u in (r"file://C:\Users\RUNNER~1\my work", "file://C:/Users/RUNNER~1/my work",
+                                                       "file:///C:/Users/RUNNER~1/my work")}
+        self.assertEqual(got, {"file:///C:/Users/RUNNER~1/my work"})
+
+    def test_a_file_url_with_a_host_is_left_alone(self):
+        import gnoc_repo
+        self.assertEqual(gnoc_repo.parse_remote("file://srv/acme/widget").host, "srv")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -160,6 +160,7 @@ class AtomicJsonIsPrivateAndCrashSafe(unittest.TestCase):
         if os.name != "nt":   # Windows has no owner-only mode bits
             self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
 
+    @unittest.skipIf(os.name == "nt", "Windows has no owner-only mode bits")
     def test_an_existing_owner_mode_is_kept_and_group_bits_are_dropped(self):
         p = os.path.join(self.tmp, "tight.json")
         with open(p, "w") as f:

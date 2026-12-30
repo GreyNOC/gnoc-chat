@@ -519,6 +519,7 @@ class HookFileMatchingUsesRealPaths(Tmp):
 
 
 class StoppingABackgroundJobStopsItsChildren(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "Windows keeps no process group once its leader is gone")
     def test_a_leader_that_already_exited(self):
         p = subprocess.Popen(["sh", "-c", "sleep 30 & echo started"], stdout=subprocess.PIPE, start_new_session=True)
         p.stdout.readline()
