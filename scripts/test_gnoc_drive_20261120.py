@@ -4006,7 +4006,7 @@ class CpuMode20261202(unittest.TestCase):
             self.assertEqual([t["function"]["name"] for t in three], ["a", "c", "e"])    # added at the END
             talk = self.C.stable_tools(store, "local", "m", reg[:1], reg[:1], 10, count)
             self.assertEqual([t["function"]["name"] for t in talk], ["a"])               # a withheld tool stays out
-        with unittest.mock.patch.object(self.C, "offload", return_value="gpu"):
+        with unittest.mock.patch.object(self.C, "offload", return_value=None):           # a server of somebody else's
             fitted = [reg[2], reg[0]]
             self.assertIs(self.C.stable_tools({}, "local", "m", reg, fitted, 10, count), fitted)
 

@@ -5,6 +5,18 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+- **The model no longer reads the whole conversation again on every message.** It looked like the model being loaded
+  after each turn. A model server keeps what it has read only while the start of the request stays the same, and gnoc
+  changed it: the lessons that fit each message, the plan, the tool list and the calculator's hint all sat in front of
+  the conversation. They now stay as the chat started, and what is new goes with the message. In a 16-message test
+  chat with a young lesson book, the text read again fell from 51% to 7% of everything sent on a Qwen3, and from 19%
+  to 7% on a Qwen4, whose prompt puts the tools first. A question of another kind can still cost one read.
+- **A long chat is shortened once, not on every step.** Once the window was full, each step cut just enough to fit,
+  and each cut made the model read the conversation again. It is now cut to about two thirds.
+- **gnoc's engine 1.8.1: a model that came up partly on the CPU is loaded again for the GPU once.** Where the
+  graphics driver and llama.cpp count free memory differently, it was loaded again before every message.
+- **The engine refuses a chat request whose `messages` is not a list of messages.** It used to answer it as an empty
+  prompt.
 - **A question that needs many files no longer ends in the same files being read over and over.** On a small window
   the older reads of a turn were cut to their first lines, so the model read them again, which cut the next ones.
   A shortened read now keeps the file's outline with line numbers. A turn whose steps show nothing new is told to

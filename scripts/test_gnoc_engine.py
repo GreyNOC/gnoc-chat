@@ -759,6 +759,12 @@ class ApiCase(Store):
 
 @unittest.skipIf(os.name == "nt", "the stand-in llama-server is a #! script")
 class TheApi(ApiCase):
+    def test_messages_that_are_not_a_list_of_messages_are_a_400(self):
+        for bad in ("hi", ["hi"], {"role": "user"}):
+            st, rows = self.chat(messages=bad)
+            self.assertEqual(st, 400, bad)
+            self.assertIn("messages must be a list", json.dumps(rows))
+
     def test_a_streamed_chat_has_ollamas_shape(self):
         st, rows = self.chat(options={"num_ctx": 4096})
         self.assertEqual(st, 200)

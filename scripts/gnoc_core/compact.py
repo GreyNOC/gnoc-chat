@@ -275,6 +275,9 @@ def upgrade_notes(msgs, start, lineage, summarize):
     return None
 
 
+COMPACT_TO = 0.65   # of the budget: what a conversation is cut down to once it is over (see _compact)
+
+
 def _compact(msgs, ctx_tokens, keep_from=None, overhead=0, hunt=True, lineage=None, summarize=None):
     """Keep the conversation inside the model's window. Old tool output shrinks first (its file paths are kept),
     then the newest tool outputs shrink too if that was not enough, then old turns fold into one SESSION NOTES
@@ -304,14 +307,19 @@ def _compact(msgs, ctx_tokens, keep_from=None, overhead=0, hunt=True, lineage=No
         return sum(len(m.get("content") or "") + len(json.dumps(m.get("tool_calls") or "")) for m in msgs)
     start = 1 if msgs and msgs[0]["role"] == "system" else 0
     over = size() > budget
+    # Once over, cut well under: a cut that only just fitted was over again on the next step, and every cut rewrites
+    # the head of the conversation, so the server read all of it again, message after message, in any chat that had
+    # filled its window once (GreyNOC 2026-12-30: "after each turn it is loading the entire model it looks like").
+    # Only old text pays for the slack: the last results and the current turn are cut to the budget and no further.
+    roomy = int(budget * COMPACT_TO)
     # the originals, taken before anything is cut, so the archive holds what the model actually saw
     before = list(msgs) if (lineage is not None and over) else None
     originals = {id(m): copy.deepcopy(m) for m in before} if before is not None else None
     if over and _reread.drop_copies(msgs, "older tool output trimmed"):
         _llmwire.WINDOW_CUTS[0] += 1
     tool_idx = [i for i, m in enumerate(msgs) if m["role"] == "tool"]
-    for i in tool_idx[:-6]:
-        if size() <= budget:
+    for i in tool_idx[:-6] if over else ():
+        if size() <= roomy:
             break
         _trim_tool(msgs[i], 300, "older tool output trimmed", hunt)
     for i in tool_idx[-6:-1]:  # still over: the fresh ones shrink too, oldest first, but keep more of them
@@ -326,7 +334,7 @@ def _compact(msgs, ctx_tokens, keep_from=None, overhead=0, hunt=True, lineage=No
     limit = len(msgs) if keep_from is None else max(first, min(keep_from, len(msgs)))
     floor = 3 if keep_from is None else 0  # with no protected tail keep at least a few messages
     dropped = []
-    while size() > budget and limit - first > floor:
+    while size() > (roomy if dropped else budget) and limit - first > floor:
         m = msgs.pop(first)
         limit -= 1
         dropped.append(m)
