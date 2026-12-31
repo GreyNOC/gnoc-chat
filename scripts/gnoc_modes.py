@@ -318,8 +318,6 @@ def detect(text):
             if _is_game_work(t):
                 return name
             continue
-        if name == "defender" and os.name == "nt":
-            continue   # no defender on native Windows yet (its checks are /proc, ss, systemd, ufw)
         if name == "defender" and _SOURCE_FILE.search(t):
             continue   # "write a sysctl wrapper in utils.py" is code work that shares a word with host defense
         if MODES[name]["detect"].search(t):
@@ -391,6 +389,8 @@ def source_leg(chain, load_raw):
 
 
 def block(mode):
+    if mode == "defender" and __import__("gnoc_compat").IS_WINDOWS:
+        return __import__("gnoc_winsec").BLOCK     # the block below describes the Linux defender's machinery
     return MODES.get(mode, {}).get("block", "") if isinstance(mode, str) else ""
 
 
@@ -2702,6 +2702,11 @@ _PROCEDURE = re.compile(r"(?i)https?://|\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|dev
                         r"registration|deploy(?:ment)?|hiring|approval|sales|billing)\s+process\b")
 _OS_PROCESS = re.compile(r"(?i)\bprocesses\b|\b(?:what|which|any|this|kill|a)\s+process\b|\brunning\b|\bpids?\b|"
                          r"\bcpu\b|\bminers?\b|\bmalware\b|\breverse shell\b|\b(?:this|my)\s+(?:machine|computer|pc|laptop)\b")
+
+
+# "defend this machine", as an order and nothing more: the sweep. A question or a longer request is not this.
+DEFEND_ORDER = re.compile(r"(?i)(?:please\s+)?(?:actively\s+)?(?:defend|protect|sweep)\s+(?:this|my|the)\s+"
+                          r"(?:machine|computer|pc|laptop|box|host|system|server)(?:\s+(?:please|now))?\W*$")
 
 
 def defend_action_for(text):

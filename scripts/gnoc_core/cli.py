@@ -287,6 +287,7 @@ dashboard; retest/retests schedule and close re-tests; rules lists the operator 
   /bots                    the repos /clone ingested
   /compact                 fold older turns into session notes to free the context window (automatic too)
   /usage                   tokens, calls and time per model this session, plus how full the context is
+  /perf [n]                where the time of the last model calls went: loading, reading, the part already read
   /export [name.md]        write this conversation to Markdown (default out/chat-<sid>.md under the repo)
   /osint <domain>          passive facts about a domain from public services: DNS, registration, names in
                            certificate logs, web archive. /osint report <domain> writes report.md + .json
@@ -320,7 +321,7 @@ HELP_SECTIONS = (
     ("LEARNING", "lessons the worker writes for itself, and the procedures you approve",
      ("lessons", "learn", "skills")),
     ("SESSIONS & OUTPUT", "resume, export, copy and paginate",
-     ("new", "sessions", "resume", "fork", "continue", "compact", "usage", "export", "copy", "top", "simple")),
+     ("new", "sessions", "resume", "fork", "continue", "compact", "usage", "perf", "export", "copy", "top", "simple")),
     ("MESSAGES, FILES & OTHER", "outbox, attachments and imported repos",
      ("outbox", "send", "file", "comms", "@path", "clone", "bots", "osint")),
     ("HELP & EXIT", "this list, a health check, and how to leave", ("help", "doctor", "quit")),

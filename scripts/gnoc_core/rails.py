@@ -357,7 +357,7 @@ def _reset_turn_rails(s):
     # _verdict_tries joined 2026-11-19: it was never cleared, so "VERDICT_RETRIES per turn" lasted the session
     # _web_seen/_web_empty (2026-12-11): web_search and web_fetch repeats and empty searches, counted per turn
     for k in ("_turn_off", "_refusals", "_turn_calls", "_calls", "_near", "_near_hist", "_osc_told", "_verdict_tries",
-              "_web_seen", "_web_empty", "_poll_same", "_reread", "_turn_withheld"):
+              "_web_seen", "_web_empty", "_poll_same", "_reread", "_turn_withheld", "_win_read"):
         s.pop(k, None)
 
 
@@ -440,6 +440,9 @@ def _repeat_note(ctx, name, args):
             return (f"refused: you already made this exact {name} call {seen[sig] - 1} times and nothing has changed "
                     "since. If its text was shortened to fit the window, grep for the detail you need or read only "
                     "those lines (offset, limit); otherwise answer from what you have." + off)
+        if name == "defend":     # not a probe: "another encoding, another host" sent a lead off to list firewall rules
+            return (f"refused: you already made this exact defend call {seen[sig] - 1} times and the answer is above. "
+                    "Answer the user now from it: what is on, what was found, and what they can do." + off)
         return (f"refused: you already made this exact {name} call {seen[sig] - 1} times. Repeating it will not "
                 "change the answer: mutate the input (another field, encoding, handler, sibling object or host) "
                 "or move to the next hypothesis." + off)

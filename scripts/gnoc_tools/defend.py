@@ -508,6 +508,8 @@ def defender_command(agent, rest):
         "_defender_target", "_vulnwatch_bg", "defender_status", "gnoc_defend",
         "gnoc_defender", "gnoc_enforce", "gnoc_vulnwatch", "os", "t_defend",
     )
+    if __import__("gnoc_compat").IS_WINDOWS:      # none of the Linux machinery below exists there
+        return __import__("gnoc_winsec").command(rest)
     st = _defender_state(agent.ctx)
     dest = _defender_target(st)
     prof = gnoc_defender.load_profile(dest)

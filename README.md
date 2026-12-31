@@ -229,7 +229,8 @@ Claude gets cache breakpoints on the tool list, the system prompt and the newest
 automatic cache is used as it is. A gateway or proxy in front of either API is added with
 `wire=anthropic` or `wire=gemini` at the end of `/cloud add`. `/usage` shows the tokens each provider
 reported, including the part served from its cache, and that real count (not an estimate) is what
-the usage accounting records. A provider that answers 429 is retried after the wait it asks for.
+the usage accounting records. `/perf` shows the same for a model on your own computer: the loading, the part
+of the prompt that was already read, and the time to the first word. A provider that answers 429 is retried after the wait it asks for.
 
 Keys are saved in `~/.config/gnoc/` with owner-only permissions, never in your workspace. Note that
 with a cloud model, what you type and the files the agent reads are sent to that service. Known

@@ -363,6 +363,10 @@ def _spinning(fn, spin, label):
     return call
 
 
+PARTIAL_TOOLS = (
+    "TOOLS: only part of gnoc's tools are loaded - the ones this chat needs, because the whole registry does not fit this "
+    "model's context. If the right tool is not in your list, say its NAME in your answer and it is loaded for you on the "
+    "next message. Never invent a call to a tool you cannot see.")
 DEFEND_TOOL_BUDGET = 4500   # tokens of tool schemas on a turn the defender answers, on this computer's own model
 
 
@@ -1327,10 +1331,26 @@ class Agent:
                 # an off-machine rule answers it with no tool: the "call defend(action=logins) first" hint made the
                 # lead name that call for an SSH host-key warning, and the harness made it (defense batch 23)
                 _act = None
+            if not _act and gnoc_modes.DEFEND_ORDER.match(own_text.strip()):
+                _act = "sweep"
             if not _act and _defend_recent:
                 _act = gnoc_modes.defend_follow_up(own_text)   # "findings", "fix?" after a defender answer
+            _win = ""
+            if __import__("gnoc_compat").IS_WINDOWS:
+                import gnoc_winsec
+                _win = gnoc_winsec.turn_action(own_text) or ("windows" if _act else "")
+                _act = None
+            if _win:
+                _defend_hinted = True
+                user_text += (f"\n\n[gnoc: call defend(action={_win}) once"
+                              + (", which turns active defense on and reads the report" if _win == "watch" else "")
+                              + ". Then answer from its output; no other check is needed unless it shows a problem.]")
             if _act:
                 _defend_hinted = True
+                if _act == "sweep":
+                    user_text += "\n\n[gnoc: call the defend tool with action=sweep now, then answer from its output. It is a " \
+                                 "tool, not a shell command.]"
+            if _act and _act != "sweep":
                 # the question arrives with the check that answers it (see gnoc_modes._DEFEND_TOPICS)
                 user_text += (f"\n\n[gnoc: defend(action={_act}) reads this from the machine and needs no approval. "
                               "Call it first and answer from its output; reach for bash only for what it does "
@@ -1680,7 +1700,9 @@ class Agent:
             # The defender answers this with a dozen tools. "defend this machine" sent all 64 schemas (16k tokens) and
             # the 35B, part of it in RAM, read them for 38 s before a sweep that takes 5 (GreyNOC 2026-12-29).
             budget = min(budget, DEFEND_TOOL_BUDGET)
-            turn_core = tuple(turn_core) + ("malware",)
+            # in a code folder the next plain question pins the code tools: added then, they moved the whole conversation
+            # and it was read again (69 s on a 35B, 2026-12-30), so they are there from the start (~2k tokens, once)
+            turn_core = tuple(turn_core) + ("malware",) + (tuple(_turn_core("", in_code=True)) if in_code else ())
             sticky = []   # tools used earlier are never trimmed, so they alone went past the budget
         _candidates = tools
         tools, dropped = fit_tools(tools, budget, user_text, sticky,
@@ -1689,11 +1711,13 @@ class Agent:
             # ON THE CPU: the same tool list in the same order every turn, so the server's prompt cache holds, and
             # one line saying so BEFORE the slow first answer, not after it (gnoc_core.cpumode)
             from . import cpumode as _cpu
+            from .fit import needed_tools
             _every = {n: t[1] for n, t in __import__("gnoc_agent").TOOLS.items()}
             if "gpt-oss" in str(model):
                 _every.pop("mcp", None)   # it shapes its defend call like the mcp tool's (above): really left out
             tools = _cpu.stable_tools(self.ctx.s, host, model, _candidates, tools, tool_budget(host, model),
-                                      _tool_tokens, registry=_every, keep=not (convo or world))
+                                      _tool_tokens, registry=_every, keep=not (convo or world),
+                                      need=needed_tools(_candidates, own_text, turn_core, sticky))
             if _no_site:
                 self.ctx.s["_turn_withheld"] = list(dict.fromkeys([*(self.ctx.s.get("_turn_withheld") or ()), *_no_site]))
             _kept = {(t.get("function") or {}).get("name") for t in tools}
@@ -1750,18 +1774,41 @@ class Agent:
         self.ctx.s["_tool_result_budget"] = max(6000, int(free_tok * 4 * 0.6))
         if dropped:
             MON.append(self.s.get("sid"), f"tools fitted to {host}: {len(tools)} kept, {len(dropped)} dropped")
-        if dropped or (tools and not (convo or world) and self.ctx.s.get("_tools_partial")):
-            # msgs[0] is the system message, built above; tell it the list is partial so it does not
-            # invent a call to a tool it cannot see, and so it knows how to get one back. No counts, and it stays
-            # for the rest of the chat: a head that changes makes the server read the whole conversation again.
-            if not (convo or world):
-                self.ctx.s["_tools_partial"] = True
-            msgs[0]["content"] += (
-                "\n\nTOOLS: only part of gnoc's tools are loaded - the ones "
-                "this chat needs, because the whole registry does not fit this model's context. If the right "
-                "tool is not in your list, say its NAME in your answer and it is loaded for you on the next "
-                "message. Never invent a call to a tool you cannot see.")
+        # Told once that its list is partial, so it does not invent a call to a tool it cannot see and knows how to get
+        # one back. No counts, and it stays for the rest of the chat: a head that changes makes the server read the
+        # whole conversation again, so a chat already under way is told with this message instead.
+        if not (convo or world):
+            if dropped and not self.ctx.s.get("_tools_partial"):
+                self.ctx.s["_tools_partial"] = "said" if self.ctx.s.get("_full_head") else "head"
+                if self.ctx.s["_tools_partial"] == "said":
+                    _hint(f"[gnoc: {PARTIAL_TOOLS}]")
+            self.ctx.s["_full_head"] = True
+        if self.ctx.s.get("_tools_partial") == "head" and self.ctx.s.get("_full_head"):
+            msgs[0]["content"] += "\n\n" + PARTIAL_TOOLS
+        _all_tools = {n: t[1] for n, t in __import__("gnoc_agent").TOOLS.items()}
+        _off_at_start = set(self.ctx.s.get("_turn_off") or ())      # "no network": never offered this turn
+
+        def _wire():
+            """The tools this step's request carries: the turn's own, or, on small talk and general questions, the list
+            the conversation was read with (cpumode.chat_tools). What may RUN is still the turn's (_turn_allowed)."""
+            live = _live_tools(tools, self.ctx)
+            _late = set(self.ctx.s.get("_turn_off") or ()) - _off_at_start
+            if _late and live and self.ctx.s.get("_cpu_tools"):
+                # a tool the loop breaker took out mid-turn stays in the list on a model this computer runs: dispatch
+                # refuses it by name (_plan_call), and without it the whole conversation was read again, now and on the
+                # next message (25 s and 53 s on a 35B, 2026-12-30). With nothing left to call the list does go.
+                return [t for t in tools if (t.get("function") or {}).get("name") not in _off_at_start
+                        | set(getattr(self.ctx, "remote_denied", None) or ())]
+            if not (convo or world or _sum) or state.get("words_asked") or self.ctx.s.get("_turn_off") \
+                    or self.ctx.s.get("_turn_allowed") is None \
+                    or getattr(self, "_quoted_untrusted", False) or getattr(self, "_covert", False) \
+                    or getattr(self, "_off_machine", False):
+                return live
+            from . import cpumode as _cpu
+            return _cpu.chat_tools(self.ctx.s, host, model, _all_tools) or live
         state = {"streaming": False, "md": None}
+        if (convo or _sum) and _wire():
+            _hint("[gnoc: this message needs no tool. Answer it in words.]")
         # A greeting or small talk gets no reasoning pass: "hello" with qwen3 thinking on, on one computer with no
         # GPU to spare, sat on "Thinking" past 30 s and was interrupted (GreyNOC 2026-11-22, a public install).
         # "yes" to an offered plan is one of the small-talk words too, but it carries the work on: it thinks as usual.
@@ -1880,14 +1927,14 @@ class Agent:
                     _anchor = msgs[turn_start] if 0 <= turn_start < len(msgs) else None
                     _n0, _keep = len(msgs), len(msgs) - 6
                     _compact(msgs, ctx_for(host, model), keep_from=_keep,
-                             overhead=_tool_tokens(tools), **compact_fast)
+                             overhead=_tool_tokens(_wire()), **compact_fast)
                     if len(msgs) != _n0:
                         _at = next((i for i, x in enumerate(msgs) if x is _anchor), None)
                         turn_start = _at if _at is not None else min(max(0, _keep + len(msgs) - _n0), len(msgs))
                         say(dim("  ⎿  ") + orange("✻ ") + dim(
                             "folded the earlier steps of this turn into the notes so the next reply has room"))
                 turn_start += _compact(msgs, ctx_for(host, model), keep_from=turn_start,   # never folds THIS turn
-                                       overhead=_tool_tokens(tools), **compact_fast)
+                                       overhead=_tool_tokens(_wire()), **compact_fast)
                 state["streaming"], state["md"], state["carry"], state["in_think"] = False, None, "", False
                 _to_window(None)
                 SPIN.reset_thoughts()   # each step prints its own persistent reasoning block
@@ -1899,7 +1946,7 @@ class Agent:
                         # small talk: no reasoning pass, unless this model reasons in its content anyway
                         # (_chat_think, GreyNOC 2026-11-25)
                         _off_once = state.pop("think_off_once", False)
-                        _offered = _live_tools(tools, self.ctx)
+                        _offered = _wire()
                         m = llm_chat(model, host, _mark_notices(msgs, _own), tools=_offered, on_text=on_text,
                                      think=_arm_gate(
                                          False if _off_once
@@ -1909,7 +1956,7 @@ class Agent:
                                      on_think=SPIN.thought, retry=False,
                                      # never on a step that can call a tool: "yes" got its tools AND the cap, so
                                      # every plan call was cut off part-way and refused (GreyNOC 2026-12-27)
-                                     num_predict=SMALL_TALK_MAX_TOKENS if state.get("small_talk") and not _offered
+                                     num_predict=SMALL_TALK_MAX_TOKENS if state.get("small_talk") and not tools
                                      else None)
                     except _STREAM_ERRORS as e:
                         if state["streaming"] and not _TOOLCALL_PARSE_FAIL.search(str(e)):
@@ -1949,7 +1996,7 @@ class Agent:
                             # bytes_in=126550, then a healthy 20B lead was abandoned for the laptop). Retry that
                             # one WITHOUT tools so the step answers in text and the good lead is kept.
                             parse_fail = bool(_TOOLCALL_PARSE_FAIL.search(str(e)))
-                            retry_tools = [] if parse_fail else tools
+                            retry_tools = [] if parse_fail else _wire()
                             retry_msgs = msgs + [{"role": "user", "content":
                                                   "Your last tool call could not be parsed. Answer this step in "
                                                   "plain text instead, then call the tool again next step with "
@@ -2016,9 +2063,9 @@ class Agent:
                         if refit:
                             MON.append(self.s.get("sid"), f"tools refitted to {host}: {len(tools)} kept, {len(refit)} dropped")
                         turn_start += _compact(msgs, ctx_for(host, model), keep_from=turn_start,
-                                               overhead=_tool_tokens(tools), **compact_fast)
+                                               overhead=_tool_tokens(_wire()), **compact_fast)
                         SPIN.start("Thinking", who=f"{_short_model(model)}@{host}")
-                        m = llm_chat(model, host, _mark_notices(msgs, _own), tools=_live_tools(tools, self.ctx), on_text=on_text,
+                        m = llm_chat(model, host, _mark_notices(msgs, _own), tools=_wire(), on_text=on_text,
                                      think=_arm_gate(_chat_think(model, state.get("small_talk"))),
                                      on_think=SPIN.thought)
                     _gate = state.pop("gate", None)

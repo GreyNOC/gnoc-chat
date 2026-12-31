@@ -1219,14 +1219,18 @@ def _defend_repair(name, args):
     if name in ("bash", "bg"):
         # bash(command='gnoc defend(action=alerts)'): the defend call typed as a shell command, then held for
         # approval three times, and the answer was "the command has not yet been executed" (2026-11-22)
-        m = re.fullmatch(r"\s*(?:gnoc\s+)?defend\s*(?:\(\s*action\s*=\s*['\"]?([a-z_]+)['\"]?\s*\)|\s+(?:action=)?([a-z_]+))\s*",
+        # "defend sweep", then "gnoc defend sweep 2>&1 | head -50": no such command exists, and a 35B looked for one
+        # for 22 steps (GreyNOC 2026-12-30). What only shapes the output is dropped; anything chained is left alone.
+        m = re.fullmatch(r"\s*(?:gnoc\s+)?defend\s*(?:\(\s*action\s*=\s*['\"]?([a-z_]+)['\"]?\s*\)|\s+(?:action=)?([a-z_]+))"
+                         r"\s*(?:2>&1|2>/dev/null)?\s*(?:\|\s*(?:head|tail)(?:\s+-n?\s*\d+)?\s*)?",
                          str(args.get("command") or ""), re.I)
         act = (m.group(1) or m.group(2) or "").lower() if m else ""
-        if act in _DEFEND_READS:
+        if act in _DEFEND_READS or act == "sweep":     # the sweep's own rules (approval, auto-defense) still apply
             return "defend", {"action": act}
         return name, args
     if name == "defend" and __import__("gnoc_compat").IS_WINDOWS:
-        return name, {"action": "windows"}   # native Windows: defend is the read-only Windows report, whatever it asked
+        # native Windows has actions of its own; the Linux ones a model may still name are mapped (gnoc_winsec)
+        return name, {"action": __import__("gnoc_winsec").action_for(args)}
     if name == "defend":
         out = {}
         for k, v in args.items():

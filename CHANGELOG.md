@@ -5,6 +5,28 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+- **The lead model is no longer pushed out of memory after every answer.** With a big lead and a small worker model on
+  the same computer, the lesson-learning after each answer ran on the worker. gnoc's engine keeps one model loaded, so it
+  unloaded the lead for it, and your next message loaded the lead again and read the conversation from the start. Worker
+  jobs now run on the lead there. `GNOC_ENGINE_MAX_LOADED=2` keeps both models, where both fit.
+- **"thank you" reads a few words, not the whole conversation.** Small talk and general questions went out without the
+  tool list, and the rules for each kind of work came and went in the system prompt. Both stand before the conversation,
+  so the model read all of it again. They now stay the same for the whole chat; what changes goes with the message.
+- **A lead set without its tag is recognised.** The engine lists `big-model:latest` for a lead set as `big-model`, and gnoc
+  compared the two as text. It then did not know the model was loaded on this computer, and the rule that keeps the tool
+  list the same, from the last release, did nothing.
+  Measured on a 35B with 8 GB of GPU memory, time to the first word, before and after: "which ports are open on this
+  computer?" 38.2 s and 2.4 s; "thank you" 30.5 s and 0.7 s; "is my firewall on?" 25.2 s and 2.0 s; a "thanks!" typed while
+  the lessons of the last answer are still being learned 40.8 s and 6.1 s.
+- **`/perf` shows where the time went**: for each model call on this computer, the loading, the prompt, the part of it that
+  was already read, the first word and the total. Numbers only; they are kept in `turn-times.jsonl`.
+- **"defend this machine" goes straight to the sweep.** A model typed `defend sweep` into the shell, was told there is no
+  such command, and searched for it for 22 steps. The message now names the tool, and that shell spelling reaches it. In a
+  code folder the code tools are in the list from that message on, so the next question does not start the reading over.
+- **On Windows, "actively defend this computer" does it.** It used to read the same security report over and over.
+  `defend` can now watch (every two minutes while the chat is open, with an alert when protection is switched off, a
+  program starts listening on the network or a new start-up entry appears), start Microsoft Defender's quick scan and
+  update its definitions. The last two ask first. `/defender` works there too.
 - **The model no longer reads the whole conversation again on every message.** It looked like the model being loaded
   after each turn. A model server keeps what it has read only while the start of the request stays the same, and gnoc
   changed it: the lessons that fit each message, the plan, the tool list and the calculator's hint all sat in front of

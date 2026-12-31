@@ -70,6 +70,13 @@ def _is_loopback(addr):
     return h in ("127.0.0.1", "localhost", "::1", "0.0.0.0", "")
 
 
+def _same(model, *names):
+    """One of the names a server lists is this model. It lists "big-oc:latest" for a lead set as "big-oc": compared as
+    text, that lead was never known to be loaded here, so its tool list changed from message to message, its time was
+    not learned and it was not kept in memory (2026-12-30)."""
+    return str(model).removesuffix(":latest") in [str(n).removesuffix(":latest") for n in names if n]
+
+
 def _ps_state(addr, model):
     """The state the server reports for a LOADED model, else None (not loaded, unreachable, no size_vram)."""
     try:
@@ -80,7 +87,7 @@ def _ps_state(addr, model):
     if not isinstance(rows, list):
         return None
     for row in rows:
-        if not isinstance(row, dict) or model not in (row.get("name"), row.get("model")):
+        if not isinstance(row, dict) or not _same(model, row.get("name"), row.get("model")):
             continue
         try:
             size = int(row.get("size") or 0)
@@ -230,6 +237,8 @@ def note_rates(host, model, chunk):
         for name, n_key, d_key, floor in (("prompt", "prompt_eval_count", "prompt_eval_duration", 64),
                                           ("gen", "eval_count", "eval_duration", 16)):
             n, ns = int(chunk.get(n_key) or 0), int(chunk.get(d_key) or 0)
+            if name == "prompt":     # the time is for what was read now; the part from the cache took none
+                n -= int(chunk.get("prompt_cached_count") or 0)
             if n >= floor and ns > 0:
                 tps = n / (ns / 1e9)
                 row[name] = tps if name not in row else row[name] * 0.6 + tps * 0.4
@@ -314,7 +323,7 @@ def tool_budget(host, model, budget, ctx):
     return budget
 
 
-def stable_tools(store, host, model, candidates, fitted, budget, tokens, registry=None, keep=True):
+def stable_tools(store, host, model, candidates, fitted, budget, tokens, registry=None, keep=True, need=None):
     """One tool list for the whole chat, in one order, on a model this computer (or their other one) runs.
 
     The chat template renders the tools before the conversation, and the server reuses what it has already read
@@ -326,6 +335,8 @@ def stable_tools(store, host, model, candidates, fitted, budget, tokens, registr
 
     registry: {name: schema} of every tool. With it, a tool this turn's KIND withholds stays in the list and is named
     in store["_turn_withheld"], which _plan_call refuses; without it, it is left out.
+    need: the names worth reading the conversation again for (the tools this kind of turn cannot do without, the ones it
+    names or has used). While the list has all of them it does not grow: the rest were only picked to fill the budget.
     keep=False: a turn with a short list of its own (small talk, a world question). It neither uses nor replaces the
     chat's list: the server still has that prompt, and the next ordinary message goes back to it."""
     if isinstance(store, dict):
@@ -341,6 +352,8 @@ def stable_tools(store, host, model, candidates, fitted, budget, tokens, registr
         every = dict(registry or {}, **by)
         want = [name(t) for t in fitted if name(t) in by]
         prev = [n for n in (store.get("_cpu_tools") or []) if n in every]
+        if prev and need is not None and not [n for n in want if n in need and n not in prev]:
+            want = [n for n in want if n in prev]
         order = {n: i for i, n in enumerate(by)}
         merged = prev + sorted((n for n in want if n not in prev), key=order.get)
         # a small window on the CPU has a budget of a fifth of it, so there is room to grow; on a GPU the budget is
@@ -354,6 +367,20 @@ def stable_tools(store, host, model, candidates, fitted, budget, tokens, registr
         return [every[n] for n in merged]
     except Exception:  # noqa: BLE001
         return fitted
+
+
+def chat_tools(store, host, model, registry):
+    """The tool list this chat's prompt already carries on a model this computer runs, or None. Small talk and a general
+    question go out with it too, although the tools do not run there (_turn_allowed): the list stands before the
+    conversation, so without it "thank you" had the whole conversation read again (the user 2026-12-30: 9 seconds)."""
+    if not isinstance(store, dict) or not store.get("_cpu_tools"):
+        return None
+    try:
+        if offload(host, model) not in ("cpu", "partial", "gpu"):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    return [registry[n] for n in store["_cpu_tools"] if n in registry] or None
 
 
 # ---- the call in flight, for the spinner --------------------------------------------------------------------------

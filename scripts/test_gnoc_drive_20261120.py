@@ -1907,7 +1907,10 @@ class RealTurnsRunEndToEnd(Root):
             a.turn(words)
             names = {t["function"]["name"] for t in sent[0]}
             self.assertLessEqual({"defend", "bash", "malware", "read_file"}, names, words)
-            self.assertLess(compact._tool_tokens(sent[0]), A.DEFEND_TOOL_BUDGET + 1000, words)
+            # in a code folder the code tools are there too, so the next plain question does not change the list
+            code = [t for t in sent[0] if t["function"]["name"] in G.SWE_CORE]
+            self.assertLess(compact._tool_tokens(sent[0]) - compact._tool_tokens(code), A.DEFEND_TOOL_BUDGET + 1000, words)
+            self.assertLess(compact._tool_tokens(sent[0]), 7000, words)
 
     def test_offering_to_start_the_asked_work_is_not_a_question(self):
         """gnoc code long-horizon drive 2026-12-12: "finish them and run the tests" was answered with a list of fixes

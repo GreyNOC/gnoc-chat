@@ -676,11 +676,16 @@ def handle_slash(agent, line, legacy):
                     say(T.bred("  ⛨ ") + T.byellow("defender mode: sweeping "
                                                      + (_defender_state(agent.ctx).get("target") or "this machine")
                                                      + " now") + dim("  (/defender for status and controls)"))
-                    agent.turn("Defender mode is on and auto-defense is ON. Run defend(action=sweep) now. Report the "
+                    agent.turn("Defender mode is on: actively defend this computer."
+                               if __import__("gnoc_compat").IS_WINDOWS else
+                               "Defender mode is on and auto-defense is ON. Run defend(action=sweep) now. Report the "
                                "findings worst first in plain words, say exactly what auto-defense applied or "
                                "contained (journal ids), show any TRIAGE case with its priority and playbook, then ask "
                                "me the sweep's QUESTIONS in one numbered message. Do not claim a fix the journal does "
                                "not show.")
+            elif was == "defender" and __import__("gnoc_compat").IS_WINDOWS:
+                if __import__("gnoc_winsec").WATCH.stop():
+                    say(dim("  active defense stopped (left defender mode)"))
             elif was == "defender" and DEFENDER_WATCH.running():
                 DEFENDER_WATCH.stop()
                 say(dim("  defender watcher stopped (left defender mode)"))
@@ -691,9 +696,6 @@ def handle_slash(agent, line, legacy):
             + ", ".join(f"{k} = {v['label']}" for k, v in gnoc_modes.MODES.items()) + ")"))
         say(dim("  chat: ") + green("hunt" if hunt_stance(agent.ctx) else "general")
             + dim("  (general until you order a hunt: hunt <program>, keep hunting, /hunt, /mode hunt)"))
-    elif cmd == "defender" and os.name == "nt":
-        say(dim("  the defender checks a Linux machine (ss, /proc, systemd, ufw) and is not available on native "
-                "Windows yet. It works on Linux, including a Linux computer you reach over SSH."))
     elif cmd == "defender":
         _dw = rest.lower().split()
         if (_dw[:1] == ["vulnwatch"] and _dw[1:2] in (["on"], ["off"])) or (
@@ -2026,6 +2028,9 @@ def handle_slash(agent, line, legacy):
         agent.save()
         say(dim("  reasoning display (live ticker + ✻ thinking blocks): ") + (green("on") if SPIN.show_thoughts else yellow("off"))
             + dim("  (/raw again toggles it; /thoughts on|off is the same switch)"))
+    elif cmd == "perf":
+        from . import turnlog
+        say(dim(turnlog.table(turnlog.read(int(rest) if rest.strip().isdigit() else 12))))
     elif cmd == "usage":
         u = MON.session_usage()
         if not u["models"]:

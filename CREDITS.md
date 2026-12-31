@@ -83,6 +83,9 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
   fixing overwritten nudges and counts that leaked into later chats. See `docs/plans/hunt-watch.md`.
 - First reply (`perf/first-reply`, 2026-12-29): the lead is loaded by the engine at start and stays loaded, its GPU
   split is remembered, and a greeting shows from its first word. See `docs/plans/first-reply.md`.
+- Warm turns (`fix/turn-reload`, 2026-12-30): a follow-up reads only what is new, worker jobs no longer push the lead
+  out of memory, `/perf` shows the times, and `defend` can watch, scan and update on native Windows. See
+  `docs/plans/warm-turns.md`.
 - Output-limit cut recovery (`main`, 2026-12-30): from the 2026-12-30 research drive. The thinking budget is
   clamped to the room the prompt leaves, compaction reserves reply room, a reply cut at the output limit folds
   the turn's older steps so the retry has room and is no longer counted as a refusal, and a re-test or
