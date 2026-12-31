@@ -340,7 +340,10 @@ class LocalOnly(unittest.TestCase):
                 findings, notes, summary = V.run()
         finally:
             G.STATE = saved
-        op.assert_not_called()
+        # nothing leaves this computer. A status poll of gnoc's own server (cpumode._watch, left running by an earlier
+        # test's mocked call) may land in the patch, and it is no download
+        out = [c for c in op.call_args_list if not str(c.args and c.args[0]).startswith("http://127.0.0.1:")]
+        self.assertEqual(out, [])
         self.assertIn(V.LOCAL_ONLY_NOTE, notes)
         self.assertEqual(summary["security_updates"], 1)
 

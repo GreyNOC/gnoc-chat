@@ -507,6 +507,11 @@ careful engineer, and learn from it so you get better over time:
 
 
 def _harness_note(ctx, query=""):
+    """The self-improvement note as this chat first sent it (see _held)."""
+    return _held(ctx, "harness", _harness_now(ctx, query))
+
+
+def _harness_now(ctx, query=""):
     """The self-improvement note, only when the user is doing code work in this workspace (so the hunt prompt
     stays clean for hunting)."""
     (
@@ -600,7 +605,8 @@ def _system(ctx, query=""):
         "EFFORT", "ULTRA_NOTE", "_system_core", "is_conversation", "is_general_question",
     )
     convo = is_conversation(query) and not ctx.s.get("_turn_continues")
-    ultra = ULTRA_NOTE if EFFORT[0] == "ultra" and not convo and not is_general_question(query) \
+    # (in a chat with a history it stays, whatever this message is: a note that comes and goes moves the head)
+    ultra = ULTRA_NOTE if EFFORT[0] == "ultra" and (ctx.s.get("history") or not convo and not is_general_question(query)) \
         else ""
     import gnoc_compat
     return (_system_core(ctx, query) + ultra + _settings_line()
@@ -663,7 +669,8 @@ def effective_mode(ctx, query=""):
             if text.strip() == str(query).strip() or text.startswith(_CARRY_SKIP):
                 continue
             seen += 1
-            prev = gnoc_modes.detect(text.rsplit("\n\n", 1)[-1])
+            # his words, not a note gnoc put after them (head_news names modes)
+            prev = gnoc_modes.detect(text.split("\n\n[gnoc:", 1)[0].rsplit("\n\n", 1)[-1])
             if prev is not None:
                 # code work carries over too: "fix the failing test" then "now add a docstring" dropped the SWE loop
                 # block and brought it back a turn later, and each flip changed the head of the request, so the
@@ -717,17 +724,30 @@ def update_stance(s, user_text):
     return None
 
 
-def _mode_block(ctx, query=""):
+def _mode_now(ctx, query=""):
+    """The rules of the kind of work this message is ("" for none)."""
     (
-        _plan_block, effective_mode, gnoc_goal, gnoc_modes, hunt_stance,
+        effective_mode, gnoc_modes, hunt_stance,
     ) = bind(
-        "_plan_block", "effective_mode", "gnoc_goal", "gnoc_modes", "hunt_stance",
+        "effective_mode", "gnoc_modes", "hunt_stance",
     )
     mode = effective_mode(ctx, query)
     if mode in gnoc_modes.HUNT_STANCE_MODES and not hunt_stance(ctx, query):
         mode = None   # "how does an ssrf chain work?" is a question: no hunt/chain/prod loop text in general chat
-    parts = [gnoc_modes.block(mode),
-             gnoc_goal.block(ctx.program, owner=ctx.s.get("sid")),
+    return gnoc_modes.block(mode)
+
+
+def _goal_now(ctx, _query=""):
+    return bind("gnoc_goal")[0].block(ctx.program, owner=ctx.s.get("sid"))
+
+
+def _mode_block(ctx, query=""):
+    _plan_block = bind("_plan_block")[0]
+    # both follow the work, so in a running chat they stay as first sent and what changed goes with the message
+    # (head_news): "defend this machine" put the defender's rules in the head and the next message took them out, and
+    # each time the server read the tools and the whole conversation again (GreyNOC 2026-12-30)
+    parts = [_held(ctx, "mode", _mode_now(ctx, query)),
+             _held(ctx, "goal", _goal_now(ctx)),
              _plan_block(ctx)]
     return "".join("\n\n" + p for p in parts if p)
 
@@ -1089,13 +1109,42 @@ def _lessons_held(ctx, query):
     return _held(ctx, "lessons", learn.recall_block(query, ctx.program), still)
 
 
+_NEWS = {"mode": ("the rules for this message:", "no MODE applies to this message; ignore the MODE rules above."),
+         "goal": ("the goal state now, in place of any earlier one:", "no standing goal applies now."),
+         "harness": ("a note for this message:", ""), "swe": ("this repo's measured history:", "")}
+
+
+def _block_news(ctx, query, held):
+    """The held blocks that read differently for this message than the model was last told: [text, ...]."""
+    now_of = {"mode": _mode_now, "goal": _goal_now, "harness": _harness_now, "swe": _swe_now}
+    out = []
+    for key, (lead, gone) in _NEWS.items():
+        was = held.get(key)
+        if not was:
+            continue
+        now = now_of[key](ctx, query) or ""
+        if now == was["said"]:
+            continue
+        was["said"] = now
+        if not now:
+            out.append(gone) if gone else None
+            continue
+        told = was["text"] == now or any(now in str(m.get("content") or "") for m in ctx.s.get("history") or []
+                                         if m.get("role") == "user")
+        if told and key in ("harness", "swe"):
+            continue
+        out.append(f"{now.splitlines()[0][:120]} (given in full above) applies to this message." if told
+                   else f"{lead}\n{now}")
+    return out
+
+
 def head_news(ctx, query=""):
     """What the held blocks of the head do not say yet, for the end of this message: [text, ...]."""
     s = getattr(ctx, "s", None)
     held = s.get("_head_held") if isinstance(s, dict) else None
     if not held:
         return []
-    out = []
+    out = _block_news(ctx, query, held)
     if held.get("lessons") and s.get("learn", True):
         told = held["lessons"]["text"] + "\n".join(str(m.get("content") or "") for m in s.get("history") or []
                                                    if m.get("role") == "user")
@@ -1112,6 +1161,20 @@ def head_news(ctx, query=""):
             out.append("the plan now, in place of any earlier one:\n" + now if now else "that plan is closed; there is no "
                        "active plan now.")
     return out
+
+
+def _swe_now(ctx, query=""):
+    """SWE memory for a coding turn: the verified runner and past failures of this repo, measured."""
+    WS, effective_mode, gnoc_learn, root = bind("WS", "effective_mode", "gnoc_learn", "root")
+    if not ctx.s.get("learn", True):
+        return ""
+    # a coding mode, or a cwd inside a git repo outside the workspace. Not "any cwd outside the workspace": a
+    # plain question asked from ~/Documents carried the SWE history of whatever rows had no root (QAQC
+    # 2026-12-14), and there is no repo there for it to be about.
+    in_ws = root() == WS or root().startswith(WS + os.sep)
+    if effective_mode(ctx, query) in ("swe", "design", "review", "game") or (not in_ws and _inside_git_repo(root())):
+        return gnoc_learn.swe_block(root=root()) or ""
+    return ""
 
 
 def _active_plan(ctx):
@@ -1147,14 +1210,13 @@ def _system_core(ctx, query=""):
         notes = (notes + "\n\n" + lessons).strip()
     in_ws = root() == WS or root().startswith(WS + os.sep)
     convo = is_conversation(query) and not ctx.s.get("_turn_continues")
-    if not convo:
-        # SWE memory for a coding turn: the verified runner and past failures of this repo, measured
-        swe = gnoc_learn.swe_block(root=root()) if ctx.s.get("learn", True) else ""
-        # a coding mode, or a cwd inside a git repo outside the workspace. Not "any cwd outside the workspace": a
-        # plain question asked from ~/Documents carried the SWE history of whatever rows had no root (QAQC
-        # 2026-12-14), and there is no repo there for it to be about.
-        if swe and (effective_mode(ctx, query) in ("swe", "design", "review", "game")
-                    or (not in_ws and _inside_git_repo(root()))):
+    # "thank you" in a running chat goes out with the blocks the chat already carries: without them its head differed
+    # from every other message's, and the whole conversation was read again for it (GreyNOC 2026-12-30)
+    carried = bool(ctx.s.get("history") and (ctx.s.get("_head_held") or {}).get("mode"))
+    bare = convo and not carried
+    if not bare:
+        swe = _held(ctx, "swe", _swe_now(ctx, query))
+        if swe:
             notes = (notes + "\n\n" + swe).strip()
     if in_ws and (convo or not hunt_stance(ctx, query)):
         # the workspace's gchat.md is the HUNT handoff, so the general prompt carries only the recalled lessons
@@ -1162,9 +1224,9 @@ def _system_core(ctx, query=""):
         # whose sticky stance was never cleared. (The leak that sets that stance is fixed at the source too.)
         return GENERAL_SYSTEM.format(lead=f"{lead}@{lh}", worker=f"{worker}@{wh}", cwd=root(),
                                      notes=lessons, now=_prompt_day(_now())) \
-            + MEDIA_RULE + ("" if convo else _mode_block(ctx, query)) \
-            + ("" if convo else _harness_note(ctx, query)) + _collab_block(ctx) + _endpoint_block(ctx) \
-            + ("" if convo else _skills_block(root(), query))
+            + MEDIA_RULE + ("" if bare else _mode_block(ctx, query)) \
+            + ("" if bare else _harness_note(ctx, query)) + _collab_block(ctx) + _endpoint_block(ctx) \
+            + ("" if bare else _skills_block(root(), query))
     if not in_ws:
         # ~4 chars a token: the desktop/split lead (32k) takes a 30k-char file whole, the laptop (16k) 12k of it
         ifile, instr = _repo_instructions(root(), 30000 if lh in ("desktop", "split") else 12000)

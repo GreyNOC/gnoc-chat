@@ -132,7 +132,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.8.1"   # 1.8.1: a model short of GPU memory is loaded again for it once, not before every message; 1.8.0: parallel slots (4) on a unified KV cache: several agents decode together; 1.7.1: an unload asked for during a load is kept; 1.7.0: tuned against stock llama-server (tight margin, MoE batches, q8 cache under 64k); 1.6.1: engram tables (--ple), load errors say why; 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
+VERSION = "1.8.2"   # 1.8.2: says how many models it keeps loaded and how much of a prompt its cache served; 1.8.1: a model short of GPU memory is loaded again for it once, not before every message; 1.8.0: parallel slots (4) on a unified KV cache: several agents decode together; 1.7.1: an unload asked for during a load is kept; 1.7.0: tuned against stock llama-server (tight margin, MoE batches, q8 cache under 64k); 1.6.1: engram tables (--ple), load errors say why; 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
 HOME = os.environ.get("GNOC_ENGINE_HOME") or os.path.expanduser("~/.local/share/gnoc-chat/engine")
 MODELS = os.environ.get("GNOC_MODELS_DIR") or os.path.expanduser("~/.local/share/gnoc-chat/models")
 BLOBS = os.path.join(MODELS, "blobs")
@@ -4519,6 +4519,7 @@ def chat_stream(r, body, man):
                "total_duration": int((time.time() - t0) * 1e9), "load_duration": int(_load_secs(r) * 1e9),
                "prompt_eval_count": int(usage.get("prompt_tokens") or timings.get("prompt_n") or 0),
                "prompt_eval_duration": ns(timings.get("prompt_ms")),
+               "prompt_cached_count": _cached_tokens(usage, timings),    # not Ollama's: how much of it was not read again
                "eval_count": int(usage.get("completion_tokens") or timings.get("predicted_n") or 0),
                "eval_duration": ns(timings.get("predicted_ms")),
                # not Ollama's: the window this model is loaded with, so gnoc budgets its prompt to the real window
@@ -4703,6 +4704,7 @@ def completion_stream(r, body, man):
            "total_duration": int((time.time() - t0) * 1e9), "load_duration": int(_load_secs(r) * 1e9),
            "prompt_eval_count": int(last.get("tokens_evaluated") or tim.get("prompt_n") or 0),
            "prompt_eval_duration": ns(tim.get("prompt_ms")),
+           "prompt_cached_count": _cached_tokens({}, tim),
            "eval_count": int(last.get("tokens_predicted") or tim.get("predicted_n") or 0),
            "eval_duration": ns(tim.get("predicted_ms")), "context_length": int(getattr(r, "ctx", 0) or 0),
            "context": (prompt_tokens + out_tokens) if path == "/completion" else []}
@@ -4942,6 +4944,7 @@ def version():
     # "version" plain, as Ollama's: clients compare it as a semver ("gnoc-engine 1.5.1" read as no version at all)
     return {"version": VERSION, "engine": "gnoc", "name": f"gnoc-engine {VERSION}", "llama_cpp": build_info().get("tag") or "",
             "release": _release_version(), "standalone": standalone(), "variant": build_info().get("variant") or "",
+            "max_loaded": MAX_LOADED,      # 1: a second model unloads the first (gnoc then keeps to the lead)
             "images": True, "image_model": pick_image_model(), "image_ready": image_ready(),
             "models": os.path.abspath(MODELS)}
 
@@ -5643,6 +5646,15 @@ def keep_resident(name, body):
 # A few words too, not only the prompt: writing one token at a time runs other GPU programs and touches other experts than
 # reading does, and the first real answer waited up to 1.5 s after its first token for them (35B, RX 7700S, 2026-12-29).
 READ_AHEAD_TOKENS = 8
+
+
+def _cached_tokens(usage, timings):
+    """The prompt tokens llama-server had read already (its timings say cache_n, its usage block cached_tokens)."""
+    det = usage.get("prompt_tokens_details")
+    try:
+        return int(timings.get("cache_n") or (det.get("cached_tokens") if isinstance(det, dict) else 0) or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def read_ahead(r, ask):

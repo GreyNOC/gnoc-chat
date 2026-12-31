@@ -2251,21 +2251,19 @@ if gnoc_compat.IS_WINDOWS:
     # With no defend at all, "check the security of this machine" had only the website tools left, and ran
     # site_status and site_redteam against a site that was not there (2026-12-10).
     def t_defend_windows(ctx, action="windows"):
-        """This Windows computer's security, read-only (gnoc_winsec). Every action reads the same report."""
+        """This Windows computer's security: the report, the watch, Defender's own scan and update (gnoc_winsec)."""
         import gnoc_winsec
-        try:
-            d, fs = gnoc_winsec.check()
-        except Exception as e:  # noqa: BLE001 - PowerShell missing, timed out or unreadable: say so, change nothing
-            return f"could not read Windows Security: {e}"
-        return gnoc_winsec.render(d, fs)
+        return gnoc_winsec.tool(ctx, action)
 
+    __import__("gnoc_winsec").WATCH.say = lambda ln: say(T.bred("  ⛨ ") + (T.byellow(ln) if "ALERT" in ln else dim(ln)))
     _win_spec = _fn(
-        "defend", "Security of THIS Windows computer (the one gnoc runs on), read-only: Microsoft Defender, the "
-        "firewall profiles, ports listening on every interface, Remote Desktop, SMBv1, UAC, the Guest account, "
-        "the age of the newest Windows update and the start-up entries. Use it FIRST for 'is this machine / my "
-        "PC / this computer secure', 'check my security', 'harden this PC'. Nothing is changed: the user changes "
-        "Windows settings themselves. Never site_status or site_redteam for this computer: those are the website.",
-        {"action": {"type": "string", "enum": ["windows"]}}, ())
+        "defend", "Security of THIS Windows computer (the one gnoc runs on). windows = the report, read-only: Microsoft "
+        "Defender, firewall, listening ports, Remote Desktop, SMBv1, UAC, Guest, update age, start-up entries. Use it "
+        "FIRST for 'defend / secure / check this computer', ONCE. watch = active defense: it looks again and again while the "
+        "chat is open and alerts on changes; use it for 'actively defend', 'keep watching', 'monitor'. stop_watch ends "
+        "it. quick_scan starts Defender's quick scan, update its definitions. Never site_status or site_redteam for "
+        "this computer: those are the website.",
+        {"action": {"type": "string", "enum": list(__import__("gnoc_winsec").ACTIONS)}}, ())
     TOOLS["defend"] = (_harden("defend", t_defend_windows, _win_spec), _win_spec, None)
 # generate_image is on every install: with no ComfyUI it is gnoc's own engine (stable-diffusion.cpp) that draws, on
 # this computer or a paired one (2026-11-23: "for a clean install ... even the image gen should work").

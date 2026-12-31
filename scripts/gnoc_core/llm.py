@@ -1,7 +1,10 @@
 """Models and the LLM client: role resolution and routing, broken/down hosts, the OpenAI-compatible and Ollama chat calls with retries, context percentages."""
 import http.client
 import contextlib
+import json
 import os
+import time
+import urllib.request
 
 import gnoc_edition
 import re
@@ -10,6 +13,7 @@ import threading
 from . import calltext
 from . import modelkind
 from . import providers as _providers
+from . import turnlog
 from .runtime import bind
 
 
@@ -428,7 +432,10 @@ def resolve(role, quiet=False):
     _ROUTE_SEEN[role] = got
     if got == prev or got == ("split", "split"):
         return got
-    if got != want and not llm_endpoints.roles().get(role) and want[1] not in ("local", "split"):
+    if got != want and role != "lead" and got[1] == want[1] and got[0] == beside_the_lead(*want):
+        say(hang(dim(f"  ⎿  {role} jobs run on {_short_model(got[0])}: this computer keeps one model in memory, and loading "
+                     f"{_short_model(want[0])} would push it out after every answer"), indent=5))
+    elif got != want and not llm_endpoints.roles().get(role) and want[1] not in ("local", "split"):
         pass   # the built-in default names a machine this user never set up (a desktop link): no alarm about it
     elif got != want:
         why = ("split mode is still loading" if os.path.exists(SPLIT_FLAG) and not split_up()
@@ -448,6 +455,43 @@ def resolve(role, quiet=False):
                  + dim("  (gnoc gpus to check, /model to switch)"), indent=5))
     elif prev is not None and prev != ("split", "split"):
         say(hang(dim("  ⎿  ") + green(f"{role} is back on {_short_model(want[0])}@{want[1]}"), indent=5))
+    return got
+
+
+def beside_the_lead(name, host):
+    """The lead's name when model `name` must not be loaded on `host`: the lead lives there, and gnoc's engine keeps one
+    model in memory. None when `name` may load.
+
+    The user, 2026-12-30: "after each turn the engine is loading the entire model". It was: with a 35B lead and a 4B worker
+    both on this computer, the reflection after every answer ran on the 4B, the engine unloaded the 35B for it, and the
+    next message loaded the 35B and read the whole conversation again. The lead does the small job itself, on another of
+    its slots. GNOC_ENGINE_MAX_LOADED=2 keeps both (when both fit); an Ollama manages its own models."""
+    import llm_endpoints
+    try:
+        lead, at = llm_endpoints.split(__import__("gnoc_agent").role_spec("lead"))
+        if at != host or not lead or lead.removesuffix(":latest") == str(name).removesuffix(":latest") \
+                or host not in ("local", "desktop") or is_broken(lead, host):
+            return None
+        return lead if _one_model(host) else None
+    except Exception:  # noqa: BLE001 - it cannot be told: the configured model stands
+        return None
+
+
+_ONE_MODEL: dict = {}    # {host: (when asked, True when its server is gnoc's engine keeping a single model)}
+
+
+def _one_model(host):
+    import llm_endpoints
+    at, got = _ONE_MODEL.get(host, (0.0, False))
+    if at and time.time() - at < 60:
+        return got
+    try:
+        with urllib.request.urlopen(llm_endpoints._version_url(host), timeout=2) as r:
+            v = json.load(r)
+        got = v.get("engine") == "gnoc" and int(v.get("max_loaded") or 1) < 2   # an engine before 1.8.2 does not say, and keeps one
+    except Exception:  # noqa: BLE001 - it is busy or down: what was true last stands
+        pass
+    _ONE_MODEL[host] = (time.time(), got)
     return got
 
 
@@ -491,6 +535,10 @@ def _resolve(role):
                 say(yellow(f"  split mode has not come up in {SPLIT_GRACE_S // 60} min; ignoring it so your "
                            "configured models work") + dim("  (gnoc split down to clear, gnoc split up to retry)"))
     name, host = llm_endpoints.split(role_spec(role))
+    if role != "lead":
+        lead = beside_the_lead(name, host)
+        if lead:
+            return lead, host
     down = host != "local" and not _host_up(host)   # FIRST: stock() on a dead host cost 4 s on every resolve
     if not down and not llm_endpoints.allow_stock() and llm_endpoints.stock(name, host):
         mark_broken(name, host, "a stock (censored) model; gnoc runs uncensored models only (GNOC_ALLOW_STOCK=1)")
@@ -909,8 +957,9 @@ def lead_gpu_note(model):
             rows = json.loads(r.read().decode()).get("models") or []
     except Exception:  # noqa: BLE001 - unknown is not a warning
         return ""
+    from . import cpumode
     for row in rows:
-        if row.get("name") == model or row.get("model") == model:
+        if cpumode._same(model, row.get("name"), row.get("model")):
             if row.get("gpu_note"):
                 return f"{model.split('/')[-1]} is {row['gpu_note']}"
             if row.get("runner") == "llamacpp":
@@ -921,7 +970,6 @@ def lead_gpu_note(model):
                 return ""
             size, vram = int(row.get("size") or 0), int(row.get("size_vram") or 0)
             if size and "size_vram" in row and vram < size * 0.9:
-                from . import cpumode
                 if not vram and cpumode.gpu_here() is False:
                     return ""   # no card at all: cpumode.note said so at the start of the turn
                 return (f"{model.split('/')[-1]} is {'wholly' if not vram else 'partly'} on the CPU (slow): another "
@@ -1564,6 +1612,7 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
     wall = cpumode.read_timeout(host, model, timeout, LLM_READ_TIMEOUT, body)
     cpumode.call_started(host, model, body, wall)
     url = f"http://{llm_endpoints.HOSTS[host]}/api/chat"
+    t_sent = time.time()     # the load comes before the first byte of the answer, so it is counted from here
     fixes = set()  # each server-side complaint is repaired once, then the call is retried once
     while True:
         req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -1617,6 +1666,7 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
     think_tail, think_n, think_loop, think_long, think_chars = "", 0, False, False, 0
     _think_loop = _wire._think_loop
     t0, tin, tout = time.time(), 0, 0
+    done_row, first_at = {}, 0.0
     with resp:
         for line in resp:
             if INTERRUPT.is_set() or _cancelled():  # Ctrl-C, or this worker alone was cancelled (B-01/B-02)
@@ -1640,10 +1690,13 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
                     think_budget *= 2   # the engine ends the thinking itself; this stays only as the backstop
                 continue
             cpumode.first_byte()
+            if not first_at and not chunk.get("done"):
+                first_at = time.time()
             if chunk.get("done"):
                 tin, tout = chunk.get("prompt_eval_count") or 0, chunk.get("eval_count") or 0
                 cut_short = chunk.get("done_reason") == "length"
                 cpumode.note_rates(host, model, chunk)
+                done_row = chunk
                 try:
                     if int(chunk.get("context_length") or 0) >= 2048:   # gnoc's engine: the window it loaded with
                         _ctx_live["engine:%s|%s" % (host, model)] = int(chunk["context_length"])   # per model
@@ -1694,7 +1747,9 @@ def _ollama_chat(model, host, messages, tools=None, on_text=None, num_predict=No
         # with no usage block is counted, characters / 4
         tin = _approx_tokens(messages)
         tout = max(1, (len("".join(content)) + len("".join(thought))) // 4)
-    MON.record(model, host, tin, tout, time.time() - t0)
+    MON.record(model, host, tin, tout, time.time() - t0, cached=int(done_row.get("prompt_cached_count") or 0))
+    turnlog.note(model, host, done_row, first=first_at and first_at - t_sent, total=time.time() - t_sent,
+                 tools=len(body.get("tools") or []))
     _econ_llm(model, (tin + tout) or _approx_tokens(messages, "".join(content)))  # ECON: usage, else len/4
     text = re.sub(r"<think>.*?</think>", "", "".join(content), flags=re.S)
     leaked = None

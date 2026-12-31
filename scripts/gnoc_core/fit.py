@@ -292,6 +292,17 @@ def fit_tools(tools, budget_tokens, user_text="", sticky=(), core=()):
     return out, sorted(n for n in by_name if n not in kept)
 
 
+def needed_tools(tools, user_text, core=(), sticky=()):
+    """The names a turn cannot do without: pinned, used before, or said in the message ("search the web": web_search).
+    What fit_tools adds beyond them only fills the budget."""
+    words = set(_TOOL_WORD.findall((user_text or "").lower()))
+    said = {n for n in ((t.get("function") or {}).get("name") for t in tools or []) if n
+            and any(len(p) > 3 and (p in words or p + "s" in words) for p in n.lower().split("_"))}
+    # the site's tools are pinned, yet withheld on a message about this computer: only a message that names the site
+    # brings them in, not the next one that happens not to mention the computer
+    return (set(bind("TOOL_CORE")[0]) - set(SITE_TOOLS)) | set(core or ()) | set(sticky or ()) | said
+
+
 def _name_hits(name, words):
     """A tool whose NAME he said outranks one that merely mentions the word in its description."""
     parts = set(name.lower().split("_"))

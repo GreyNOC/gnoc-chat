@@ -64,8 +64,8 @@ def _defend_reads(a):
     a = a if isinstance(a, dict) else {}
     act = str(a.get("action") or "").strip().lower()
     op = str(a.get("op") or "").strip().lower()
-    if act in ("setup", "network", "scope", "summary", "windows"):
-        return True                       # print the setup steps / read the network, summary and Windows state
+    if act in ("setup", "network", "scope", "summary", "windows", "watch"):
+        return True                       # print the setup steps / read the network, summary and Windows state (watch: again and again)
     if act in ("endpoints", "endpoint"):
         return op in ("", "list", "show")  # add / rm change what the defender trusts; test / sweep ssh out
     if act in ("alerts", "triage"):
@@ -276,6 +276,8 @@ def _approval_required(name, args, ctx):
     if name == "bash" and gnoc_defend.scans_remote(args.get("command", "")) and not _scan_cleared(name, args, ctx):
         return True  # nmap / masscan / nuclei ... at anything but this machine: the scan tool's rule, without the
         # bash-shaped hole (masscan of an internet /24 ran unprompted under -s-p with no program, 2026-10-24)
+    if name == "defend" and str(args.get("action") or "").lower() in ("quick_scan", "update"):
+        return True  # Windows: starts Microsoft Defender's own scan or update on this computer
     if name == "defend" and gnoc_defender.needs_approval(ctx.s.get("defender"), args):
         return True  # defense that ACTS (block / pause / sysctl): his call, unless auto-defense is on and the
         # profile he answered already allows exactly these kinds (hand-picked ids always ask)

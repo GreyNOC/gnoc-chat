@@ -27,7 +27,8 @@ def _reflect_target():
     pick = _REFLECT_PICK[host] or model
     if not llm_endpoints.allow_stock() and llm_endpoints.stock(pick, host):
         pick = llm_endpoints.DEFAULT
-    return pick, host
+    from gnoc_core.llm import beside_the_lead
+    return beside_the_lead(pick, host) or pick, host     # never a model that pushes the lead out of memory
 
 
 def _reflect_llm(messages):
