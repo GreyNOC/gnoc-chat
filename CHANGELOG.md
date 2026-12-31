@@ -5,6 +5,12 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+- **Another program can no longer push your lead model out of memory.** The engine keeps one model loaded, so a single
+  request for a different model (an older gnoc chat still open, a script) unloaded the lead, and your next message waited
+  while it loaded again. A lead that is kept loaded now stays, and the other model loads beside it when it fits.
+- **`engine.log` says why.** Every load and unload is logged with its reason. If llama-server stops by itself, its exit code is
+  logged and its log kept. `gnoc engine ps` says "kept loaded" instead of a time of day.
+
 - **The lead model is no longer pushed out of memory after every answer.** With a big lead and a small worker model on
   the same computer, the lesson-learning after each answer ran on the worker. gnoc's engine keeps one model loaded, so it
   unloaded the lead for it, and your next message loaded the lead again and read the conversation from the start. Worker

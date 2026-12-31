@@ -2230,7 +2230,7 @@ class EngineSpeedQAQC20261123(unittest.TestCase):
         import gnoc_engine as E
         from gnoc_core import agent as A, llm
         self.assertIn("gpu_note", inspect.getsource(E.ps))
-        self.assertIn("GPU memory is free again; reloading it on the GPU", inspect.getsource(E.Pool.take))
+        self.assertIn("GPU memory is free again; reloading it on the GPU", inspect.getsource(E.Pool._take))
         self.assertIn("lead_gpu_note", inspect.getsource(A.Agent))
         self.assertTrue(callable(llm.lead_gpu_note))
 
