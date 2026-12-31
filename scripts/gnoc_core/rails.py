@@ -357,7 +357,7 @@ def _reset_turn_rails(s):
     # _verdict_tries joined 2026-11-19: it was never cleared, so "VERDICT_RETRIES per turn" lasted the session
     # _web_seen/_web_empty (2026-12-11): web_search and web_fetch repeats and empty searches, counted per turn
     for k in ("_turn_off", "_refusals", "_turn_calls", "_calls", "_near", "_near_hist", "_osc_told", "_verdict_tries",
-              "_web_seen", "_web_empty", "_poll_same", "_reread"):
+              "_web_seen", "_web_empty", "_poll_same", "_reread", "_turn_withheld"):
         s.pop(k, None)
 
 

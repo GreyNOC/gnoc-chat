@@ -314,29 +314,44 @@ def tool_budget(host, model, budget, ctx):
     return budget
 
 
-def stable_tools(store, host, model, candidates, fitted, budget, tokens):
-    """One tool list for the whole chat, in one order, while the model is on the CPU.
+def stable_tools(store, host, model, candidates, fitted, budget, tokens, registry=None, keep=True):
+    """One tool list for the whole chat, in one order, on a model this computer (or their other one) runs.
 
     The chat template renders the tools before the conversation, and the server reuses what it has already read
-    only up to the first changed token. fit_tools re-ranks by the words of each message, so the list changed
-    order on every turn and the whole prompt was read again: minutes a message on a CPU. Here the last list is
-    kept as it was, tools this turn newly needs are added at its end, and a tool this turn's kind withholds is
-    left out. It starts over only when the list has outgrown the budget by half."""
+    only up to the first changed token. fit_tools re-ranks by the words of each message, and each kind of turn
+    withholds other tools, so the list changed from one message to the next and the whole prompt was read again:
+    minutes on a CPU, and 7,000 to 18,000 tokens on a GPU, which looked like the model being loaded again after
+    every turn (the user 2026-12-30; it was held for the CPU only). Here the last list is kept as it was and tools
+    this turn newly needs are added at its end. It starts over only when it has outgrown the budget.
+
+    registry: {name: schema} of every tool. With it, a tool this turn's KIND withholds stays in the list and is named
+    in store["_turn_withheld"], which _plan_call refuses; without it, it is left out.
+    keep=False: a turn with a short list of its own (small talk, a world question). It neither uses nor replaces the
+    chat's list: the server still has that prompt, and the next ordinary message goes back to it."""
+    if isinstance(store, dict):
+        store.pop("_turn_withheld", None)
     try:
-        if offload(host, model) != "cpu" or not isinstance(store, dict):
+        state = offload(host, model)
+        if state not in ("cpu", "partial", "gpu") or not isinstance(store, dict) or not keep:
             return fitted
 
         def name(t):
             return (t.get("function") or {}).get("name")
         by = {name(t): t for t in candidates if name(t)}
+        every = dict(registry or {}, **by)
         want = [name(t) for t in fitted if name(t) in by]
-        prev = [n for n in (store.get("_cpu_tools") or []) if n in by]
+        prev = [n for n in (store.get("_cpu_tools") or []) if n in every]
         order = {n: i for i, n in enumerate(by)}
         merged = prev + sorted((n for n in want if n not in prev), key=order.get)
-        if not prev or tokens([by[n] for n in merged]) > budget * 1.5:
+        # a small window on the CPU has a budget of a fifth of it, so there is room to grow; on a GPU the budget is
+        # already most of the window
+        if not prev or tokens([every[n] for n in merged]) > budget * (1.5 if state == "cpu" else 1.1):
             merged = sorted(want, key=order.get)   # registry order: the same set is the same bytes every turn
         store["_cpu_tools"] = list(merged)
-        return [by[n] for n in merged]
+        withheld = [n for n in merged if n not in by]
+        if withheld:
+            store["_turn_withheld"] = withheld
+        return [every[n] for n in merged]
     except Exception:  # noqa: BLE001
         return fitted
 

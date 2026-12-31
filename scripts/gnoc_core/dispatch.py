@@ -528,7 +528,8 @@ def _plan_call(name, args, ctx, interactive, allowed, force_approval=None):
     if name in (s.get("_turn_off") or ()):
         return (name, args, f"not run: {name} is switched off for the rest of this turn (a loop breaker fired); "
                             "answer from what you have, or move to a different step.")
-    if s.get("_turn_allowed") is not None and name not in s["_turn_allowed"] and not s.get("_worker"):
+    if (s.get("_turn_allowed") is not None and name not in s["_turn_allowed"] or name in (s.get("_turn_withheld") or ())) \
+            and not s.get("_worker"):   # withheld: shown only so the prompt keeps its bytes (cpumode.stable_tools)
         return (name, args, f"not run: {name} is not available on this kind of turn; answer with the tools you "
                             "were given.")
     if name == "edit_file" and not args.get("path") and isinstance(args.get("old"), str):

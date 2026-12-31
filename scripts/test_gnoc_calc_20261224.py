@@ -330,10 +330,11 @@ class Turn(D.Root):
         ans = self.run_turn(self.CAR, [self.says("About 1463 N."), self.calls(
             "formula drag force where v = 120 km/h, Cd = 0.3, A = 2.2 m^2, rho = 1.225 kg/m^3"), self.says("449 N.")])
         self.assertEqual(ans, "449 N.")
-        self.assertIn("THIS MESSAGE GIVES QUANTITIES", self.sent[0][0])
+        self.assertIn("THIS MESSAGE GIVES QUANTITIES", self.sent[0][-1])     # with the message: the head stays the same
+        self.assertNotIn("GIVES QUANTITIES", self.sent[0][0])
         self.assertIn("449.166666667", self.sent[2][-1])
         self.run_turn("why is the sky blue?", [self.says("Rayleigh scattering.")])
-        self.assertNotIn("GIVES QUANTITIES", self.sent[0][0])
+        self.assertNotIn("GIVES QUANTITIES", self.sent[0][-1])
         self.assertEqual(len(self.sent), 1)
 
     def test_a_formula_is_not_said_to_be_saved_when_it_is_not(self):
@@ -349,7 +350,7 @@ class Turn(D.Root):
     def test_the_number_is_given_to_the_model(self):
         ans = self.run_turn(ASKED, [{"role": "assistant", "content": "It is about 200.686."}])
         self.assertEqual(ans, "It is about 200.686.")
-        self.assertIn("200.686322404", self.sent[0][0])
+        self.assertIn("200.686322404", self.sent[0][-1])
         self.assertEqual(self.offered, [set()])
 
     def test_a_model_that_only_calls_tools_still_gets_him_the_answer(self):

@@ -1059,6 +1059,69 @@ def _inside_git_repo(path):
     return False
 
 
+def _held(ctx, key, text, still=None):
+    """A block of the system prompt as this chat first sent it. The blocks that follow the work (the lessons that fit
+    a message, the plan and its ticks) changed the head of the request from one message to the next, and the server
+    then read the tools and the whole conversation again (2026-12-30). What is new goes with the message
+    instead: head_news. A chat with no history yet, another program or another folder starts over, and so does a
+    block `still` says is out of date."""
+    s = getattr(ctx, "s", None)
+    if not isinstance(s, dict):
+        return text
+    held = s.setdefault("_head_held", {})
+    at = [str(s.get("sid") or ""), str(getattr(ctx, "program", "") or ""), str(bind("root")[0]())]
+    was = held.get(key)
+    if not s.get("history") or not was or was["at"] != at or (still is not None and not still(was["text"])):
+        was = held[key] = {"at": at, "text": text, "said": text}
+    return was["text"]
+
+
+_LESSON_ID = re.compile(r"^- \[(\S+) (?:pref|rule|fact)\b", re.M)
+LESSON_NEWS = 4     # lessons a message may bring along
+
+
+def _lessons_held(ctx, query):
+    learn = bind("gnoc_learn")[0]
+
+    def still(text):   # a lesson he removed must not stay in the prompt for the rest of the chat
+        have = {str(r.get("id")) for r in learn.load()}
+        return all(i in have for i in _LESSON_ID.findall(text))
+    return _held(ctx, "lessons", learn.recall_block(query, ctx.program), still)
+
+
+def head_news(ctx, query=""):
+    """What the held blocks of the head do not say yet, for the end of this message: [text, ...]."""
+    s = getattr(ctx, "s", None)
+    held = s.get("_head_held") if isinstance(s, dict) else None
+    if not held:
+        return []
+    out = []
+    if held.get("lessons") and s.get("learn", True):
+        told = held["lessons"]["text"] + "\n".join(str(m.get("content") or "") for m in s.get("history") or []
+                                                   if m.get("role") == "user")
+        new = [r for r in bind("gnoc_learn")[0].recall(query, ctx.program, mark_used=False)
+               if f"- [{r['id']} " not in told][:LESSON_NEWS]
+        if new:
+            out.append("lessons that fit this message, beside the ones above:\n" + "\n".join(
+                f"- [{r['id']} {r['kind']}{', verified' if r.get('source') == 'greynoc' else ''}] {r['text']}" for r in new))
+    plan = held.get("plan")
+    if plan:
+        now = _active_plan(ctx)
+        if now != plan["said"]:
+            plan["said"] = now
+            out.append("the plan now, in place of any earlier one:\n" + now if now else "that plan is closed; there is no "
+                       "active plan now.")
+    return out
+
+
+def _active_plan(ctx):
+    try:
+        import gnoc_plan
+        return gnoc_plan.block(gnoc_plan.load(ctx.s.get("sid"))) or ""
+    except Exception:  # noqa: BLE001 - a broken plan file never costs the turn its prompt
+        return ""
+
+
 def _system_core(ctx, query=""):
     (
         CODE_SYSTEM, GCHAT, GENERAL_SYSTEM, MEDIA_RULE, PLAIN, PLAIN_SYSTEM, SYSTEM, WS, _collab_block, _endpoint_block,
@@ -1079,7 +1142,7 @@ def _system_core(ctx, query=""):
     gtext = _read(gfile)
     last = gtext[max(gtext.rfind("## Session"), 0):][-3000:]  # no session heading (hand-written): the tail
     notes = ("CURRENT " + GCHAT + " (latest session):\n" + last) if gtext.strip() else ""
-    lessons = gnoc_learn.recall_block(query, ctx.program) if ctx.s.get("learn", True) else ""
+    lessons = _lessons_held(ctx, query) if ctx.s.get("learn", True) else ""
     if lessons:
         notes = (notes + "\n\n" + lessons).strip()
     in_ws = root() == WS or root().startswith(WS + os.sep)

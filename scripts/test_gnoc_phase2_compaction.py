@@ -114,7 +114,10 @@ class LongSessionRecallsTurnThree(Base):
         self.assertIsNone(self.lin.read(chain[-1])["parent"])
         self.assertEqual(len(chain), len(self.lin.numbers()), "no segment is orphaned")
         head = C.parse_head(hist[0]["content"].split("\n")[1])
-        self.assertEqual((head["sid"], head["hi"]), ("chat-p2", self.lin.numbers()[-1]))
+        # the notes stand for what was folded into them; a later segment may only hold shortened tool output
+        folded = [n for n, ident in zip(self.lin.numbers(), reversed(chain))
+                  if '"dropped"' in json.dumps(self.lin.read(ident))]
+        self.assertEqual((head["sid"], head["hi"]), ("chat-p2", folded[-1]))
 
     def test_every_original_is_archived_byte_for_byte(self):
         originals = []

@@ -53,7 +53,8 @@ def _plan_block(ctx):
         "TASKLIST_SYSTEM", "gnoc_plan",
     )
     try:
-        active = gnoc_plan.block(gnoc_plan.load(ctx.s.get("sid")))
+        from .prompts import _held   # as the chat first sent it; a change goes with the message (prompts.head_news)
+        active = _held(ctx, "plan", gnoc_plan.block(gnoc_plan.load(ctx.s.get("sid"))) or "")
     except Exception:  # noqa: BLE001
         active = ""
     return (active + "\n\n" + TASKLIST_SYSTEM) if active else TASKLIST_SYSTEM

@@ -132,7 +132,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.8.0"   # 1.8.0: parallel slots (4) on a unified KV cache: several agents decode together; 1.7.1: an unload asked for during a load is kept; 1.7.0: tuned against stock llama-server (tight margin, MoE batches, q8 cache under 64k); 1.6.1: engram tables (--ple), load errors say why; 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
+VERSION = "1.8.1"   # 1.8.1: a model short of GPU memory is loaded again for it once, not before every message; 1.8.0: parallel slots (4) on a unified KV cache: several agents decode together; 1.7.1: an unload asked for during a load is kept; 1.7.0: tuned against stock llama-server (tight margin, MoE batches, q8 cache under 64k); 1.6.1: engram tables (--ple), load errors say why; 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
 HOME = os.environ.get("GNOC_ENGINE_HOME") or os.path.expanduser("~/.local/share/gnoc-chat/engine")
 MODELS = os.environ.get("GNOC_MODELS_DIR") or os.path.expanduser("~/.local/share/gnoc-chat/models")
 BLOBS = os.path.join(MODELS, "blobs")
@@ -3950,6 +3950,7 @@ class Pool:
         self.stopping = set()   # runners told to exit, not gone yet (their GPU memory is not free until they are)
         self.drop = set()       # models told to unload while they were still loading
         self.queue = collections.deque()   # requests waiting to load a model, first come first
+        self.gpu_tried = {}     # {model: MiB there was for it when it was last loaded again to go on the GPU}
         self.closed = False
 
     def _retire(self, r):
@@ -4022,7 +4023,14 @@ class Pool:
                         r.gpu_checked = time.time()
                         _need = r.gpu_short()
                         _free = free_vram_mib() if _need else None
-                        if _need and _free is not None and _free + (r.size_vram() >> 20) >= _need + 256:
+                        _room = _free + (r.size_vram() >> 20) if _free is not None else 0
+                        if not _need:
+                            self.gpu_tried.pop(key, None)
+                        # once for the same room. The driver's tool and llama.cpp do not count free memory alike
+                        # (Windows holds some back), so a model could come back short again, and then it was loaded
+                        # again before every message, for good (GreyNOC 2026-12-30)
+                        elif _room >= _need + 256 and _room >= self.gpu_tried.get(key, -FIT_MORE_MIB) + FIT_MORE_MIB:
+                            self.gpu_tried[key] = _room
                             print(f"gnoc-engine: {key}: GPU memory is free again; reloading it on the GPU", flush=True)
                             self._retire(self.runners.pop(key))
                             r = None
@@ -5254,6 +5262,8 @@ class Handler(BaseHTTPRequestHandler):
         man = need(name)
         if not body.get("messages"):
             return self._load_only(name, body, "message")
+        if not isinstance(body["messages"], list) or not any(isinstance(m, dict) for m in body["messages"]):
+            raise EngineError('messages must be a list of {"role": ..., "content": ...}', 400)
         if is_embedder(man):
             self._refuse_embedder(man, " (/api/embed)", "chat")
         with self._runner(body, name) as r:

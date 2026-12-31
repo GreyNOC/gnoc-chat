@@ -1180,6 +1180,7 @@ class Agent:
         self.ctx.s.pop("_images_this_turn", None)   # the per-turn picture cap
         self.ctx.s["_turn_started"] = __import__("time").time()   # pictures saved since then are this turn's
         self.ctx.s.pop("_gnoc_guard_pids", None)
+        _no_site = ()
         # "no network" / "offline:": the network tools are not offered at all this turn (dispatch also holds them).
         # Offered, the lead still tried web_search first and lost the call (batch 6, 2026-11-23).
         with __import__("contextlib").suppress(Exception):
@@ -1191,8 +1192,7 @@ class Agent:
         with __import__("contextlib").suppress(Exception):
             from gnoc_core import fit as _fitm
             if self.ctx.s["_turn_text"] and _fitm.about_this_machine(self.ctx.s["_turn_text"]):
-                _off = self.ctx.s.setdefault("_turn_off", [])
-                _off.extend(x for x in _fitm.SITE_TOOLS if x not in _off)
+                _no_site = _fitm.SITE_TOOLS
         if self.s.get("learn", True) and not is_directive:
             got = gnoc_learn.capture_correction(user_text, self.ctx.program)
             if got and got[0]:
@@ -1662,6 +1662,8 @@ class Agent:
                 # uri) and sends it to the gnoc tool: seven malformed calls in one defense batch (2026-11-22). A
                 # question about this machine has no use for an MCP server.
                 tools = [t for t in tools if (t.get("function") or {}).get("name") != "mcp"]
+        # not the site's tools on a message about this computer (fit.SITE_TOOLS): withheld, and refused when called
+        tools = [t for t in tools if (t.get("function") or {}).get("name") not in _no_site]
         all_tool_names = [(t.get("function") or {}).get("name") for t in tools]
         # _plan_call refuses a tool outside this turn's KIND, for the kinds that exist to withhold tools (small talk,
         # a world question, a direct question that must not spawn bots). The hunt and code sets only narrow the
@@ -1687,7 +1689,13 @@ class Agent:
             # ON THE CPU: the same tool list in the same order every turn, so the server's prompt cache holds, and
             # one line saying so BEFORE the slow first answer, not after it (gnoc_core.cpumode)
             from . import cpumode as _cpu
-            tools = _cpu.stable_tools(self.ctx.s, host, model, _candidates, tools, budget, _tool_tokens)
+            _every = {n: t[1] for n, t in __import__("gnoc_agent").TOOLS.items()}
+            if "gpt-oss" in str(model):
+                _every.pop("mcp", None)   # it shapes its defend call like the mcp tool's (above): really left out
+            tools = _cpu.stable_tools(self.ctx.s, host, model, _candidates, tools, tool_budget(host, model),
+                                      _tool_tokens, registry=_every, keep=not (convo or world))
+            if _no_site:
+                self.ctx.s["_turn_withheld"] = list(dict.fromkeys([*(self.ctx.s.get("_turn_withheld") or ()), *_no_site]))
             _kept = {(t.get("function") or {}).get("name") for t in tools}
             dropped = [n for n in dropped if n not in _kept]
             if not self.s.get("_cpu_note_said"):
@@ -1714,31 +1722,43 @@ class Agent:
             self.ctx.s["_turn_allowed"] = []
         # A message that is only a sum is worked out here, exactly, and the turn has nothing to look up: "what is the
         # square root of 40275" got the web tools, made 25 calls and ended with no answer (2026-12-24).
+        def _hint(note):
+            """A note about THIS message goes at the end of it. In the system prompt it changed the head of the
+            request, and the tools and the whole conversation were read again, twice: now and on the next message."""
+            _own["content"] = self._last_turn_request = f"{_own['content']}\n\n{note}"
+            self._checkpoint(msgs)
+        if not (convo or world):
+            with contextlib.suppress(Exception):
+                from .prompts import head_news
+                for _news in head_news(self.ctx, own_text):
+                    _hint(f"[gnoc: {_news}]")
         _sum = __import__("gnoc_calc").answer_for(own_text)
         if _sum:
             tools, world = [], False
             self.ctx.s["_turn_allowed"] = []
-            msgs[0]["content"] += (f"\n\nWORKED OUT BY GNOC for the user's message, exact to the digits shown: {_sum}\n"
-                                   "Answer with that result, in one line. Do not recalculate it and do not call a "
-                                   "tool.")
+            _hint(f"[gnoc: WORKED OUT BY GNOC for this message, exact to the digits shown: {_sum}\n"
+                  "Answer with that result, in one line. Do not recalculate it and do not call a tool.]")
         # a problem with quantities in it: the lead is told up front to have calc do the numbers
         _quant = side is None and not _sum and __import__("gnoc_calc").gives_quantities(own_text) and any(
             (t.get("function") or {}).get("name") == "calc" for t in tools or ())
         if _quant:
-            msgs[0]["content"] += (
-                "\n\nTHIS MESSAGE GIVES QUANTITIES. Call calc for the numbers before you answer, with the values and "
-                "their units: 'formula <name> where m = 2 kg, v = 3 m/s', or the expression. Never work them out in "
-                "your head.")
+            _hint("[gnoc: THIS MESSAGE GIVES QUANTITIES. Call calc for the numbers before you answer, with the values "
+                  "and their units: 'formula <name> where m = 2 kg, v = 3 m/s', or the expression. Never work them out "
+                  "in your head.]")
         # what a tool batch may spend this turn: 60% of what is left after the prompt and the schemas
         free_tok = max(1500, ctx_for(host, model) - budget - 3600)
         self.ctx.s["_tool_result_budget"] = max(6000, int(free_tok * 4 * 0.6))
         if dropped:
             MON.append(self.s.get("sid"), f"tools fitted to {host}: {len(tools)} kept, {len(dropped)} dropped")
+        if dropped or (tools and not (convo or world) and self.ctx.s.get("_tools_partial")):
             # msgs[0] is the system message, built above; tell it the list is partial so it does not
-            # invent a call to a tool it cannot see, and so it knows how to get one back
+            # invent a call to a tool it cannot see, and so it knows how to get one back. No counts, and it stays
+            # for the rest of the chat: a head that changes makes the server read the whole conversation again.
+            if not (convo or world):
+                self.ctx.s["_tools_partial"] = True
             msgs[0]["content"] += (
-                f"\n\nTOOLS THIS TURN: you have {len(tools)} of {len(all_tool_names)} tools loaded - the ones "
-                "this message needs, because the whole registry does not fit this model's context. If the right "
+                "\n\nTOOLS: only part of gnoc's tools are loaded - the ones "
+                "this chat needs, because the whole registry does not fit this model's context. If the right "
                 "tool is not in your list, say its NAME in your answer and it is loaded for you on the next "
                 "message. Never invent a call to a tool you cannot see.")
         state = {"streaming": False, "md": None}
@@ -3913,6 +3933,7 @@ class Agent:
         self.s.pop("_walls", None)
         self.s.pop("_wall_keys", None)
         self.s.pop("_turn_allowed", None)
+        self.s.pop("_turn_withheld", None)
         self.s.pop("_refusals", None)  # the refusal-streak breaker is per turn too
         self.s.pop("_turn_calls", None)   # and so is the per-tool volume cap
         self.s.pop("_ghost", None)  # ghost-path probe counts are per turn
