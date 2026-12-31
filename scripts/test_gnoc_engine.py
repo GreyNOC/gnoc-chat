@@ -34,6 +34,9 @@ FAKE_SERVER = r'''#!/usr/bin/env python3
 import json, os, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 a = sys.argv
+if "--help" in a:
+    print("--reranking\n--pooling\n--embeddings")
+    sys.exit(0)
 port, ctx = int(a[a.index("--port") + 1]), int(a[a.index("-c") + 1])
 print("load_tensors: offloaded 3/4 layers to GPU", flush=True)
 class H(BaseHTTPRequestHandler):
@@ -91,6 +94,24 @@ class H(BaseHTTPRequestHandler):
             self.send_response(200); self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(out))); self.end_headers()
             return self.wfile.write(out)
+        if self.path.endswith("/rerank"):
+            if "--reranking" not in a and "--embeddings" not in a:
+                return self._j({"error": {"message": "rerank endpoint is not enabled"}}, 501)
+            q = str(body.get("query") or "").lower().split()
+            docs = body.get("documents") or []
+            scores = []
+            for i, d in enumerate(docs):
+                hit = any(w in str(d).lower() for w in q if len(w) > 2)
+                scores.append({"index": i, "relevance_score": round(0.9 if hit else 0.1 + i * 0.001, 4)})
+            scores.sort(key=lambda x: -x["relevance_score"])
+            top = body.get("top_n")
+            if isinstance(top, int):
+                scores = scores[:top]
+            out = json.dumps({"model": a[a.index("-m") + 1], "object": "list", "results": scores,
+                              "usage": {"prompt_tokens": 9, "total_tokens": 9}}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out))); self.end_headers()
+            return self.wfile.write(out)
         if not self.path.endswith("/chat/completions") or not body.get("stream"):
             out = json.dumps({"model": a[a.index("-m") + 1], "choices": [{"message": {"role": "assistant",
                               "content": "plain"}}]}).encode()
@@ -126,7 +147,7 @@ S(("127.0.0.1", port), H).serve_forever()
 
 
 def gguf_bytes(arch="qwen3", template="{% if tools %}<tool_call>{% endif %}{{ enable_thinking }}", ctx=32768,
-               file_type=15, size_label="8B", pad=64, pooling=None, gtype=None):
+               file_type=15, size_label="8B", pad=64, pooling=None, gtype=None, gname=None):
     def s(x):
         b = x.encode()
         return struct.pack("<Q", len(b)) + b
@@ -143,6 +164,8 @@ def gguf_bytes(arch="qwen3", template="{% if tools %}<tool_call>{% endif %}{{ en
         kvs.append((arch + ".pooling_type", 4, struct.pack("<I", pooling)))
     if gtype is not None:
         kvs.insert(0, ("general.type", 8, s(gtype)))
+    if gname is not None:
+        kvs.append(("general.name", 8, s(gname)))
     out = b"GGUF" + struct.pack("<IQQ", 3, 0, len(kvs))
     for k, t, v in kvs:
         out += s(k) + struct.pack("<I", t) + v
@@ -190,6 +213,20 @@ class ReadingAGguf(Store):
         d = E.describe(self.gguf(template=""), mmproj="blobs/x")
         self.assertEqual(d["capabilities"], ["completion", "vision"])
         self.assertFalse(d["has_template"])
+
+    def test_a_reranker_is_told_from_chat_and_embedding_models(self):
+        p = self.gguf("r.gguf", arch="xlm-roberta", template="", pooling=4)
+        d = E.describe(p)
+        self.assertEqual((d["capabilities"], d["pooling"]), (["rerank"], 4))
+        self.assertFalse(E.is_embedder({"name": "r", "model": "r.gguf", "info": d}))
+        self.assertTrue(E.is_reranker({"name": "r", "model": "r.gguf", "info": d}))
+        # a reranker conversion with no pooling_type but "rerank" in its name and no chat template
+        d2 = E.describe(self.gguf("r2.gguf", arch="bert", template="", gname="bge-reranker-v2-m3"))
+        self.assertEqual(d2["capabilities"], ["rerank"])
+        # an embedding model is not mistaken for a reranker
+        d3 = E.describe(self.gguf("e.gguf", arch="nomic-bert", template="", pooling=1, gname="nomic-embed"))
+        self.assertEqual(d3["capabilities"], ["embedding"])
+        self.assertFalse(E.is_reranker({"name": "e", "model": "e.gguf", "info": d3}))
 
     def test_a_file_that_is_not_gguf_is_refused_by_pull(self):
         p = os.path.join(self.tmp, "x.gguf")
@@ -696,6 +733,9 @@ class Translating(unittest.TestCase):
         with open(p, "wb") as f:      # a chat model that also names a pooling type is still a chat model
             f.write(gguf_bytes(pooling=1))
         self.assertIn("completion", E.describe(p)["capabilities"])
+        with open(p, "wb") as f:      # a reranker (rank pooling) is neither of those
+            f.write(gguf_bytes(arch="xlm-roberta", template="", pooling=4))
+        self.assertEqual(E.describe(p)["capabilities"], ["rerank"])
 
     def test_keep_alive(self):
         self.assertEqual([E.keep_alive_secs(v) for v in ("30m", "1h30m", 0, "0", -1, "45s", 12.5)],
@@ -935,6 +975,65 @@ class TheApi(ApiCase):
             self.assertEqual(st, 400, path)
             self.assertIn("is an embedding model", rows[0]["error"])
         self.assertEqual(self.call("/api/embed", {"model": "emb", "input": [1, 2]})[0], 400)
+
+    def test_a_reranker_model_scores_passages_and_refuses_chat_and_vectors(self):
+        E.pull(self.gguf("rr.gguf", arch="xlm-roberta", template="", pooling=4), name="rr")
+        st, rows = self.call("/v1/rerank", {"model": "rr", "query": "sleep quality",
+                                             "documents": ["creatine improves sleep quality", "soil bacteria",
+                                                           "sleep and adults"], "top_n": 2,
+                                             "return_documents": True})
+        self.assertEqual(st, 200, rows)
+        out = rows[0]
+        self.assertEqual((out["object"], out["model"], [r["index"] for r in out["results"]],
+                          out["usage"]["prompt_tokens"]), ("list", "rr:latest", [0, 2], 9))
+        self.assertIn("creatine", out["results"][0]["document"]["text"])
+        argv = self.sent()[-1]["argv"]
+        self.assertIn("--reranking", argv)
+        self.assertNotIn("--embeddings", argv)
+        # TEI texts shape, an alias, and no model named: the only stored reranker is chosen
+        st, rows = self.call("/v1/reranking", {"query": "sleep", "texts": ["a sleep study", "unrelated"]})
+        self.assertEqual((st, rows[0]["results"][0]["index"], rows[0]["results"][0]["relevance_score"]),
+                         (200, 0, 0.9))
+        self.assertEqual(self.call("/api/rerank", {"model": "rr", "query": "x", "documents": ["a"]})[0], 200)
+        # the reranker cannot chat or make vectors; a chat model cannot rank passages
+        for path, body in (("/api/chat", {"messages": [{"role": "user", "content": "hi"}]}),
+                           ("/api/generate", {"prompt": "hi"}), ("/api/embed", {"input": "x"}),
+                           ("/v1/chat/completions", {"messages": []})):
+            st, rows = self.call(path, dict(body, model="rr"))
+            self.assertEqual(st, 400, path)
+            self.assertIn("is a reranker model", rows[0]["error"])
+        st, rows = self.call("/v1/rerank", {"model": "base", "query": "x", "documents": ["y"]})
+        self.assertEqual(st, 400)
+        self.assertIn("not a reranker", rows[0]["error"])
+        for bad in ({"model": "rr", "query": "", "documents": ["a"]},
+                    {"model": "rr", "query": "q", "documents": []},
+                    {"model": "rr", "query": "q", "documents": [1]},
+                    {"model": "rr", "query": "q", "documents": ["a"], "top_n": 0},
+                    {"model": "rr", "query": "q", "documents": "a"}):
+            st, _rows = self.call("/v1/rerank", bad)
+            self.assertEqual(st, 400, bad)
+        self.assertEqual(self.call("/v1/rerank", {"model": "nope", "query": "q", "documents": ["a"]})[0], 404)
+
+    def test_rerank_answer_shapes_and_the_old_llama_cpp_command(self):
+        man = {"name": "rr", "model": "r.gguf", "info": {"capabilities": ["rerank"]}}
+        with mock.patch.object(E, "_runner_json", lambda r, path, body, timeout=600:
+                               [{"index": 1, "score": 0.9}, {"index": 0, "score": 0.2}]):
+            got, n = E.rerank(None, "q", ["a", "b"], man)
+        self.assertEqual((got, n), ([{"index": 1, "relevance_score": 0.9},
+                                     {"index": 0, "relevance_score": 0.2}], 0))
+        with mock.patch.object(E, "_runner_json", lambda r, path, body, timeout=600:
+                               {"scores": [0.1, 0.8], "documents": ["a", "b"]}):
+            got, _ = E.rerank(None, "q", ["a", "b"], man, top_n=1)
+        self.assertEqual(got, [{"index": 1, "relevance_score": 0.8}])
+        with mock.patch.object(E, "_runner_json", lambda r, path, body, timeout=600: {"weird": 1}):
+            with self.assertRaises(E.EngineError) as c:
+                E.rerank(None, "q", ["a"], man)
+        self.assertIn("unexpected rerank answer", str(c.exception))
+        r = E.Runner(man, 4096, embed=True)
+        with mock.patch.object(E, "server_supports", lambda exe, flag: flag == "--pooling"):
+            cmd = r._command("/x/llama-server")
+        self.assertIn("--embeddings", cmd)
+        self.assertEqual(cmd[cmd.index("--pooling"):cmd.index("--pooling") + 2], ["--pooling", "rank"])
 
     def test_a_chat_model_reloads_once_to_give_vectors_and_then_does_both(self):
         self.chat()

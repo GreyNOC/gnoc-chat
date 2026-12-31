@@ -179,6 +179,8 @@ def _turn_core(user_text, hunting=False, in_code=False):
         return tuple(dict.fromkeys(tuple(base or ()) + ("site_redteam",)))
     if not hunting and _RESEARCH.search(str(user_text or "")):
         base = tuple(dict.fromkeys(tuple(base or ()) + ("research", "web_fetch")))
+    if not hunting and _VULN.search(str(user_text or "")):
+        base = tuple(dict.fromkeys(tuple(base or ()) + ("vuln",)))
     with __import__("contextlib").suppress(Exception):
         if __import__("gnoc_recall").PAST_CHAT.search(user_text or ""):
             return tuple(dict.fromkeys(tuple(base or ()) + ("recall",)))   # "what did we decide last week"
@@ -340,6 +342,12 @@ def wanted_tools(text, known):
 _ABOUT_A_DOMAIN = re.compile(r"\b[a-z0-9-]+\.[a-z]{2,}\b|\b(?:sub)?domains?\b|\bweb ?sites?\b|\bwhois\b|\bdns\b|"
                              r"\bregist(?:ered|rar|rant|ration)\b|\bhost(?:ed|ing)\b|\bcertificates?\b|"
                              r"\bname ?servers?\b", re.I)
+# A CVE id, an advisory number, a package with a version, or the words of a vulnerability question: the vuln tool
+# (NVD, OSV, EPSS, CISA KEV) must survive a tight schema budget on those turns.
+_VULN = re.compile(r"\bCVE-\d{4}-\d{4,}\b|\b(?:GHSA|PYSEC|GO|RUSTSEC|OSV)-[\w-]+\b|\b(?:EPSS|CVSS|KEV|CWE-\d+)\b|"
+                   r"\b(?:vulnerab\w*|exploit(?:ed|able|s)?|security advisories|zero[- ]day|0[- ]day)\b|"
+                   r"\b(?:pypi|npm|maven|golang|crates|cargo|nuget|rubygems|packagist|composer|pip|go):"
+                   r"[A-Za-z0-9_.@/-]+\b|\b[A-Za-z0-9_.-]+(?:@|==)\d+(?:\.\d+)+\b", re.I)
 
 
 def turn_tools(small, direct, hunt=False, code=False, general=False, world=False, text=""):
@@ -368,7 +376,8 @@ def turn_tools(small, direct, hunt=False, code=False, general=False, world=False
         # with a domain to look up: "what is the square root of 40275" had it, and once the web was switched off the
         # lead looked up example.com's DNS twelve times (2026-12-24). calc is the tool that question needed.
         names = ("calc", "research", "web_search", "web_fetch") + (
-            ("osint",) if not text or _ABOUT_A_DOMAIN.search(str(text)) else ())
+            ("osint",) if not text or _ABOUT_A_DOMAIN.search(str(text)) else ()) + (
+            ("vuln",) if text and _VULN.search(str(text)) else ())
         return [TOOLS[n][1] for n in names if n in TOOLS]
     trim = hunt and os.environ.get("GNOC_HUNT_TOOLS_ALL") != "1"
     ctrim = code and not hunt and os.environ.get("GNOC_CODE_TOOLS_ALL") != "1"

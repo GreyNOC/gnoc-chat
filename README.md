@@ -153,7 +153,10 @@ shows what you have, `gnoc engine rm <model>` removes one, `gnoc engine run <mod
 terminal without the agent, and plain `gnoc engine` shows what is running. `gnoc engine ps` lists loaded
 models, `gnoc engine unload <model>` frees one's memory, `gnoc engine logs` shows the server's log, and
 `gnoc engine update` moves to the newest llama.cpp build. The engine also makes embeddings (`/api/embed`,
-`/v1/embeddings`), from an embedding model or from a chat model.
+`/v1/embeddings`), from an embedding model or from a chat model, and ranks passages with a reranker model
+(`gnoc engine pull gpustack/bge-reranker-v2-m3-GGUF:Q8_0`; `/v1/rerank`, `/api/rerank`). When a reranker
+(or only an embedding model) is stored, gnoc chat's `research` tool uses it on this computer to order the
+candidate passages before answering.
 A gated Hugging Face repo needs `HF_TOKEN` set.
 
 **Deleted or damaged model files.** If a model's files are deleted from the models folder, or a download
@@ -455,8 +458,22 @@ say, so tell it what felt wrong. A small model (8B) makes simple games; a larger
 - **Ask for a number** and gnoc works it out with its calculator: units, equations, statistics with p-values, algebra,
   derivatives and integrals, matrices, whole numbers of any size, loans. It refuses what it cannot work out.
 - **Ask what is known about something** and it searches several places, opens the pages and answers from the passages it
-  read, with links. For studies it also asks OpenAlex, arXiv and Crossref, and says if a paper was retracted. Your
-  question goes to those services and to the search engine. Questions containing one of your saved keys are not sent.
+  read, with links. For studies it also asks OpenAlex, arXiv and Europe PMC (biomedical and open-access full text),
+  falls back to Crossref, reads the open-access full text of the best papers when it can, and says if a paper was
+  retracted. A pasted DOI, arXiv id, PMID or PMCID is looked up directly. When a reranker or embedding model is
+  stored in gnoc engine, the candidate passages are ranked locally on this computer. Your question goes to those
+  services and to the search engine. Questions containing one of your saved keys are not sent.
+
+### Vulnerability research
+
+- **Ask about a CVE** (`CVE-2024-3400`), a **package and version** (`pypi:requests@2.31.0`, or ecosystem and version),
+  or a **product and bug** (an Apache Struts RCE) and gnoc gathers the facts with sources and dates: NVD's CVSS, CWE,
+  affected ranges and references; OSV's aliases and fixed versions; the FIRST EPSS 30-day exploit probability; and
+  whether CISA's Known Exploited Vulnerabilities catalogue lists it as actively exploited (with the federal due date
+  and required action). The model calls this as the `vuln` tool; you can type `/vuln <query>` in the chat or run
+  `gnoc vuln <query>` from a shell. Everything goes to public, keyless feeds and only the CVE, package or search words
+  are sent; the CISA KEV catalogue is cached for a day under `~/.cache/gnoc/vuln`. The hourly host watch described
+  under Defender is separate: it checks what this machine runs, while `vuln` is on-demand research.
 
 ### Helpers that work in parallel
 
@@ -629,6 +646,9 @@ always **proposals** with the exact command for you to run. Control it with
 `/defender undo` (or `undo all`, or `undo d3`).
 
 ### Hourly vulnerability watch
+
+For on-demand CVE, package and advisory research (CISA KEV, FIRST EPSS, NVD, OSV) see `vuln` above: `/vuln <query>`
+in the chat or `gnoc vuln <query>` in a shell. The watch below is about this machine's own installed software.
 
 ```text
 /defender vulnwatch on        # check every hour, even with no chat open (a systemd user timer)

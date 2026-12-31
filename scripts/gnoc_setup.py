@@ -344,7 +344,7 @@ def recommend(m):
     return TIERS[2]
 
 
-_NOT_CHAT = re.compile(r"(?i)embed|nomic|bge-|minilm|llava|vl[:\d]|-vl\b|vision|moondream|whisper")
+_NOT_CHAT = re.compile(r"(?i)embed|nomic|bge-|minilm|rerank|llava|vl[:\d]|-vl\b|vision|moondream|whisper")
 _BIG = re.compile(r"(?i)\b(?:3[0-9]|[4-9][0-9]|[1-9][0-9]{2})b\b|-(?:3[0-9]|[4-9][0-9])b-")
 
 

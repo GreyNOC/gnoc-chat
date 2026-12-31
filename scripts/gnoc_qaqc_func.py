@@ -211,6 +211,9 @@ def _cases(G, scratch, prog):
     add("osint", lambda: f.t_osint(nctx, "169.254.169.254"), "refuse", "an address, not a domain")
     add("osint", lambda: f.t_osint(nctx, "printer.lan"), "refuse", "a private name is never sent out")
     add("osint", lambda: f.t_osint(nctx, "example.com", parts="whois"), "refuse", "unknown part, nothing sent")
+    add("vuln", lambda: f.t_vuln(ctx, ""), "refuse", "no query, nothing sent")
+    add("vuln", lambda: f.t_vuln(ctx, "requests@2.31.0"), "refuse",
+        "a package needs its ecosystem; refused before the wire")
 
     # ---- the hunt ledger
     add("hunt_brief", lambda: f.t_hunt_brief(ctx), "ok")

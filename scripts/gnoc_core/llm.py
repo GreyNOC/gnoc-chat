@@ -105,8 +105,13 @@ def model_rows():
             name = m.get("name", "?")
             if not llm_endpoints.allow_stock() and llm_endpoints.stock(name, host, tags=tags):
                 continue   # uncensored only: a stock or cloud model is not offered
-            rows.append((host, name, m.get("size") or 0))
             details = m.get("details") if isinstance(m.get("details"), dict) else {}
+            caps = details.get("capabilities") or []
+            if isinstance(caps, str):
+                caps = [caps]
+            if any(c in ("embedding", "rerank") for c in caps if isinstance(c, str)):
+                continue   # a vector or reranker model cannot drive a chat; gnoc_rerank uses it instead
+            rows.append((host, name, m.get("size") or 0))
             for table, key in ((BROKEN_ROWS, "broken"), (TOO_BIG_ROWS, "too_big"), (FIT_ROWS, "gpu_fit")):
                 if details.get(key):
                     table[(host, name)] = str(details[key])

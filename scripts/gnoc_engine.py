@@ -48,6 +48,8 @@ HTTP (the subset gnoc uses):
     GET  /api/gnoc/check                         POST /api/gnoc/repair     (broken models; erase and download again)
     POST /api/gnoc/quantize {model, quant?, cancel?}  (make a stored model smaller, or stop making it)
     POST /api/embed /api/embeddings /v1/embeddings          (embedding models, and chat models on request)
+    POST /v1/rerank /rerank /reranking /v1/reranking /api/rerank  (reranker models: score passages against a query;
+                                                              documents=[...] (Jina/Cohere) or texts=[...] (TEI))
     POST /v1/chat/completions /v1/completions    GET /v1/models      (passed straight to llama-server)
 Chat supports streaming, tools, think, format (JSON / a JSON schema), images, options (num_ctx, num_predict,
 temperature, top_p, top_k, seed, stop, repeat_penalty) and keep_alive, with Ollama's response shapes.
@@ -132,7 +134,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.8.3"   # 1.8.3: a model kept for good stays when another is asked for, and engine.log says why one was loaded or unloaded; 1.8.2: says how many models it keeps loaded and how much of a prompt its cache served; 1.8.1: a model short of GPU memory is loaded again for it once, not before every message; 1.8.0: parallel slots (4) on a unified KV cache: several agents decode together; 1.7.1: an unload asked for during a load is kept; 1.7.0: tuned against stock llama-server (tight margin, MoE batches, q8 cache under 64k); 1.6.1: engram tables (--ple), load errors say why; 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
+VERSION = "1.9.0"   # 1.9.0: reranker models: /v1/rerank and /api/rerank, rank pooling, --reranking; 1.8.3: a model kept for good stays when another is asked for, and engine.log says why one was loaded or unloaded; 1.8.2: says how many models it keeps loaded and how much of a prompt its cache served; 1.8.1: a model short of GPU memory is loaded again for it once, not before every message; 1.8.0: parallel slots (4) on a unified KV cache: several agents decode together; 1.7.1: an unload asked for during a load is kept; 1.7.0: tuned against stock llama-server (tight margin, MoE batches, q8 cache under 64k); 1.6.1: engram tables (--ple), load errors say why; 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
 HOME = os.environ.get("GNOC_ENGINE_HOME") or os.path.expanduser("~/.local/share/gnoc-chat/engine")
 MODELS = os.environ.get("GNOC_MODELS_DIR") or os.path.expanduser("~/.local/share/gnoc-chat/models")
 BLOBS = os.path.join(MODELS, "blobs")
@@ -404,9 +406,15 @@ def describe(model_path, mmproj=None):
         md = {}
     arch = str(md.get("general.architecture") or "")
     tpl = str(md.get("tokenizer.chat_template") or "")
+    name = str(md.get("general.name") or "")
+    pool = md.get(arch + ".pooling_type")
+    pool = pool if isinstance(pool, int) and not isinstance(pool, bool) else None
+    # A reranker (cross-encoder) is pooled by rank (4 in llama.cpp: one relevance score per query-document pair).
+    # Some reranker conversions carry no pooling_type, so a name that says rerank and no chat template also counts.
+    reranker = pool == 4 or (pool is None and not tpl and bool(re.search(r"(?i)rerank", name)))
     # an embedding model says how its vectors are pooled, and has no conversation to template
-    embedder = md.get(arch + ".pooling_type") is not None and not tpl
-    caps = ["embedding"] if embedder else ["completion"]
+    embedder = pool is not None and not tpl and not reranker
+    caps = ["rerank"] if reranker else (["embedding"] if embedder else ["completion"])
     if re.search(r"\btools\b|tool_call", tpl):
         caps.append("tools")
     if re.search(r"enable_thinking|<think>|reasoning_content|reasoning_effort|<\|channel\|>", tpl):
@@ -416,7 +424,7 @@ def describe(model_path, mmproj=None):
     quant = _FILE_TYPES.get(md.get("general.file_type"), "")
     return {"family": arch, "parameter_size": str(md.get("general.size_label") or ""),
             "quantization_level": quant or "unknown", "context_length": int(md.get(arch + ".context_length") or 0),
-            "name": str(md.get("general.name") or ""), "capabilities": caps, "has_template": bool(tpl),
+            "name": name, "capabilities": caps, "has_template": bool(tpl), "pooling": pool,
             "kind": gguf_kind(md)}
 
 
@@ -3427,8 +3435,46 @@ def keep_alive_secs(v, default=None):
     return total if hit else (300 if default is None else default)
 
 
+_POOLING = {}
+
+
+def pooling_type(man):
+    """How a stored model pools its vectors: llama.cpp's pooling_type (1 mean, 2 cls, 3 last, 4 rank), or None.
+    The manifest written since 1.9.0 carries it; an older one is read from the file once."""
+    info = man.get("info") or {}
+    p = info.get("pooling")
+    if isinstance(p, int) and not isinstance(p, bool):
+        return p
+    path = blob_path(str(man.get("model") or ""))
+    try:
+        key = (path, os.stat(path).st_mtime_ns)
+    except OSError:
+        return None
+    if key not in _POOLING:
+        try:
+            md = gguf_meta(path, limit=64)
+            arch = str(md.get("general.architecture") or "")
+            got = md.get(arch + ".pooling_type")
+            _POOLING[key] = got if isinstance(got, int) and not isinstance(got, bool) else None
+        except (OSError, ValueError, struct.error):
+            _POOLING[key] = None
+    return _POOLING[key]
+
+
+def is_reranker(man):
+    """True for a reranker (cross-encoder) model: it scores query-document pairs, it neither chats nor embeds."""
+    info = man.get("info") or {}
+    caps = info.get("capabilities") or []
+    if "rerank" in caps:
+        return True
+    # A reranker stored before 1.9.0 was recorded as an embedding model; rank pooling (4) tells it apart.
+    return "embedding" in caps and pooling_type(man) == 4
+
+
 def is_embedder(man):
-    return "embedding" in ((man.get("info") or {}).get("capabilities") or [])
+    info = man.get("info") or {}
+    caps = info.get("capabilities") or []
+    return "embedding" in caps and not is_reranker(man)
 
 
 def _free_port():
@@ -3499,6 +3545,7 @@ class Runner:
 
     def __init__(self, man, ctx, embed=False, auto=False):
         self.name, self.man, self.ctx, self.embed = man["name"], man, ctx, embed
+        self.rerank = is_reranker(man)   # a reranker runs as a vector runner with --reranking, not --embeddings
         self.auto = auto   # the window is llama.cpp's fit to the GPU (-c 0); self.ctx is learned once it loads
         self.digest = man.get("digest")
         self.hw = _hw(man)
@@ -3563,9 +3610,16 @@ class Runner:
                 and server_supports(exe, "--spec-type") and server_supports(exe, SPEC):
             cmd += ["--spec-type", SPEC]
         if self.embed:
-            # llama-server gives vectors only when started for it. A chat model started this way still chats,
-            # and needs to be told how to pool; an embedding model carries its own pooling.
-            cmd += ["--embeddings"] + ([] if is_embedder(self.man) else ["--pooling", "mean"])
+            if getattr(self, "rerank", False):
+                # A reranker serves /v1/rerank only when llama-server is started for reranking. Recent builds
+                # turn the endpoint and rank pooling on with --reranking; an older build needs the embedding
+                # server with rank pooling stated.
+                cmd += (["--reranking"] if server_supports(exe, "--reranking")
+                        else ["--embeddings", "--pooling", "rank"])
+            else:
+                # llama-server gives vectors only when started for it. A chat model started this way still chats,
+                # and needs to be told how to pool; an embedding model carries its own pooling.
+                cmd += ["--embeddings"] + ([] if is_embedder(self.man) else ["--pooling", "mean"])
         if getattr(self, "cpu_only", False) or soft_gpu_marked():
             # Vulkan's only device here is llvmpipe, a software rasteriser on the CPU: llama.cpp's own CPU backend is
             # far faster than "offloading" to it (GreyNOC 2026-11-23: "the models are automatically using cpu instead
@@ -4097,7 +4151,7 @@ class Pool:
         if hw:
             man = dict(man, params=dict(man.get("params") or {}, **hw))
         key = man["name"]
-        embed = embed or is_embedder(man)
+        embed = embed or is_embedder(man) or is_reranker(man)   # a reranker runs in the vector-runner shape
         trained = (man.get("info") or {}).get("context_length") or 0
         want = int(ctx or 0)
         if want and trained:
@@ -4898,6 +4952,43 @@ def embed(r, texts, man, truncate=True):
     return [x.get("embedding") or [] for x in rows], int((d.get("usage") or {}).get("prompt_tokens") or 0)
 
 
+RERANK_MAX_DOCS = 256       # passages in one /v1/rerank call: enough for a research pass, bounded for memory and time
+RERANK_MAX_CHARS = 8000     # longest single query or document sent to the reranker
+
+
+def rerank(r, query, docs, man, top_n=None):
+    """Score candidate passages against `query` with runner r (llama-server's /v1/rerank, Jina/Cohere shape).
+    Returns ([{index, relevance_score}] best first, prompt tokens). The caller keeps the original index mapping."""
+    payload = {"model": shown(man["name"]), "query": query, "documents": docs}
+    if top_n:
+        payload["top_n"] = int(top_n)
+    d = _runner_json(r, "/v1/rerank", payload)
+    tokens = 0
+    if isinstance(d, list):                       # TEI-style answer: [{index, score}]
+        rows = [{"index": x.get("index"), "relevance_score": x.get("score", x.get("relevance_score"))}
+                for x in d if isinstance(x, dict)]
+    elif isinstance(d, dict) and isinstance(d.get("results"), list):
+        rows = [{"index": x.get("index"), "relevance_score": x.get("relevance_score", x.get("score"))}
+                for x in d["results"] if isinstance(x, dict)]
+        tokens = int((d.get("usage") or {}).get("prompt_tokens") or 0)
+    elif isinstance(d, dict) and isinstance(d.get("scores"), list):   # older build: parallel score list
+        rows = [{"index": i, "relevance_score": s} for i, s in enumerate(d["scores"])]
+    else:
+        raise EngineError("llama-server returned an unexpected rerank answer", 502)
+    out = []
+    for x in rows:
+        try:
+            i, s = int(x["index"]), float(x["relevance_score"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 0 <= i < len(docs):
+            out.append({"index": i, "relevance_score": s})
+    out.sort(key=lambda x: (-x["relevance_score"], x["index"]))
+    if top_n:
+        out = out[:int(top_n)]
+    return out, tokens
+
+
 def show(name):
     man = need(name)
     info = man.get("info") or {}
@@ -4908,6 +4999,8 @@ def show(name):
     lines = [f"FROM {blob_path(man['model'])}"] + [f"PARAMETER {k} {json.dumps(x) if isinstance(x, str) else x}"
                                                     for k, x in flat]
     caps = list(info.get("capabilities") or ["completion"])
+    if is_reranker(man) and "rerank" not in caps:   # a reranker stored before 1.9.0 was recorded as embedding
+        caps = ["rerank"] + [c for c in caps if c != "embedding"]
     if "vision" in caps and man.get("mmproj") and _projector_bad(man["mmproj"], build_info().get("tag") or ""):
         caps.remove("vision")      # it loads text only with this llama.cpp: a picker must not offer images
     tpl = ""
@@ -4923,9 +5016,13 @@ def show(name):
 
 def _details(man):
     info = man.get("info") or {}
+    caps = list(info.get("capabilities") or ["completion"])
+    if is_reranker(man) and "rerank" not in caps:   # a reranker stored before 1.9.0 was recorded as embedding
+        caps = ["rerank"] + [c for c in caps if c != "embedding"]
     return {"parent_model": "", "format": "gguf", "family": info.get("family") or "",
             "families": [info.get("family") or ""], "parameter_size": info.get("parameter_size") or "",
-            "quantization_level": info.get("quantization_level") or "unknown", "kind": _kind_of(man)}
+            "quantization_level": info.get("quantization_level") or "unknown", "kind": _kind_of(man),
+            "capabilities": caps}
 
 
 _KIND_CACHE = {}
@@ -5371,6 +5468,11 @@ class Handler(BaseHTTPRequestHandler):
         raise EngineError(f"{shown(man['name'])} is an embedding model: it makes vectors{instead}, it does not "
                           f"{verb}", 400)
 
+    @staticmethod
+    def _refuse_reranker(man, instead, verb):
+        raise EngineError(f"{shown(man['name'])} is a reranker model: it scores passages against a query{instead}, "
+                          f"it does not {verb}", 400)
+
     def h_chat(self):
         body = self._body()
         name = body.get("model") or ""
@@ -5379,6 +5481,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._load_only(name, body, "message")
         if not isinstance(body["messages"], list) or not any(isinstance(m, dict) for m in body["messages"]):
             raise EngineError('messages must be a list of {"role": ..., "content": ...}', 400)
+        if is_reranker(man):
+            self._refuse_reranker(man, " (/v1/rerank)", "chat")
         if is_embedder(man):
             self._refuse_embedder(man, " (/api/embed)", "chat")
         with self._runner(body, name) as r:
@@ -5405,6 +5509,8 @@ class Handler(BaseHTTPRequestHandler):
         model), or None when there was nothing to embed and the call only loaded or unloaded the model."""
         name = body.get("model") or ""
         man = need(name)
+        if is_reranker(man):
+            self._refuse_reranker(man, " (/v1/rerank)", "make vectors")
         if not texts:
             self._load_only(name, body, "response")
             return None
@@ -5432,12 +5538,75 @@ class Handler(BaseHTTPRequestHandler):
         if got:
             self._send({"embedding": got[0][0] if got[0] else []})
 
+    def _rerank_name(self, body):
+        """The reranker a /v1/rerank call names; with none named, the only stored reranker (or a clear refusal)."""
+        name = str(body.get("model") or "").strip()
+        if name:
+            return name
+        have = [m["name"] for m in models() if is_reranker(m)]
+        if len(have) == 1:
+            return have[0]
+        if not have:
+            raise EngineError("no reranker model is stored: pull one (gnoc engine pull <owner/repo>), then ask again",
+                              400)
+        raise EngineError("say which reranker model to use; stored rerankers: "
+                          + ", ".join(shown(n) for n in have), 400)
+
+    def h_rerank(self):
+        """POST /v1/rerank (and /rerank, /reranking, /v1/reranking, /api/rerank): score passages against a query.
+        Request accepts Jina/Cohere documents=[...] or TEI texts=[...]; the answer carries results sorted best
+        first, each with the original index and relevance_score."""
+        b = self._body()
+        name = self._rerank_name(b)
+        man = need(name)
+        if not is_reranker(man):
+            raise EngineError(f"{shown(man['name'])} is not a reranker model: it cannot rank passages. Pull a "
+                              "reranker GGUF (for example gpustack/bge-reranker-v2-m3-GGUF:Q8_0).", 400)
+        query = b.get("query")
+        if not isinstance(query, str) or not query.strip():
+            raise EngineError("query must be a non-empty string", 400)
+        if len(query) > RERANK_MAX_CHARS:
+            raise EngineError(f"query is too long ({RERANK_MAX_CHARS} characters at most)", 400)
+        docs_in = b.get("documents") if b.get("documents") is not None else b.get("texts")
+        if not isinstance(docs_in, list) or not docs_in:
+            raise EngineError("documents must be a non-empty list of strings", 400)
+        if len(docs_in) > RERANK_MAX_DOCS:
+            raise EngineError(f"at most {RERANK_MAX_DOCS} documents in one rerank call", 400)
+        docs = []
+        for x in docs_in:
+            if isinstance(x, dict):
+                x = x.get("text")
+            if not isinstance(x, str):
+                raise EngineError("each document must be a string (or an object with a text string)", 400)
+            docs.append(x[:RERANK_MAX_CHARS])
+        top_n = b.get("top_n")
+        if top_n is not None:
+            try:
+                top_n = int(top_n)
+            except (TypeError, ValueError):
+                raise EngineError("top_n must be a whole number", 400) from None
+            if top_n < 1:
+                raise EngineError("top_n must be at least 1", 400)
+            top_n = min(top_n, len(docs))
+        t0 = time.time()
+        with self._runner(b, name, embed=True) as r:
+            results, n = rerank(r, query, docs, man, top_n=top_n)
+            load = _load_secs(r)
+        if b.get("return_documents") is True or b.get("return_text") is True:
+            for row in results:
+                row["document"] = {"text": docs[row["index"]]}
+        self._send({"model": shown(man["name"]), "object": "list", "results": results,
+                    "usage": {"prompt_tokens": n, "total_tokens": n},
+                    "total_duration": int((time.time() - t0) * 1e9), "load_duration": int(load * 1e9)})
+
     def h_generate(self):
         body = self._body()
         name = body.get("model") or ""
         man = need(name)
         if not body.get("prompt") and not body.get("images"):
             return self._load_only(name, body, "response")
+        if is_reranker(man):
+            self._refuse_reranker(man, " (/v1/rerank)", "write")
         if is_embedder(man):
             self._refuse_embedder(man, " (/api/embed)", "write")
         msgs = ([{"role": "system", "content": body["system"]}] if body.get("system") else []) + [
@@ -5604,6 +5773,8 @@ class Handler(BaseHTTPRequestHandler):
         man = need(name)
         path = urllib.parse.urlsplit(self.path).path.rstrip("/") or "/"
         vectors = path.endswith("/embeddings")
+        if is_reranker(man):
+            self._refuse_reranker(man, " (/v1/rerank)", "chat")
         if is_embedder(man) and not vectors:
             self._refuse_embedder(man, "", "chat")
         with self._runner(body, name, embed=vectors) as r:
@@ -5672,6 +5843,11 @@ ROUTES = {("GET", "/"): Handler.h_root,
           ("POST", "/api/generate"): Handler.h_generate,
           ("POST", "/api/embed"): Handler.h_embed,
           ("POST", "/api/embeddings"): Handler.h_embeddings,
+          ("POST", "/api/rerank"): Handler.h_rerank,
+          ("POST", "/v1/rerank"): Handler.h_rerank,
+          ("POST", "/rerank"): Handler.h_rerank,
+          ("POST", "/reranking"): Handler.h_rerank,
+          ("POST", "/v1/reranking"): Handler.h_rerank,
           ("POST", "/api/pull"): Handler.h_pull,
           ("POST", "/api/create"): Handler.h_create,
           ("DELETE", "/api/delete"): Handler.h_delete,

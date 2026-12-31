@@ -291,6 +291,8 @@ dashboard; retest/retests schedule and close re-tests; rules lists the operator 
   /export [name.md]        write this conversation to Markdown (default out/chat-<sid>.md under the repo)
   /osint <domain>          passive facts about a domain from public services: DNS, registration, names in
                            certificate logs, web archive. /osint report <domain> writes report.md + .json
+  /vuln <query>            vulnerability facts from public feeds: a CVE id (NVD CVSS/CWE, OSV, EPSS, CISA KEV),
+                           a package (pypi:requests@2.31.0 or --ecosystem npm --version 4.17.20 lodash), or words
   @path                    attach a file's content to your next message - Tab completes after @, and several
                            @paths ride along at once (each capped at 8k chars, 24k per message). Ctrl-O at the
                            prompt asks which file to attach; Ctrl-O while a turn runs completes the @path you
@@ -323,7 +325,7 @@ HELP_SECTIONS = (
     ("SESSIONS & OUTPUT", "resume, export, copy and paginate",
      ("new", "sessions", "resume", "fork", "continue", "compact", "usage", "perf", "export", "copy", "top", "simple")),
     ("MESSAGES, FILES & OTHER", "outbox, attachments and imported repos",
-     ("outbox", "send", "file", "comms", "@path", "clone", "bots", "osint")),
+     ("outbox", "send", "file", "comms", "@path", "clone", "bots", "osint", "vuln")),
     ("HELP & EXIT", "this list, a health check, and how to leave", ("help", "doctor", "quit")),
 )
 

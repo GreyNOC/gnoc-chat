@@ -2095,6 +2095,37 @@ def handle_slash(agent, line, legacy):
             say(dim(f"  looking up {name} (DNS, registration, certificate logs, web archive) ..."))
             out = _osint.plain(gnoc_agent.t_osint(agent.ctx, name, "report" if report else "lookup"))
             say(red("  " + out) if out.startswith(("refused", "held")) else out)
+    elif cmd == "vuln":
+        # typed by the user, so it runs without a model turn; the same tool function as the model's, so the same
+        # refusals and the /privacy hold apply (gnoc_tools/vuln.py)
+        import gnoc_agent
+        from gnoc_tools import vuln as _vuln
+        words = rest.split()
+        eco = ver = ""
+        qwords = []
+        i = 0
+        while i < len(words):
+            w = words[i]
+            if w in ("--ecosystem", "-e") and i + 1 < len(words):
+                i += 1
+                eco = words[i]
+            elif w in ("--version", "-V") and i + 1 < len(words):
+                i += 1
+                ver = words[i]
+            elif w.startswith("--ecosystem="):
+                eco = w.split("=", 1)[1]
+            elif w.startswith("--version="):
+                ver = w.split("=", 1)[1]
+            else:
+                qwords.append(w)
+            i += 1
+        query = " ".join(qwords).strip()
+        if not query:
+            say(dim("  usage: /vuln <CVE | pypi:pkg@version | words> [--ecosystem NAME] [--version V]"))
+        else:
+            say(dim(f"  looking up {query} (NVD, OSV, EPSS, CISA KEV) ..."))
+            out = gnoc_secrets.redact(_vuln.plain(gnoc_agent.t_vuln(agent.ctx, query, eco, ver)))
+            say(red("  " + out) if out.startswith(("refused", "held", "vuln refused")) else out)
     elif cmd == "exit":
         say(dim("  leaving the chat"))
         return "exit"  # the REPL loop reads this and leaves the same way q does
