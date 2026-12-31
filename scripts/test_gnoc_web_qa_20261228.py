@@ -142,6 +142,7 @@ class Research(unittest.TestCase):
 
     def test_a_retraction_either_index_knows_of_counts(self):
         with mock.patch.object(R, "_openalex", lambda q, n: ([_paper()], "")), \
+                mock.patch.object(R, "_europepmc", lambda q, n: ([], "")), \
                 mock.patch.object(R, "_arxiv", lambda q, n: ([_paper(retracted=True)], "")):
             got, _ = R.papers("green lamp winter")
         self.assertEqual([p["retracted"] for p in got], [True])
