@@ -69,7 +69,8 @@ class ThinkingBudgetFitsTheRoom(unittest.TestCase):
         cap = _Capture()
         self.addCleanup(cap.close)
         with mock.patch.dict(llm_endpoints.HOSTS, {"budgettest": cap.addr}), \
-                mock.patch.object(G, "ctx_for", lambda host, model=None: ctx):
+                mock.patch.object(G, "ctx_for", lambda host, model=None: ctx), \
+                mock.patch.dict(os.environ, {"GNOC_THINK_ON_CPU": "1"}):   # no GPU (CI): thinking is off there
             llm._ollama_chat("qwen3:8b", "budgettest", messages, tools=tools, think=True)
         self.assertEqual(len(cap.bodies), 1)
         return cap.bodies[0]
