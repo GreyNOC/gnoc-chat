@@ -5,6 +5,21 @@ builder when a release is cut, so "Unreleased" collects the work in between.
 
 ## Unreleased
 
+- **Research reads the paper, not only its abstract.** The `research` tool adds Europe PMC beside OpenAlex and arXiv,
+  looks up a pasted DOI, arXiv id, PMID or PMCID directly, and opens the open-access full text of the best papers
+  (arXiv PDFs, PMC articles) for the passages that bear on the question. Retractions and PMID/PMCID are carried
+  through. When a local reranker or embedding model is stored, candidate passages are ranked on this computer.
+- **Vulnerability research on demand: the `vuln` tool, `/vuln` and `gnoc vuln`.** One CVE id returns NVD CVSS, CWE,
+  affected ranges and references, OSV aliases and fixed versions, the FIRST EPSS 30-day exploit probability, and
+  whether CISA's KEV catalogue lists it as actively exploited (with due date, required action and ransomware use). A
+  package and version (for example `pypi:requests@2.31.0`) returns OSV's exact affected-package records with fixed
+  versions; words run an NVD keyword search plus matching CISA KEV entries. The KEV catalogue is cached for a day.
+- **gnoc engine 1.9.0: reranker models.** Any GGUF whose header pools by rank (or carries `rerank` in its name with no
+  chat template) is listed with capability `rerank`, started with `--reranking` (rank pooling on older llama.cpp), and
+  served at `/v1/rerank` (aliases `/rerank`, `/reranking`, `/v1/reranking`, `/api/rerank`) with Jina/Cohere and TEI
+  request shapes. A reranker is refused as a chat or embedding model, and neither it nor an embedding model clutters
+  the chat model picker. gnoc chat's research tool uses a stored reranker (or embedding model) through the local
+  engine automatically, falling back to its lexical order when none is available.
 - **Another program can no longer push your lead model out of memory.** The engine keeps one model loaded, so a single
   request for a different model (an older gnoc chat still open, a script) unloaded the lead, and your next message waited
   while it loaded again. A lead that is kept loaded now stays, and the other model loads beside it when it fits.

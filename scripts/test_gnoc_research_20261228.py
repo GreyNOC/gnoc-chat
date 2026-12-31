@@ -47,16 +47,25 @@ PAGE = ("Home | About | Contact\n" + "Creatine changed sleep quality by 0.4 poin
 class Base(unittest.TestCase):
     def setUp(self):
         self.calls = []
-        self.api = {"openalex": reply(body=OPENALEX), "arxiv": reply(text=ARXIV), "crossref": reply(500)}
+        self.api = {"openalex": reply(body=OPENALEX), "arxiv": reply(text=ARXIV), "crossref": reply(500),
+                    "europepmc": reply(body={"resultList": {"result": []}})}
+        self.exact = {}
 
         def get(url, params=None, **k):
+            if "/works/doi:" in url and "doi" in self.exact:
+                self.calls.append(("doi", params))
+                return self.exact["doi"]
             name = next(n for n in self.api if n in url)
             self.calls.append((name, params))
             return self.api[name]
         self.rows = [("Creatine and sleep", "https://one.invalid/a", "snippet one"),
                      ("Two", "https://two.invalid/b", "snippet two")]
         self.pages = {"https://one.invalid/a": (True, "200 https://one.invalid/a\n\n" + PAGE),
-                      "https://two.invalid/b": (False, "fetch failed: Timeout")}
+                      "https://two.invalid/b": (False, "fetch failed: Timeout"),
+                      "https://pdf.invalid/a.pdf": (True, "200 https://pdf.invalid/a.pdf\n\n" + PAGE)}
+        env = mock.patch.dict(os.environ, {"GNOC_RERANK": "0"})
+        env.start()
+        self.addCleanup(env.stop)
         for m in (mock.patch.object(W, "_api_get", get), mock.patch.object(R, "_wait", lambda *a: None),
                   mock.patch.object(W, "search", lambda q, n=10: (self.rows, "")),
                   mock.patch.object(W, "fetch", lambda u, a=None, b=None: self.pages[u])):
@@ -73,6 +82,8 @@ class Papers(Base):
         self.assertIn("free full text: https://pdf.invalid/a.pdf", text)
         self.assertIn("no abstract in the index", text)
         self.assertIn("https://doi.org/10.1/a", urls)
+        self.assertIn("full text: ", text)                  # the open-access PDF was read for passages
+        self.assertIn("https://pdf.invalid/a.pdf", urls)
 
     def test_other_subjects_and_doubles_are_dropped(self):
         got, _ = R.papers(Q)
@@ -203,6 +214,109 @@ class Links(unittest.TestCase):
         self.assertEqual(R.unseen_links("As https://one.invalid/a says (https://two.invalid/x).", seen), [])
         self.assertEqual(R.unseen_links("Source: https://one.invalid/made-up.", seen), ["https://one.invalid/made-up"])
         self.assertEqual(R.unseen_links("```\ncurl https://api.invalid/v1\n```", seen), [])
+
+
+class Identifiers(unittest.TestCase):
+    def test_dois_arxiv_pmids_and_pmcids_are_found_in_order_and_deduplicated(self):
+        got = R.identifiers("See 10.1000/xyz123. Also arXiv:2401.12345 and arXiv 2401.12345; "
+                            "PMID: 12345678; PMC7654321")
+        self.assertEqual(got, [("doi", "10.1000/xyz123"), ("arxiv", "2401.12345"),
+                               ("pmid", "12345678"), ("pmcid", "PMC7654321")])
+        self.assertEqual(R.identifiers("no identifier here, just 2026 and version 1.2.3"), [])
+        self.assertEqual(R.identifiers("https://arxiv.org/abs/2402.99999v2"), [("arxiv", "2402.99999v2")])
+
+    def test_a_question_that_is_only_an_identifier_has_no_topic_words(self):
+        self.assertEqual(R._topic_words("10.1000/xyz123"), [])
+        self.assertEqual(R._topic_words("https://arxiv.org/abs/2401.12345"), [])
+        self.assertIn("sleep", R._topic_words("did 10.1000/xyz123 find that creatine improves sleep?"))
+
+
+class ExactLookup(Base):
+    def test_a_pasted_doi_is_looked_up_directly_and_leads_the_answer(self):
+        self.exact["doi"] = reply(body={
+            "title": "Creatine and sleep quality in adults", "publication_year": 2024,
+            "doi": "https://doi.org/10.1000/xyz123", "authorships": [{"author": {"display_name": "A One"}}],
+            "primary_location": {"source": {"display_name": "J Sleep"}}, "cited_by_count": 4,
+            "is_retracted": False, "type": "article", "open_access": {"oa_url": "https://pdf.invalid/a.pdf"},
+            "abstract_inverted_index": {"Creatine": [0], "improved": [1], "sleep": [2], "quality": [3]}})
+        got, _notes = R.papers("10.1000/xyz123")
+        self.assertEqual([p["title"] for p in got], ["Creatine and sleep quality in adults"])
+        self.assertTrue(got[0]["exact"])
+        self.assertEqual({c[0] for c in self.calls}, {"doi", "europepmc"})     # no keyword search for a bare DOI
+        text, urls = R.research("10.1000/xyz123", "papers")
+        self.assertIn("Creatine and sleep quality in adults", text)
+        self.assertIn("https://doi.org/10.1000/xyz123", urls)
+
+    def test_a_pmid_goes_to_europe_pmc_and_a_retraction_leads(self):
+        self.api["europepmc"] = reply(body={"resultList": {"result": [{
+            "title": "Creatine sleep trial", "pubYear": "2023", "authorString": "A One, B Two.",
+            "journalTitle": "J Sleep", "pmid": "12345678", "pmcid": "PMC7654321", "citedByCount": 9,
+            "isOpenAccess": "N", "abstractText": "Creatine improved sleep quality in adults.",
+            "commentCorrectionList": {"commentCorrection": [{"type": "Retraction in"}]}}]}})
+        got, _ = R.papers("PMID: 12345678")
+        self.assertEqual(len(got), 1)
+        self.assertTrue(got[0]["retracted"])
+        self.assertTrue(got[0]["exact"])
+        text, _urls = R.research("PMID: 12345678", "papers")
+        self.assertIn("RETRACTED: Creatine sleep trial", text)
+        self.assertIn("PMID 12345678", text)
+        self.assertIn("PMC7654321", text)
+
+    def test_europe_pmc_keyword_search_and_its_open_full_text_are_used(self):
+        self.api["openalex"] = reply(body={"results": []})
+        self.api["arxiv"] = reply(text='<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"></feed>')
+        self.pages["https://europepmc.invalid/full"] = (True, "200 https://europepmc.invalid/full\n\n" + PAGE)
+        self.api["europepmc"] = reply(body={"resultList": {"result": [{
+            "title": "Creatine and adult sleep quality", "pubYear": "2023", "authorString": "A One, B Two.",
+            "journalTitle": "J Sleep", "doi": "10.9/epmc", "pmid": "12345678", "pmcid": "PMC7654321",
+            "citedByCount": 7, "isOpenAccess": "Y", "abstractText": "Creatine improved sleep quality in adults.",
+            "fullTextUrlList": {"fullTextUrl": [{"availability": "Open access", "documentStyle": "html",
+                                                  "url": "https://europepmc.invalid/full"}]}}]}})
+        text, urls = R.research(Q, "papers")
+        self.assertIn("Creatine and adult sleep quality", text)
+        self.assertIn("PMID 12345678", text)
+        self.assertIn("full text: ", text)
+        self.assertIn("https://europepmc.invalid/full", urls)
+
+
+class Ranking(unittest.TestCase):
+    def test_passages_use_a_ranker_and_fall_back_when_it_fails(self):
+        text = ("Alpha study found X. " * 30 + "\n" + "Beta study found Y. " * 30 + "\n"
+                + "Gamma study found Z. " * 30)
+        q = "alpha beta gamma"
+        base = R.passages(text, q, most=2)
+        calls = []
+
+        def rank(question, docs):
+            calls.append((question, len(docs)))
+            return [float(i) for i in range(len(docs))]            # the last candidate scores highest
+
+        got = R.passages(text, q, most=2, rank=rank)
+        self.assertTrue(calls)
+        self.assertEqual(len(got), 2)
+        self.assertTrue(any(g.startswith("Gamma") for g in got), got)
+
+        def broken(question, docs):
+            raise RuntimeError("engine down")
+        self.assertEqual(R.passages(text, q, most=2, rank=broken), base)
+
+        def wrong_length(question, docs):
+            return [1.0]
+        self.assertEqual(R.passages(text, q, most=2, rank=wrong_length), base)
+
+
+class ResearchRanking(Base):
+    def test_a_ranker_reaches_research_and_a_broken_one_does_not_break_it(self):
+        def rank(question, docs):
+            return [1.0 if "trams" in d else 0.0 for d in docs]
+
+        text, _ = R.research(Q, "web", rank=rank)
+        self.assertIn("trams", text)
+
+        def broken(question, docs):
+            raise RuntimeError("engine down")
+        text2, _ = R.research(Q, "web", rank=broken)
+        self.assertIn("changed sleep quality by 0.4 points", text2)
 
 
 if __name__ == "__main__":

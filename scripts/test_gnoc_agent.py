@@ -9826,7 +9826,9 @@ class DefendAndScanGate20261024(unittest.TestCase):
             # bucket/registry drops both. The pins above still hold.
             # 2026-12-28: game (starter, playtest) and research (several sources at once) joined; a turn that reads one
             # report drops both. The pins above still hold.
-            self.assertLessEqual(len(dropped), 40, f"{query!r} dropped too many: {dropped}")
+            # 2026-12-31: vuln (CVE / package / KEV / EPSS lookup) joined the registry; a reading turn that asks about
+            # no vulnerability drops it too. The pins above still hold; the ceiling moves with capability.
+            self.assertLessEqual(len(dropped), 41, f"{query!r} dropped too many: {dropped}")
 
     def test_core_tools_survive_any_budget(self):
         allt = G.turn_tools(False, False)
@@ -10618,8 +10620,9 @@ class DefendAndScanGate20261024(unittest.TestCase):
         full, code = G.turn_tools(False, False), G.turn_tools(False, False, code=True)
         names = {t["function"]["name"] for t in code}
         # 2026-12-14: swarm (the managed task DAG over the same child pool) joined CODE_TOOLS for SWE work;
-        # the pinned code set is now ~50.4% of the full registry, so the ceiling is 0.52, not "under half".
-        self.assertLess(G._tool_tokens(code), G._tool_tokens(full) * 0.52)
+        # the pinned code set was ~50.4% of the full registry, so the ceiling became 0.52, not "under half".
+        # 2026-12-31: vuln (CVE / package / KEV lookup) joined both; the ratio is ~52.6%, so the ceiling is 0.53.
+        self.assertLess(G._tool_tokens(code), G._tool_tokens(full) * 0.53)
         self.assertTrue({"read_file", "edit_file", "run_tests", "bash", "git", "defend"} <= names)
         self.assertNotIn("provision", names)
         self.assertEqual(len(G.turn_tools(False, False, hunt=True, code=True)),

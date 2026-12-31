@@ -93,6 +93,10 @@ worked on what; it is not an endorsement of gnoc chat by Anthropic.
 - Engine parallel slots (`main`, 2026-12-30): one loaded model answers four requests at once on a unified KV cache
   (`gnoc engine parallel`, `GNOC_ENGINE_PARALLEL`; 4 concurrent requests went from 25 to 51 tokens/s on an 8B and
   from 18 to 25 on a 35B, a single request unchanged). See `docs/plans/engine-parallel-slots.md`.
+- Research and vulnerability intelligence (`main`, 2026-12-31): written in a deepcode session. Engine 1.9.0 adds
+  reranker models and `/v1/rerank`; research adds Europe PMC, identifier lookup, open-access full-text passages and
+  local reranking; a new `vuln` tool, `/vuln` and `gnoc vuln` look up CVEs, packages and advisories from NVD, OSV,
+  FIRST EPSS and CISA KEV. See `docs/plans/research-intel-20261231.md`.
 - Long-horizon drive fixes (`main`, 2026-12-12): found driving an 8-part build through gnoc code. A build request is no
   longer read as a question, runaway reasoning is cut short, test results nobody ran are sent back, a duplicate
   definition is refused, no "fix it" once the tools are off, "let me know when ready" no longer ends the work, a

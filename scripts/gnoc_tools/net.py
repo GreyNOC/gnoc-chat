@@ -1459,6 +1459,7 @@ def t_research(ctx, question, kind="both"):
     ) = bind(
         "_deadline", "_in_active_scope", "_net_fail", "gnoc_secrets", "taint", "web_bytes",
     )
+    import gnoc_rerank
     import gnoc_research
     question = " ".join(str(question or "").split())[:400]
     if not question:
@@ -1471,8 +1472,11 @@ def t_research(ctx, question, kind="both"):
     if again:
         return again
     try:
-        text, read = _deadline(lambda: gnoc_research.research(question, kind, _in_active_scope(ctx), _barred_host(ctx)),
-                               90, "research")
+        # gnoc_rerank ranks candidate passages with a local reranker/embedding model when one is stored; a missing
+        # model or engine returns None and gnoc_research keeps its lexical order (nothing leaves this computer).
+        text, read = _deadline(
+            lambda: gnoc_research.research(question, kind, _in_active_scope(ctx), _barred_host(ctx),
+                                           rank=gnoc_rerank.rank), 90, "research")
     except Exception as e:  # noqa: BLE001
         return _net_fail("research", e)
     if not text:

@@ -1271,6 +1271,7 @@ from gnoc_tools.media import (  # noqa: E402,F401
     count_mismatch, _size_from_brief, _looks_like_brief, t_generate_image
 )
 import gnoc_tools.osint as _osint_tool  # noqa: E402  (passive domain lookups and the OSINT report)
+import gnoc_tools.vuln as _vuln_tool  # noqa: E402  (on-demand CVE / package / KEV / EPSS lookup)
 
 
 def t_osint(ctx, domain, action="lookup", parts=None):
@@ -1279,6 +1280,13 @@ def t_osint(ctx, domain, action="lookup", parts=None):
     import gnoc_privacy
     return _osint_tool.t_osint(ctx, domain, action, parts, ws=STATE.ws, secrets=gnoc_secrets, comms=gnoc_comms,
                                taint=taint, intel=gnoc_learn.intel_recall, why_not=gnoc_privacy.why_not)
+
+
+def t_vuln(ctx, query, ecosystem="", version=""):
+    # the facade passes its dependencies in; the lookups themselves live in gnoc_vuln.py
+    import gnoc_privacy
+    return _vuln_tool.t_vuln(ctx, query, ecosystem, version, ws=STATE.ws, secrets=gnoc_secrets, comms=gnoc_comms,
+                             taint=taint, why_not=gnoc_privacy.why_not)
 
 
 from gnoc_tools.net import (  # noqa: E402,F401
@@ -1719,11 +1727,14 @@ TOOLS = {
         "(use http_request) and never internal addresses.",
         {"url": S}, ("url",)), None),
     "research": (t_research, _fn(
-        "research", "Find something out properly, in one call: searches the web and the paper indexes (OpenAlex, arXiv), "
-        "opens the best pages and returns the passages that bear on the question under numbered sources, with each "
-        "paper's year, citations and whether it was retracted. Use it for any question that needs evidence, a "
-        "comparison, current facts or studies. Ask one specific question per call, in plain words; split a broad topic "
-        "into 2 to 4 calls. kind=papers for scientific literature only, kind=web for products, news and how-tos.",
+        "research", "Find something out properly, in one call: searches the web and the paper indexes (OpenAlex, arXiv, "
+        "Europe PMC), opens the best pages and the open-access full text of the best papers, and returns the passages "
+        "that bear on the question under numbered sources, with each paper's year, citations, PMID/PMCID and whether "
+        "it was retracted. A pasted DOI, arXiv id, PMID or PMCID is looked up directly. Local reranking (a stored "
+        "reranker or embedding model) orders candidate passages when available. Use it for any question that needs "
+        "evidence, a comparison, current facts or studies. Ask one specific question per call, in plain words; split "
+        "a broad topic into 2 to 4 calls. kind=papers for scientific literature only, kind=web for products, news and "
+        "how-tos.",
         {"question": S, "kind": {"type": "string", "enum": ["both", "web", "papers"]}}, ("question",)), None),
     "game": (t_game, _fn(
         "game", "Build and PLAY browser games. action=start writes a tested starter into the project (kit.js: fixed-step "
@@ -1753,6 +1764,15 @@ TOOLS = {
         {"domain": S, "action": {"type": "string", "enum": ["lookup", "report"]},
          "parts": {"type": "string", "description": "comma list of dns,rdap,ct,wayback; default all"}},
         ("domain",)), None),
+    "vuln": (t_vuln, _fn(
+        "vuln", "On-demand vulnerability intelligence from public feeds, with sources and dates: a CVE id returns "
+        "NVD CVSS/CWE/affected ranges, OSV aliases and fixed versions, the FIRST EPSS 30-day exploit probability and "
+        "whether CISA KEV lists it as actively exploited; a package and version returns OSV's exact affected-package "
+        "records with fixed versions (give ecosystem=PyPI|npm|Go|Maven|crates.io|RubyGems|NuGet|Packagist|..., and "
+        "version, or write pypi:requests@2.31.0); words run an NVD keyword search plus matching CISA KEV entries. Use "
+        "it instead of guessing CVSS, exploit status or fixed versions. Third-party feed text: state what it shows, "
+        "with the source it names.",
+        {"query": S, "ecosystem": S, "version": S}, ("query",)), None),
     "burp_check": (t_burp_check, _fn(
         "burp_check", "Are these raw captures in Burp's Proxy history? Every decisive leg of a filing needs raw "
         "Burp request/response panels taken from Proxy history; this says which legs still need re-sending "
@@ -2271,7 +2291,7 @@ if gnoc_compat.IS_WINDOWS:
 # Each one answers with what to configure when its service is not set up on this machine.
 WORKER_TOOLS = ("read_file", "list_dir", "grep", "find_file", "bucket_probe", "container_probe",  # find_file: a worker locating a file by name
                 "hunt_search", "dedup", "pay_check", "http_request", "graphql", "probe_matrix", "race",
-                "oast", "web_search", "web_fetch", "osint", "identities", "js_mine", "decode", "sast", "find_symbol",
+                "oast", "web_search", "web_fetch", "osint", "vuln", "identities", "js_mine", "decode", "sast", "find_symbol",
                 "repo_map", "hunt_brief", "hunt_chains", "hunt_phase", "playbook", "site_status",
                 "graph_overview", "asset", "node")  # the dual graph: workers read it and write facts back
 WORKER_TOOLS += gnoc_oracle.WORKER_SAFE  # ORACLE: commit / verify / status / phase / sweep; escalate stays lead-only
@@ -2359,6 +2379,7 @@ HUNT_TOOLS = {
     "web_fetch",
     "web_search", "fingerprint", "burp_panels", "burp_check",
     "osint",  # passive DNS / registration / certificate names / archive for a host's domain (2026-12-10)
+    "vuln",   # CVE / package / CISA KEV / EPSS / OSV lookup (2026-12-31)
     "host_sweep",  # 2026-11-10 04:10Z: added to TOOLS at 02:5xZ but not here, so two hunt sessions were briefed
                    # to call it and never could; the lead fell back to bash greps over a bundle instead
     "hunt_brief", "hunt_model", "hunt_hypothesis", "hunt_edge", "hunt_chains", "hunt_search", "hypothesize",
@@ -2382,8 +2403,8 @@ _PHASE_CORE = {"read_file", "list_dir", "grep", "write_file", "hunt_brief", "dec
                "bucket_probe", "container_probe",
                "hunt_hypothesis", "asset", "node", "goal"}
 HUNT_PHASE_TOOLS = {
-    "RECON": _PHASE_CORE | {"recon", "host_sweep", "fingerprint", "osint", "web_fetch", "hunt_model"},
-    "COMPREHEND": _PHASE_CORE | {"fingerprint", "hunt_model", "web_fetch", "web_search", "graphql", "browser",
+    "RECON": _PHASE_CORE | {"recon", "host_sweep", "fingerprint", "osint", "vuln", "web_fetch", "hunt_model"},
+    "COMPREHEND": _PHASE_CORE | {"fingerprint", "hunt_model", "web_fetch", "web_search", "vuln", "graphql", "browser",
                                  "recon", "host_sweep"},
     "SURFACE": _PHASE_CORE | {"hypothesize", "hunt_model", "graphql", "browser", "fingerprint", "sweep"},
     "HYPOTHESIZE": _PHASE_CORE | {"hypothesize", "hunt_model", "hunt_edge", "playbook", "hunt_search",
@@ -2412,7 +2433,7 @@ CODE_TOOLS = {
     "new_project",  # "make me a website" outside a repo (gnoc_newproject, 2026-12-27)
     "find_file", "bg", "typecheck",  # 2026-11-19: find_file was never in the code set; bg / typecheck are new
     "run_tests", "lint", "git", "code_review", "sast", "decode", "delegate", "fan_out", "swarm", "second_opinion",
-    "claude_worker", "jobs", "web_search", "web_fetch", "research", "game", "osint", "http_request", "browser", "change_dir", "set_program",
+    "claude_worker", "jobs", "web_search", "web_fetch", "research", "game", "osint", "vuln", "http_request", "browser", "change_dir", "set_program",
     "intake", "workspace",
     "goal", "tasks", "defend", "malware", "gnoc", "hunt_search",
     "plan", "team", "site_status",  # the senior-dev layer: plan panels and parallel specialists belong in repos
