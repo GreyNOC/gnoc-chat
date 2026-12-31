@@ -862,7 +862,7 @@ differences between two machines are settings like these.
 | `GNOC_ENGINE_DISK_CACHE` | MiB of disk for conversations a model has already read, so it picks a chat up without reading it again after it was unloaded; `0` turns it off and deletes them (not on Windows) | a tenth of the free disk, at most 8192 |
 | `GNOC_ENGINE_KEEP_ALIVE` | how long an idle model stays in memory | `5m` (the chat keeps its lead model loaded, others 10 minutes) |
 | `GNOC_ENGINE_FIT_MEMORY` | `0`: work out the GPU split of a model bigger than the card on every load (about 5 s) instead of using the one that worked last time | on |
-| `GNOC_ENGINE_MAX_LOADED` | models kept loaded at the same time | `1` |
+| `GNOC_ENGINE_MAX_LOADED` | models kept loaded at the same time; set to `1`, never more than one | `1`, plus one beside a lead that is kept loaded |
 | `GNOC_ENGINE_KEY` | a key that callers on other computers must send (`Authorization: Bearer ...`); set it whenever the engine listens on a network address | unset |
 | `HACKERONE_HANDLE` | your researcher handle, for the identification header a bug-bounty program asks for (also read from `secrets.env`) | unset: no identification header is sent |
 | `GNOC_NO_SETUP` | `1` skips the model check (and the guided setup) when a chat starts | unset |

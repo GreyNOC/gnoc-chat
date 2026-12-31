@@ -85,7 +85,7 @@ Settings (environment):
     GNOC_PRELOAD             0: do not load the model that was in memory for good when the engine starts
     GNOC_ENGINE_AUTO_QUANT   0: never make a too-big model smaller by itself (default 1)
     GNOC_ENGINE_AUTO_UPDATE  0: never fetch a newer llama.cpp for a model too new for this one (default 1)
-    GNOC_ENGINE_MAX_LOADED   models kept loaded at once (default 1)
+    GNOC_ENGINE_MAX_LOADED   models kept loaded at once (default 1, plus one beside a model kept for good, where it fits)
     GNOC_ENGINE_CONN_TIMEOUT seconds a connection may send or read nothing before it is closed (default 120)
     GNOC_ENGINE_KEY          a key callers on OTHER computers must send (Authorization: Bearer ...); set it
                              whenever GNOC_ENGINE_ADDR opens the server to a network. Callers on this computer
@@ -132,7 +132,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.8.2"   # 1.8.2: says how many models it keeps loaded and how much of a prompt its cache served; 1.8.1: a model short of GPU memory is loaded again for it once, not before every message; 1.8.0: parallel slots (4) on a unified KV cache: several agents decode together; 1.7.1: an unload asked for during a load is kept; 1.7.0: tuned against stock llama-server (tight margin, MoE batches, q8 cache under 64k); 1.6.1: engram tables (--ple), load errors say why; 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
+VERSION = "1.8.3"   # 1.8.3: a model kept for good stays when another is asked for, and engine.log says why one was loaded or unloaded; 1.8.2: says how many models it keeps loaded and how much of a prompt its cache served; 1.8.1: a model short of GPU memory is loaded again for it once, not before every message; 1.8.0: parallel slots (4) on a unified KV cache: several agents decode together; 1.7.1: an unload asked for during a load is kept; 1.7.0: tuned against stock llama-server (tight margin, MoE batches, q8 cache under 64k); 1.6.1: engram tables (--ple), load errors say why; 1.6.0: any GGUF loads (text only, newer llama.cpp, or quantised to fit); 1.5.1: too big
 HOME = os.environ.get("GNOC_ENGINE_HOME") or os.path.expanduser("~/.local/share/gnoc-chat/engine")
 MODELS = os.environ.get("GNOC_MODELS_DIR") or os.path.expanduser("~/.local/share/gnoc-chat/models")
 BLOBS = os.path.join(MODELS, "blobs")
@@ -3255,7 +3255,7 @@ def _free_gpu(need_mib=None, wait=10.0):
         with POOL.cv:
             for k, r in list(POOL.runners.items()):
                 if r.active == 0:
-                    POOL._retire(POOL.runners.pop(k))
+                    POOL._retire(POOL.runners.pop(k), "a picture needs the GPU memory")
                     stopped = True
             POOL.cv.notify_all()
     if stopped:
@@ -3939,6 +3939,26 @@ def stop_orphans():
     return n
 
 
+def _log_line(name, text):
+    """One line about model `name`, with the time, in engine.log. Never raises: it is called in the middle of an
+    unload, with the pool's lock held."""
+    with contextlib.suppress(Exception):
+        print(f"{time.strftime('%H:%M:%S')} gnoc-engine: {shown(name)}: {text}", flush=True)
+
+
+def _log_died(r):
+    """r's llama-server is gone and nobody asked it to go: say so with its exit code (a big one as hex, how Windows'
+    errors are looked up), and keep its log, which the next load of the model writes over."""
+    code = getattr(getattr(r, "proc", None), "returncode", None)
+    if isinstance(code, int) and (code > 255 or code < -64):
+        code = f"0x{code & 0xffffffff:08X}"
+    kept = ""
+    with contextlib.suppress(OSError, AttributeError, TypeError):
+        os.replace(r.log, r.log + ".died")
+        kept = f"; its log is kept: {r.log}.died"
+    _log_line(r.name, f"llama-server ended by itself (exit code {code}){kept}")
+
+
 class Pool:
     """The loaded models. A request takes a runner (loading it, and unloading idle ones to make room), and gives
     it back when its answer is complete; a runner in use is never unloaded under the request using it."""
@@ -3953,9 +3973,15 @@ class Pool:
         self.gpu_tried = {}     # {model: MiB there was for it when it was last loaded again to go on the GPU}
         self.closed = False
 
-    def _retire(self, r):
+    def _retire(self, r, why="asked to"):
         """Unload r. Called with the lock held: it is only told to exit here, and waited for in a thread. Waiting
         under the lock (up to 13 s for a big model) held every other request, an answer's end included."""
+        # said every time: a lead that was loaded again in the middle of a chat left nothing to find out why
+        # (GreyNOC 2026-12-31, Windows)
+        if r.alive():
+            _log_line(r.name, f"unloading: {why}")
+        else:
+            _log_died(r)
         r.halt()
         self.stopping.add(r)
 
@@ -3978,18 +4004,64 @@ class Pool:
         """True when loaded runner r can answer this request as it is: the same build of the model, at least the
         window asked for (a bigger one serves a smaller request: reloading to shrink it only threw away the prompt
         cache), and vectors if vectors are wanted."""
-        return not ((want and want > r.ctx) or r.digest != man.get("digest") or (embed and not r.embed)
-                    or getattr(r, "hw", {}) != _hw(man))
+        return not Pool._differs(r, man, want, embed)
 
-    def _make_room(self):
+    @staticmethod
+    def _differs(r, man, want, embed):
+        """What this request needs that r was not loaded with, in words, or ''."""
+        if want and want > r.ctx:
+            return f"a request asks for a window of {want}, it has {r.ctx}"
+        if r.digest != man.get("digest"):
+            return "the model's files changed"
+        if embed and not r.embed:
+            return "a request asks for vectors"
+        if getattr(r, "hw", {}) != _hw(man):
+            return f"a request asks for other start-up options ({_hw(man)}, it has {getattr(r, 'hw', {})})"
+        return ""
+
+    def _make_room(self, wanted="", guest=False):
         """Unload idle models, least recently used first, until one more may load. True when there is room.
-        Call with the lock held."""
-        idle = sorted((x for x in self.runners.values() if x.active == 0), key=lambda x: x.used)
-        while len(self.runners) + len(self.loading) >= MAX_LOADED and idle:
-            self._retire(self.runners.pop(idle.pop(0).name))
-        return len(self.runners) + len(self.loading) < MAX_LOADED
+        guest: the wanted model loads beside the ones kept for good, which stay. Call with the lock held."""
+        kept = [x for x in self.runners.values() if guest and x.expires == float("inf")]
+        most = MAX_LOADED + len(kept)
+        idle = sorted((x for x in self.runners.values() if x.active == 0 and x not in kept), key=lambda x: x.used)
+        while len(self.runners) + len(self.loading) >= most and idle:
+            self._retire(self.runners.pop(idle.pop(0).name), f"making room for {shown(wanted) if wanted else 'another model'}")
+        return len(self.runners) + len(self.loading) < most
 
-    def take(self, name, ctx=None, keep_alive=None, embed=False, hw=None):
+    def _guest(self, name, keep_alive):
+        """True when model `name` should load BESIDE a model kept for good, not in its place.
+
+        The user 2026-12-31, Windows: a 4B worker was asked for once, by some program other than the chat, the engine
+        unloaded the 35B lead for it, and the next message loaded the lead again. Only another model that is itself to be
+        kept (the lead was changed) takes that place. GNOC_ENGINE_MAX_LOADED, when it is set, is kept to exactly; and a
+        model this computer cannot hold beside the kept one still takes its place, or it could never answer."""
+        if os.environ.get("GNOC_ENGINE_MAX_LOADED") or keep_alive_secs(keep_alive) < 0:
+            return False
+        key = canon(name)
+        end = time.time() + LOAD_TIMEOUT
+        with self.cv:
+            # a model still loading (the lead, as a chat opens) may be one to keep: known once it is in
+            while self.loading - {key} and key not in self.runners and not self.closed and time.time() < end:
+                self.cv.wait(timeout=5)
+            if key in self.runners or not any(r.expires == float("inf") for r in self.runners.values()):
+                return False
+        size = int((need(name) or {}).get("size") or 0)
+        return not memory_refusal(shown(key), size, (free_vram_mib() or 0) << 20, avail_ram_bytes())
+
+    def take(self, name, ctx=None, keep_alive=None, embed=False, hw=None, load_only=False):
+        """_take(), beside the model kept for good when there is one (_guest). load_only: the caller loads this model to
+        use it next (a new lead being warmed up), so it takes the other's place."""
+        if not load_only and self._guest(name, keep_alive):
+            try:
+                return self._take(name, ctx, keep_alive, embed, hw, guest=True)
+            except EngineError as e:
+                if e.status not in (500, 502, 507) or TOO_BIG_MARK in str(e):
+                    raise      # a broken or missing model: unloading the kept one would not help it
+                _log_line(name, f"did not load beside the model that is kept ({str(e)[:160]}); taking its place")
+        return self._take(name, ctx, keep_alive, embed, hw)
+
+    def _take(self, name, ctx=None, keep_alive=None, embed=False, hw=None, guest=False):
         """The runner for this model, loaded if need be; the caller must give() it back. ctx: the window the
         request asks for (never more than the model was trained with). hw: the request's num_gpu / num_thread.
         Requests that must load wait their turn in order: with every slot busy, the one that came last could take
@@ -4013,6 +4085,7 @@ class Pool:
                         raise EngineError("the engine is shutting down", 503)
                     r = self.runners.get(key)
                     if r and not r.alive():
+                        _log_died(r)
                         self.runners.pop(key, None)
                         r = None
                     if r and self._serves(r, man, want, embed) and r.active == 0 and \
@@ -4032,7 +4105,7 @@ class Pool:
                         elif _room >= _need + 256 and _room >= self.gpu_tried.get(key, -FIT_MORE_MIB) + FIT_MORE_MIB:
                             self.gpu_tried[key] = _room
                             print(f"gnoc-engine: {key}: GPU memory is free again; reloading it on the GPU", flush=True)
-                            self._retire(self.runners.pop(key))
+                            self._retire(self.runners.pop(key), "GPU memory is free again")
                             r = None
                     if r and self._serves(r, man, want, embed):
                         r.active += 1
@@ -4042,9 +4115,9 @@ class Pool:
                         if ticket not in self.queue:
                             self.queue.append(ticket)
                         if r and r.active == 0:     # loaded, but not as this request needs it: reload
-                            self._retire(self.runners.pop(key))
+                            self._retire(self.runners.pop(key), self._differs(r, man, want, embed))
                             r = None
-                        if not r and self.queue[0] is ticket and self._make_room():
+                        if not r and self.queue[0] is ticket and self._make_room(key, guest):
                             break
                     elif ticket in self.queue:
                         self.queue.remove(ticket)
@@ -4059,6 +4132,7 @@ class Pool:
         try:
             self.settle()    # a model unloaded to make room has to be gone before the GPU is measured for this one
             r = self._load(man, want, trained, embed)
+            _log_line(key, f"loaded in {getattr(r, 'loaded_in', 0):.1f}s, window {getattr(r, 'ctx', 0)}")
         except BaseException:
             with self.cv:
                 self.loading.discard(key)
@@ -4068,7 +4142,8 @@ class Pool:
         with self.cv:
             self.loading.discard(key)
             r.active = 1
-            r.expires = time.time() + max(keep_alive_secs(keep_alive), 1)
+            secs = keep_alive_secs(keep_alive)
+            r.expires = float("inf") if secs < 0 else time.time() + max(secs, 1)
             if key in self.drop:   # it goes as soon as the request that loaded it ends (give)
                 self.drop.discard(key)
                 r.unload_pending = True
@@ -4188,18 +4263,25 @@ class Pool:
             return r.start()
         raise err
 
-    def give(self, r, keep_alive=None):
+    def give(self, r, keep_alive=None, load_only=False):
+        """The request is done with r. Its keep_alive says how long r stays, except that an ordinary request does not
+        put a time on a model kept for good: any program that used the lead once had it unloaded minutes later. A
+        load-only request (gnoc's own way to say "from now on, this long") and keep_alive 0 still do."""
         with self.cv:
+            held = r.expires == float("inf") and not load_only
             r.active = max(0, r.active - 1)
             r.used = time.time()
             secs = keep_alive_secs(keep_alive)
-            r.expires = float("inf") if secs < 0 else time.time() + secs
+            if secs:
+                r.expires = float("inf") if secs < 0 or held else time.time() + secs
+            else:
+                r.expires = 0
             # an unload asked for while this request ran: its "expires = 0" was overwritten just above, and the model
             # held the GPU for keep_alive more (engine QAQC 2026-12-19)
             if getattr(r, "unload_pending", False):
                 secs, r.expires = 0, 0
             if secs == 0 and r.active == 0 and self.runners.get(r.name) is r:
-                self._retire(self.runners.pop(r.name))
+                self._retire(self.runners.pop(r.name), "the request asked for it (keep_alive 0)")
             self.cv.notify_all()
 
     def unload(self, name):
@@ -4207,7 +4289,7 @@ class Pool:
         with self.cv:
             r = self.runners.get(key)
             if r and r.active == 0:
-                self._retire(self.runners.pop(key))
+                self._retire(self.runners.pop(key), "asked to (keep_alive 0, or the model was changed or removed)")
             elif r:
                 r.expires = 0   # in use: goes as soon as the request holding it ends
                 r.unload_pending = True
@@ -4219,7 +4301,7 @@ class Pool:
         with self.cv:
             for k, r in list(self.runners.items()):
                 if not r.alive() or (r.active == 0 and time.time() >= r.expires):
-                    self._retire(self.runners.pop(k))
+                    self._retire(self.runners.pop(k), "not used for as long as it was to be kept")
             self.cv.notify_all()
 
     def close(self):
@@ -4865,6 +4947,7 @@ def ps():
                     "digest": r.man.get("digest") or "", "details": _details(r.man),
                     "expires_at": exp.isoformat(), "size_vram": r.size_vram(), "context_length": r.ctx,
                     "context_auto": bool(getattr(r, "auto", False)), "runner": "llamacpp",
+                    "kept": r.expires == float("inf"),    # loaded for good: its expires_at is only a far-off date
                     "parallel": int(getattr(r, "parallel", 1) or 1),
                     "active": max(0, int(getattr(r, "active", 0) or 0) - int(getattr(r, "reading_ahead", 0)))})
         if r.man.get("mmproj") and r.text_only():
@@ -5215,19 +5298,20 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     @contextlib.contextmanager
-    def _runner(self, body, name, embed=False):
+    def _runner(self, body, name, embed=False, load_only=False):
         """The loaded model for this request: taken with the request's window and keep_alive, given back when the
         answer is complete (or the caller is gone)."""
         ka = body.get("keep_alive")
         opts = body.get("options")
         num_ctx = opts.get("num_ctx") if isinstance(opts, dict) else None
         hw = _hw({"params": opts}) if isinstance(opts, dict) else {}
-        r = POOL.take(name, num_ctx, ka, embed=embed, hw=hw)
+        only = {"load_only": True} if load_only else {}
+        r = POOL.take(name, num_ctx, ka, embed=embed, hw=hw, **only)
         _REQ.load_s = r.loaded_in if r.__dict__.pop("first_take", False) else 0.0
         try:
             yield r
         finally:
-            POOL.give(r, ka)
+            POOL.give(r, ka, **only)
 
     def _answer(self, body, chunks, shape=lambda ch: ch):
         """Send chat chunks as the caller asked: one object for stream:false, else a line per chunk."""
@@ -5282,7 +5366,9 @@ class Handler(BaseHTTPRequestHandler):
         if ka is not None and keep_alive_secs(ka) == 0:
             POOL.unload(name)
             return self._send(dict(base, done_reason="unload"))
-        with self._runner(body, name) as r:
+        # with a time it is gnoc saying which model it uses next and for how long; without one it is any program warming
+        # a model up, and that one loads beside a lead that is kept
+        with self._runner(body, name, load_only=ka is not None) as r:
             read_ahead(r, body.get("read_ahead"))
         self._send(dict(base, done_reason="load"))
 
@@ -6172,7 +6258,7 @@ def _cmd_ps(rest, opt):
     for m in rows:
         print(f"  {m['name']:<60} ctx {m.get('context_length')}"
               + (f"  {int(m['parallel'])} slots" if int(m.get("parallel") or 1) > 1 else "")
-              + f"  {_where(m)}  until {str(m.get('expires_at'))[11:19]}")
+              + f"  {_where(m)}  " + ("kept loaded" if m.get("kept") else f"until {str(m.get('expires_at'))[11:19]}"))
         if m.get("gpu_note"):
             print(f"    {m['gpu_note']}")
         if m.get("vision_note"):

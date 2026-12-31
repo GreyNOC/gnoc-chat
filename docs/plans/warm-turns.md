@@ -9,6 +9,9 @@
 4. The same tool list on every message, small talk included. What may run is still decided per turn (`_turn_allowed`), and
    a quoted order or a covert-surveillance request still gets no tools at all. The list grows only for a tool that is needed.
 5. Native Windows: `defend` can watch, scan and update; a second identical read in a turn says to answer.
+6. The engine (1.8.3) keeps a model that was loaded for good (`keep_alive` below 0, as gnoc loads the lead) whoever else
+   asks for something: another model loads beside it when the computer can hold both, and an ordinary request puts no time
+   on it. A new lead, `/bot off` and `keep_alive: 0` still free it. `engine.log` gives the reason of every load and unload.
 
 Security: no gate is loosened. A tool shown but not allowed is refused by the same check as before; starting a scan or an
 update asks first; a page the model has read cannot switch the watch off.
@@ -17,3 +20,4 @@ Rollback: every installed release stays in `~/.local/share/gnoc-chat/releases/`:
 `install-windows.ps1`) in the older folder, and `gnoc update --auto off` so it is not updated again. Or revert the commit.
 No file format changed.
 `GNOC_ENGINE_MAX_LOADED=2` alone brings back a separate worker model.
+`GNOC_ENGINE_MAX_LOADED=1`, set for the engine, allows one model and no second one beside it, as before 1.8.3.
