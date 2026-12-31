@@ -4059,7 +4059,34 @@ class Pool:
                 if e.status not in (500, 502, 507) or TOO_BIG_MARK in str(e):
                     raise      # a broken or missing model: unloading the kept one would not help it
                 _log_line(name, f"did not load beside the model that is kept ({str(e)[:160]}); taking its place")
+        if load_only or keep_alive_secs(keep_alive) < 0:
+            self._replaces(name)
         return self._take(name, ctx, keep_alive, embed, hw)
+
+    def _replaces(self, name):
+        """Model `name` is the one to use from now on: another that was kept for good goes. Loading `name` made that room
+        by itself, but one that was already in beside the old lead loaded nothing, and both stayed for good."""
+        key = canon(name)
+        if MAX_LOADED > 1:
+            return
+        with self.cv:
+            r = self.runners.get(key)
+            old = [k for k, x in self.runners.items() if k != key and x.expires == float("inf")]
+            if not r or not r.alive() or not (old or getattr(r, "guest", False)):
+                return
+            for k in old:
+                if self.runners[k].active == 0:
+                    self._retire(self.runners.pop(k), f"{shown(key)} takes its place")
+                else:      # it is answering: it goes when that answer is done (give)
+                    self.runners[k].unload_pending = True
+            # it was loaded beside the old lead, into what that one left of the GPU: loaded once more, when the GPU is its
+            # own, or it would answer from the CPU for good. While either is answering, that waits for the next message
+            if r.active == 0 and getattr(r, "guest", False) and not any(k in self.runners for k in old):
+                r.guest = False
+                if gpu()[1] and r.size_vram() < 0.95 * int(r.man.get("size") or 0):
+                    self._retire(self.runners.pop(key), "it is the lead now, and gets the GPU")
+            self.cv.notify_all()
+        self.settle()
 
     def _take(self, name, ctx=None, keep_alive=None, embed=False, hw=None, guest=False):
         """The runner for this model, loaded if need be; the caller must give() it back. ctx: the window the
@@ -4147,6 +4174,7 @@ class Pool:
             if key in self.drop:   # it goes as soon as the request that loaded it ends (give)
                 self.drop.discard(key)
                 r.unload_pending = True
+            r.guest = guest
             r.first_take = True         # the request that loaded it reports the load time; the next ones 0
             self.runners[key] = r
             self.cv.notify_all()

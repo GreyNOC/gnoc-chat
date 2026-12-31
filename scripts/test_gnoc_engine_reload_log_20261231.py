@@ -45,6 +45,7 @@ class ReloadLog(unittest.TestCase):
                   mock.patch.object(E, "is_embedder", lambda m: False),
                   mock.patch.object(E, "free_vram_mib", lambda: 1500),
                   mock.patch.object(E, "avail_ram_bytes", lambda: 16 << 30),
+                  mock.patch.object(E, "gpu", lambda: ("", 0)),
                   mock.patch.dict(os.environ),
                   mock.patch.object(E.Pool, "_load", staticmethod(
                       lambda man, want, trained, embed: FakeRunner(man["name"], want or 32768)))):
@@ -104,6 +105,57 @@ class ReloadLog(unittest.TestCase):
         self.take("lead")
         self.take("newlead")
         self.assertEqual(set(self.pool.runners), {"newlead"})
+
+    def test_a_guest_that_becomes_the_lead_sends_the_old_one_away(self):
+        for ka, only in ((-1, False), (-1, True), ("10m", True)):
+            self.take("lead")
+            self.take("small", None, "10m")
+            self.assertEqual(set(self.pool.runners), {"lead", "small"})
+            self.assertIn("lead:latest: unloading: small:latest takes its place", self.take("small", None, ka, load_only=only))
+            self.assertEqual(set(self.pool.runners), {"small"})
+            self.take("small", None, 0)
+
+    def test_a_guest_that_becomes_the_lead_is_loaded_once_more_for_the_gpu(self):
+        with mock.patch.object(E, "gpu", lambda: ("amd", 8 << 30)):
+            self.take("lead")
+            self.take("small", None, "10m")
+            beside = self.pool.runners["small"]          # FakeRunner has nothing on the GPU
+            self.assertIn("it is the lead now, and gets the GPU", self.take("small"))
+            self.assertIsNot(self.pool.runners["small"], beside)
+            self.assertEqual(self.take("small"), "")     # once, not before every message
+
+    def test_the_move_to_the_gpu_waits_for_the_old_lead_s_answer(self):
+        with mock.patch.object(E, "gpu", lambda: ("amd", 8 << 30)), contextlib.redirect_stdout(io.StringIO()):
+            lead = self.pool.take("lead", None, -1)
+            self.take("small", None, "10m")
+            self.assertNotIn("gets the GPU", self.take("small"))     # the GPU is still the old one's
+            self.pool.give(lead, -1)
+            self.assertIn("gets the GPU", self.take("small"))
+            self.assertEqual(self.take("small"), "")
+
+    def test_a_guest_already_on_the_gpu_is_not_loaded_again(self):
+        with mock.patch.object(E, "gpu", lambda: ("amd", 24 << 30)):
+            self.take("lead")
+            self.take("small", None, "10m")
+            beside = self.pool.runners["small"]
+            with mock.patch.object(FakeRunner, "size_vram", lambda s: 5 << 30):
+                self.take("small")
+            self.assertIs(self.pool.runners["small"], beside)
+
+    def test_the_old_lead_finishes_its_answer_first(self):
+        lead = self.pool.take("lead", None, -1)
+        self.take("small", None, "10m")
+        self.take("small")
+        self.assertTrue(lead.alive())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.pool.give(lead, -1)
+        self.assertEqual(set(self.pool.runners), {"small"})
+
+    def test_the_lead_s_own_messages_leave_a_guest_alone(self):
+        self.take("lead")
+        self.take("small", None, "10m")
+        self.assertEqual(self.take("lead"), "")
+        self.assertEqual(set(self.pool.runners), {"lead", "small"})
 
     def test_a_warmed_up_model_takes_the_place_too(self):
         self.take("lead")
