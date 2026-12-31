@@ -188,5 +188,29 @@ class TheTurn(Base):
         self.assertNotIn("action=sweep", sent[0])
 
 
+class TheRulesReachTheModel(unittest.TestCase):
+    """detect() skipped the defender where os.name is "nt", so a typed order there came without the Windows rules. The
+    tests above fake only gnoc_compat.IS_WINDOWS and did not see it; CI's real Windows did (2026-12-31)."""
+
+    def test_a_defense_order_is_defender_work_on_real_windows(self):
+        import gnoc_modes
+        with mock.patch.object(gnoc_modes.os, "name", "nt"), mock.patch.object(gnoc_compat, "IS_WINDOWS", True):
+            mode = gnoc_modes.detect("defend this machine")
+            self.assertEqual(mode, "defender")
+            self.assertIn("on a Windows computer", gnoc_modes.block(mode))
+            self.assertIsNone(gnoc_modes.detect("how were the pyramids built?"))
+
+    def test_the_typed_slash_command_is_not_refused_on_real_windows(self):
+        """An older branch in front of it answered "not available on native Windows yet"."""
+        import gnoc_agent as G
+        from gnoc_core import commands
+        got = []
+        agent = types.SimpleNamespace(ctx=ctx(), s={}, _typed_line=None)
+        with mock.patch.object(os, "name", "nt"), mock.patch.object(gnoc_compat, "IS_WINDOWS", True), \
+                mock.patch.object(G, "defender_cmd", lambda _a, rest: got.append(rest)):
+            commands.handle_slash(agent, "/defender watch", False)
+        self.assertEqual(got, ["watch"])
+
+
 if __name__ == "__main__":
     unittest.main()

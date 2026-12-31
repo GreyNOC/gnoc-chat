@@ -7143,7 +7143,7 @@ class EngineHardening(unittest.TestCase):
         users = seen[-1]
         self.assertFalse(any("answer me directly" in str(u) for u in users), "the empty-answer nudge leaked")
         self.assertFalse(any("essay" in str(u) or "200 words" in str(u) for u in users), users)
-        self.assertTrue(users[-1].endswith("just say hi"))
+        self.assertTrue(users[-1].split("\n\n[gnoc:")[0].endswith("just say hi"))
 
     # ---- a plan with no execution is pushed to carry it out (GreyNOC 2026-10-23: "stops after planning")
     def test_a_plan_without_edits_is_pushed_to_execute(self):

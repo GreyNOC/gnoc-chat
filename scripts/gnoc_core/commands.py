@@ -696,9 +696,6 @@ def handle_slash(agent, line, legacy):
             + ", ".join(f"{k} = {v['label']}" for k, v in gnoc_modes.MODES.items()) + ")"))
         say(dim("  chat: ") + green("hunt" if hunt_stance(agent.ctx) else "general")
             + dim("  (general until you order a hunt: hunt <program>, keep hunting, /hunt, /mode hunt)"))
-    elif cmd == "defender" and os.name == "nt":
-        say(dim("  the defender checks a Linux machine (ss, /proc, systemd, ufw) and is not available on native "
-                "Windows yet. It works on Linux, including a Linux computer you reach over SSH."))
     elif cmd == "defender":
         _dw = rest.lower().split()
         if (_dw[:1] == ["vulnwatch"] and _dw[1:2] in (["on"], ["off"])) or (

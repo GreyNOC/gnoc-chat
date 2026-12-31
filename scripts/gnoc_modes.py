@@ -318,8 +318,6 @@ def detect(text):
             if _is_game_work(t):
                 return name
             continue
-        if name == "defender" and os.name == "nt":
-            continue   # no defender on native Windows yet (its checks are /proc, ss, systemd, ufw)
         if name == "defender" and _SOURCE_FILE.search(t):
             continue   # "write a sysctl wrapper in utils.py" is code work that shares a word with host defense
         if MODES[name]["detect"].search(t):
